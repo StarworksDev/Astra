@@ -23,6 +23,23 @@ local function astraMacArchitecture()
     return "ARM64"
 end
 
+newoption {
+    trigger = "entity-width",
+    value = "TOTALxVERSION",
+    description = "Override ASTRA_ENTITY_BITS/VERSION_BITS for AstraBenchmark only (e.g. 32x8); the binary lands in its own bin folder"
+}
+
+-- AstraBenchmark width override (--entity-width=TOTALxVERSION). Nothing else reads it.
+local benchWidthTotal, benchWidthVersion, benchWidthTag
+do
+    local w = _OPTIONS["entity-width"]
+    if w then
+        local t, v = w:match("^(%d+)x(%d+)$")
+        if not t then error("--entity-width expects TOTALxVERSION, e.g. 32x8") end
+        benchWidthTotal, benchWidthVersion, benchWidthTag = t, v, "-w" .. t .. "x" .. v
+    end
+end
+
 workspace "Astra"
     architecture "x64"
     filter "system:macosx"
@@ -257,8 +274,8 @@ workspace "Astra"
             staticruntime "on"
             location "ide"  -- Project files go to ide folder
             
-            targetdir ("bin/" .. outputdir .. "/%{prj.name}")
-            objdir ("bin-int/" .. outputdir .. "/%{prj.name}")
+            targetdir ("bin/" .. outputdir .. "/%{prj.name}" .. (benchWidthTag or ""))
+            objdir ("bin-int/" .. outputdir .. "/%{prj.name}" .. (benchWidthTag or ""))
             
             files
             {
@@ -284,6 +301,10 @@ workspace "Astra"
             {
                 "BENCHMARK_STATIC_DEFINE"   -- Required when linking static benchmark lib
             }
+
+            if benchWidthTotal then
+                defines { "ASTRA_ENTITY_BITS=" .. benchWidthTotal .. "LLU", "ASTRA_ENTITY_VERSION_BITS=" .. benchWidthVersion .. "LLU" }
+            end
             
             filter "system:windows"
                 systemversion "latest"
