@@ -339,7 +339,8 @@ namespace Astra
             sub.SetChecksumEnabled(false);
             if (!decode(sub) || sub.HasError() || sub.GetRemaining() != 0)
             {
-                if (m_error == SerializationError::None) m_error = SerializationError::CorruptedData;
+                if (m_error == SerializationError::None)
+                    m_error = sub.HasError() ? sub.GetError() : SerializationError::CorruptedData;
                 return false;
             }
             return true;

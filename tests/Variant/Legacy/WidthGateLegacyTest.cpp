@@ -15,7 +15,7 @@ TEST(WidthGate, LegacyBuildReadsOwnV7)
     Astra::BinaryHeader h;
     ASSERT_GE(bytes.size(), sizeof(h));
     std::memcpy(&h, bytes.data(), sizeof(h));
-    EXPECT_EQ(h.version, 7u);
+    EXPECT_EQ(static_cast<unsigned>(h.version), 7u);
     EXPECT_EQ(h.ArchiveWidths().entity, 32u);
     EXPECT_EQ(h.ArchiveWidths().version, 8u);
     EXPECT_EQ(h.ArchiveWidths().tag, 0u);
