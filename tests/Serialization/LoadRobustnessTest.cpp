@@ -1004,7 +1004,7 @@ TEST(LoadRobustness, EntityManagerAliveIdSegmentIndexExplosionIsRejected)
         writer(static_cast<uint32_t>(1));                   // aliveCount = 1
 
         // The one alive entity: id is legitimate (well under Entity::ID_MASK,
-        // ~16.7M for the default 32-bit-ID/8-bit-version build), so it passes
+        // 2^32 - 1 for the default 64/32 build), so it passes
         // the existing id >= Entity::ID_MASK check untouched -- the only thing
         // wrong here is what the corrupted config turns it into (segIdx == id).
         writer(static_cast<IDType>(15'000'000));            // id

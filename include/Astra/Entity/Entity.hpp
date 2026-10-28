@@ -13,14 +13,16 @@
 // ============================================================================
 // Users can configure entity sizing by defining these before including Astra:
 //
-// #define ASTRA_ENTITY_BITS 32           // Total bits (16, 32, or 64)
-// #define ASTRA_ENTITY_VERSION_BITS 8    // Version bits
+// #define ASTRA_ENTITY_BITS 64           // Total bits (16, 32, or 64)
+// #define ASTRA_ENTITY_VERSION_BITS 32   // Version bits
 //
-// Common configurations:
-// - Small: 16-bit total, 4-bit version = 4K entities, 16 versions
-// - Default: 32-bit total, 8-bit version = 16M entities, 256 versions
-// - Large: 64-bit total, 32-bit version = 4B entities, 4B versions
-// - Custom: 64-bit total, 16-bit version = 281T entities, 65K versions
+// Common configurations (ids = 2^(total - version) - 1, one index reserved;
+// versions per slot = 2^version - 1, then the slot retires):
+// - Default: 64-bit total, 32-bit version = 4,294,967,295 entities (one index reserved), 4,294,967,295 versions per slot
+// - Large-id: 64-bit total, 16-bit version = 281T entities, 65,535 versions
+// - Compact: 32-bit total, 8-bit version = 16.7M entities, 255 versions
+// - Small: 16-bit total, 8-bit version = 255 entities, 255 versions
+// Binary archives record these widths and do not migrate across them.
 // ============================================================================
 
 namespace Astra
@@ -53,6 +55,7 @@ namespace Astra
             static constexpr auto ID_MASK       = Traits::ID_MASK;
             static constexpr auto VERSION_MASK  = Traits::VERSION_MASK;
             static constexpr auto VERSION_SHIFT = Traits::VERSION_SHIFT;
+            static constexpr auto MAX_SAFE_ID   = Traits::MAX_SAFE_ID;
 
             constexpr BasicEntity() noexcept : m_entity{Traits::INVALID} {}
             constexpr explicit BasicEntity(StorageType value) noexcept : m_entity{value} {}
@@ -147,10 +150,10 @@ namespace Astra
     };
 
 #ifndef ASTRA_ENTITY_BITS
-    #define ASTRA_ENTITY_BITS 32LLU
+    #define ASTRA_ENTITY_BITS 64LLU
 #endif
 #ifndef ASTRA_ENTITY_VERSION_BITS
-    #define ASTRA_ENTITY_VERSION_BITS 8LLU
+    #define ASTRA_ENTITY_VERSION_BITS 32LLU
 #endif
 
     static_assert(ASTRA_ENTITY_BITS == 16 || ASTRA_ENTITY_BITS == 32 || ASTRA_ENTITY_BITS == 64, "ASTRA_ENTITY_BITS must be 16, 32, or 64");
@@ -199,3 +202,10 @@ namespace std
         }
     };
 }
+
+#if ASTRA_ENTITY_BITS == 64 && ASTRA_ENTITY_VERSION_BITS == 32
+static_assert(sizeof(Astra::Entity) == 8);
+static_assert(sizeof(Astra::Entity::VersionType) == 4);
+static_assert(Astra::Entity::ID_MASK == 0xFFFF'FFFFull); // 32 id bits (Entity::ID_BITS lives on EntityTraits)
+static_assert(Astra::Entity::VERSION_MASK == 0xFFFF'FFFFu);
+#endif

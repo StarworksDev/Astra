@@ -224,3 +224,52 @@ TEST_F(RegistryTest, DestroyEntityRetiresAnExhaustedSlot)
     EXPECT_FALSE(registry->IsValid(first));
     EXPECT_FALSE(registry->IsValid(e));
 }
+
+// Lane s3.4 item 2: a retired id stays retired across Save/Load, and exhausting the
+// id space afterwards ends in Entity::Invalid(). ID_MASK = 255 here, so it is cheap.
+TEST_F(EntityManagerSerializationTest, RetireThenSaveLoadNeverReturnsId)
+{
+    EntityManager pool;
+    const Entity first = pool.Create();
+    Entity e = first;
+    for (std::size_t i = 1; i < Entity::VERSION_MASK; ++i)
+    {
+        ASSERT_TRUE(pool.Destroy(e));
+        e = pool.Create();
+        ASSERT_EQ(e.GetID(), first.GetID());
+    }
+    ASSERT_TRUE(pool.Destroy(e));                            // retire
+    const std::size_t retiredBefore = pool.GetRetiredCount();
+    ASSERT_EQ(retiredBefore, 1u);
+    const std::size_t nextId = pool.Capacity();
+
+    std::vector<std::byte> buffer;
+    {
+        BinaryWriter writer(buffer);
+        pool.Serialize(writer);
+        ASSERT_FALSE(writer.HasError());
+    }
+    BinaryReader reader(buffer);
+    auto result = EntityManager::Deserialize(reader);
+    ASSERT_TRUE(result.IsOk());
+    auto& loaded = *result.GetValue();
+
+    EXPECT_FALSE(loaded->IsValid(first));
+    EXPECT_FALSE(loaded->IsValid(e));
+    EXPECT_EQ(loaded->RecycledCount(), 0u);
+    EXPECT_EQ(loaded->Capacity(), nextId);
+    EXPECT_EQ(loaded->GetRetiredCount(), 0u);
+
+    // Exhaust the remaining ids; the retired id is never handed out.
+    std::size_t created = 0;
+    for (;; ++created)
+    {
+        ASSERT_LE(created, 1000u) << "id space never exhausted";
+        const Entity n = loaded->Create();
+        if (n == Entity::Invalid())
+            break;
+        ASSERT_NE(n.GetID(), first.GetID());
+    }
+    EXPECT_GT(created, 0u);
+    EXPECT_EQ(loaded->Create(), Entity::Invalid());
+}
