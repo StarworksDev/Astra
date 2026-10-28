@@ -13,9 +13,9 @@
 #    once a second. A leg whose mean exceeds -MaxForeignCpu, or that saw cl/link, is marked LOUD in run.log
 #    and redone once after the desk quiets.
 #    A leg STILL loud after its redo is recorded: a CONTAMINATED block is printed above the table, saved in
-#    <Out>	able.md, and the script exits 4 "unjudgeable window" (the table is then not to be trusted).
+#    <Out>\table.md, and the script exits 4 "unjudgeable window" (the table is then not to be trusted).
 # 4. Calls benchmark\s4_gate.ps1 -Threshold 10 -BaseLabel 32x8 -Markdown over the json; the table is also saved
-#    to <Out>	able.md.
+#    to <Out>\table.md.
 # Stale files: once the desk check passes, base_*/branch_* json/txt/err and table.md in <Out> are DELETED, so s4_gate
 #    never mixes files from an earlier or aborted run (run.log is kept and appended; it is UTF-16 on PS 5.1).
 # Exit codes: 0 measured clean, 3 desk loud (not measured), 4 a leg was still loud after its redo.
@@ -176,9 +176,12 @@ if ($stillLoud.Count -gt 0) {
     $hdr += ($stillLoud | ForEach-Object { "- $_" })
     $hdr += ''
 }
-$hdr | Out-File -Encoding utf8 $tableMd
 $hdr | ForEach-Object { Write-Host $_ }
-& (Join-Path $PSScriptRoot 's4_gate.ps1') -Dir $Out -Threshold 10 -BaseLabel 32x8 -Markdown | Tee-Object -FilePath $tableMd -Append
-'gate exit {0} (information only)' -f $LASTEXITCODE | Tee-Object -FilePath $log -Append
+$gate = @(& (Join-Path $PSScriptRoot 's4_gate.ps1') -Dir $Out -Threshold 10 -BaseLabel 32x8 -Markdown | ForEach-Object { "$_" })
+$gateExit = $LASTEXITCODE
+$gate | ForEach-Object { Write-Host $_ }
+# table.md: ONE encoding (UTF-8, no BOM) written in a single call; Out-File/Tee-Object -Append differ between PS 5.1 and 7.
+[System.IO.File]::WriteAllLines($tableMd, [string[]](@($hdr) + $gate), (New-Object System.Text.UTF8Encoding($false)))
+'gate exit {0} (information only)' -f $gateExit | Tee-Object -FilePath $log -Append
 if ($stillLoud.Count -gt 0) { 'UNJUDGEABLE WINDOW: {0} leg(s) still loud after redo; table.md marked CONTAMINATED' -f $stillLoud.Count | Tee-Object -FilePath $log -Append; exit 4 }
 exit 0
