@@ -977,8 +977,8 @@ namespace Astra
             });
 
             // Write storage metadata
-            writer(static_cast<uint32_t>(m_archetypes.size()));
-            writer(static_cast<uint32_t>(located.size()));
+            writer.WriteCount32(m_archetypes.size());
+            writer.WriteCount32(located.size());
 
             // Write each archetype, including the root (zero-component) archetype
             // at index 0 - its entities must round-trip through Save/Load just
@@ -989,7 +989,7 @@ namespace Astra
                 const auto& entry = m_archetypes[i];
                 
                 // Write archetype index for reference
-                writer(static_cast<uint32_t>(i));
+                writer.WriteCount32(i);
                 
                 // Serialize the archetype
                 entry.archetype->Serialize(writer);

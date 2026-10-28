@@ -342,7 +342,7 @@ namespace Astra
             // Get and write all recycled entries
             std::vector<EntityIDStack::RecycledEntry> recycledEntries;
             m_idStack.GetAllRecycledEntries(recycledEntries);
-            writer(static_cast<uint32_t>(recycledEntries.size()));
+            writer.WriteCount32(recycledEntries.size());
             for (const auto& entry : recycledEntries)
             {
                 writer(entry.id);
@@ -350,7 +350,7 @@ namespace Astra
             }
             
             // Write table state
-            writer(static_cast<uint32_t>(m_table.AliveCount()));
+            writer.WriteCount32(m_table.AliveCount());
             
             // Write all alive entities
             for (auto it = m_table.begin(); it != m_table.end(); ++it)

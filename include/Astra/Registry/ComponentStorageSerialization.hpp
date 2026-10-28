@@ -141,7 +141,7 @@ namespace Astra
         std::sort(stored.begin(), stored.end(),
                   [](const Detail::StoredComponent& a, const Detail::StoredComponent& b) { return a.desc->hash < b.desc->hash; });
 
-        w(static_cast<uint32_t>(stored.size()));
+        w.WriteCount32(stored.size());
         for (const Detail::StoredComponent& c : stored)
         {
             const ComponentDescriptor& desc = *c.desc;
@@ -153,7 +153,7 @@ namespace Astra
             w(desc.version);
             w(c.kind);
             w(flags);
-            w(static_cast<uint32_t>(c.entities.size()));
+            w.WriteCount32(c.entities.size());
 
             // Format v7: u64 payload length prefix (the whole frame under LZ4). A writer
             // stamped below v7 keeps the v6 entry body.
@@ -168,6 +168,7 @@ namespace Astra
                     sub.SetChecksumEnabled(false);
                     Detail::WriteStoredPayload(sub, c, flags);
                     sub.Flush();
+                    if (sub.HasError()) w.SetError(sub.GetError());
                 }
                 if (framed)
                     w.WriteLengthPrefixedCompressedBlock(payload.data(), payload.size());
@@ -186,6 +187,7 @@ namespace Astra
                         sub.SetChecksumEnabled(false);
                         Detail::WriteStoredPayload(sub, c, flags);
                         sub.Flush();
+                        if (sub.HasError()) w.SetError(sub.GetError());
                     }
                     w(static_cast<uint64_t>(payload.size()));
                     w.WriteBytes(payload.data(), payload.size());

@@ -398,6 +398,7 @@ namespace Astra
                 if (!ptr)
                     return;  // command not recorded; Execute() reports AllocationFailed
 
+                ASTRA_ASSERT(count <= UINT32_MAX, "CreateEntities payload count exceeds uint32_t");
                 auto* payload = new (ptr + sizeof(CommandHeader)) CreateEntitiesPayload{static_cast<uint32_t>(count)};
 
                 Entity* entityDst = reinterpret_cast<Entity*>(payload + 1);
@@ -456,6 +457,7 @@ namespace Astra
             if (!ptr)
                 return;
 
+            ASTRA_ASSERT(count <= UINT32_MAX, "DestroyEntities payload count exceeds uint32_t");
             auto* payload = new (ptr + sizeof(CommandHeader)) DestroyEntitiesPayload{static_cast<uint32_t>(count)};
 
             // Copy entities after payload
