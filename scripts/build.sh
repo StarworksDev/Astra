@@ -64,4 +64,4 @@ cd "$ROOT"
 
 JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
 echo "build.sh: $CONFIG with ${CXX:-the default C++ compiler} on $PLATFORM ($JOBS jobs)"
-make config="$MAKE_CONFIG" AstraTest AstraCompile16 AstraCompile64 -j"$JOBS"
+make config="$MAKE_CONFIG" AstraTest AstraTestNarrow AstraTestLegacy AstraCompile16 AstraCompile64 -j"$JOBS"

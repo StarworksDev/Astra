@@ -76,8 +76,8 @@ TEST_F(EntityTest, IDAndVersionExtraction)
         {0, 1},
         {12345, 42},
         {Astra::Entity::ID_MASK, 0},  // Max ID
-        {0, 255},  // Max version for 8-bit
-        {Astra::Entity::ID_MASK, 255}  // Max both
+        {0, Astra::Entity::VERSION_MASK},  // Max version
+        {Astra::Entity::ID_MASK, Astra::Entity::VERSION_MASK}  // Max both
     };
     
     for (const auto& tc : cases)
