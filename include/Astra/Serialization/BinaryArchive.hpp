@@ -9,6 +9,7 @@
 #include <bit>  // C++20 std::endian
 
 #include "../Core/Base.hpp"
+#include "../Entity/Entity.hpp"
 #include "../Core/Result.hpp"
 #include "../Core/Simd.hpp"
 #include "SerializationError.hpp"
@@ -122,6 +123,21 @@ namespace Astra
     };
     
     /**
+     * Entity handle widths in bits. v7+ archives record the saving build's widths in
+     * the header; v6 and older predate the field and are by definition 32/8/0.
+     */
+    struct EntityWidths
+    {
+        uint8_t entity;
+        uint8_t version;
+        uint8_t tag;
+    };
+
+    inline constexpr EntityWidths kBuildEntityWidths{
+        static_cast<uint8_t>(ASTRA_ENTITY_BITS), static_cast<uint8_t>(ASTRA_ENTITY_VERSION_BITS), 0};
+    inline constexpr EntityWidths kLegacyEntityWidths{32, 8, 0};
+
+    /**
      * Header structure for binary archives
      * Aligned to 32 bytes for cache efficiency and future expansion
      */
@@ -148,6 +164,19 @@ namespace Astra
             dataChecksum = 0;
             compressionMode = static_cast<uint8_t>(CompressionMode::None);
             std::memset(reserved, 0, sizeof(reserved));
+            SetWidths(kBuildEntityWidths.entity, kBuildEntityWidths.version, kBuildEntityWidths.tag);
+        }
+
+        // reserved[0..2] = entity / version / tag bits of the saving build (v7+).
+        [[nodiscard]] uint8_t EntityBits() const noexcept { return reserved[0]; }
+        [[nodiscard]] uint8_t VersionBits() const noexcept { return reserved[1]; }
+        [[nodiscard]] uint8_t TagBits() const noexcept { return reserved[2]; }
+        void SetWidths(uint8_t e, uint8_t v, uint8_t t) noexcept { reserved[0] = e; reserved[1] = v; reserved[2] = t; }
+
+        // The widths this archive was written with: the stamped ones from v7, 32/8/0 before.
+        [[nodiscard]] EntityWidths ArchiveWidths() const noexcept
+        {
+            return version >= 7 ? EntityWidths{EntityBits(), VersionBits(), TagBits()} : kLegacyEntityWidths;
         }
         
         [[nodiscard]] bool IsValid() const noexcept
