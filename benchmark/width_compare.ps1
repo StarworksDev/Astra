@@ -12,7 +12,15 @@
 #    CPU = total CPU % minus the benchmark process's own share (its CPU-time delta / wall delta / logical cores),
 #    once a second. A leg whose mean exceeds -MaxForeignCpu, or that saw cl/link, is marked LOUD in run.log
 #    and redone once after the desk quiets.
-# 4. Calls benchmark\s4_gate.ps1 -Threshold 10 -BaseLabel 32x8 -Markdown over the json.
+#    A leg STILL loud after its redo is recorded: a CONTAMINATED block is printed above the table, saved in
+#    <Out>	able.md, and the script exits 4 "unjudgeable window" (the table is then not to be trusted).
+# 4. Calls benchmark\s4_gate.ps1 -Threshold 10 -BaseLabel 32x8 -Markdown over the json; the table is also saved
+#    to <Out>	able.md.
+# Stale files: once the desk check passes, base_*/branch_* json/txt/err and table.md in <Out> are DELETED, so s4_gate
+#    never mixes files from an earlier or aborted run (run.log is kept and appended; it is UTF-16 on PS 5.1).
+# Exit codes: 0 measured clean, 3 desk loud (not measured), 4 a leg was still loud after its redo.
+# Test-only knobs: -LegLoudCpu (per-leg LOUD threshold, default = -MaxForeignCpu; -1 forces every leg LOUD),
+#    -RedoWaitSec (max wait before a redo, default 600).
 # -DeskCheckOnly stops after step 2 (exit 0 quiet, 3 loud).
 param(
     [string]$Out = (Join-Path $PSScriptRoot '..\test-results\width-compare'),
@@ -21,6 +29,8 @@ param(
     [string]$Filter = '^BM_(CreateEntities|CreateEntitiesBatch|AddRemoveByID|IterateSingleComponent|IterateTwoComponents|IterateFiveComponents|GetComponent|Storage_RandomGet_.*|AddComponents|RemoveComponents|CommandBufferAddRemove|ForEachChild|ForEachDescendant)(/|$)',
     [int]$DeskCheckSec = 60,
     [double]$MaxForeignCpu = 10,
+    [double]$LegLoudCpu = $MaxForeignCpu,
+    [int]$RedoWaitSec = 600,
     [int]$Cores = [Environment]::ProcessorCount,
     [switch]$SkipBuild,
     [switch]$DeskCheckOnly,
@@ -32,15 +42,20 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 $log = Join-Path $Out 'run.log'
 
+# One total-CPU sample; throws (never returns $null) so a counter failure cannot be indexed as an empty result.
+function Get-TotalCpu {
+    $c = Get-Counter '\Processor(_Total)\% Processor Time' -SampleInterval 1 -MaxSamples 1 -ErrorAction Stop
+    return [double]$c.CounterSamples[0].CookedValue
+}
 function Get-BuildProcs { @(Get-Process cl, link, MSBuild -ErrorAction SilentlyContinue) }
 
-# ---- build (BelowNormal, /m:2, /nr:false; same pattern as scripts/build.ps1's desk-friendly form) ----
+# ---- build (BelowNormal, /m:2, /nr:false; same pattern as the SDD's build-low.ps1) ----
 function Invoke-Low([string]$exe, [string[]]$argList) {
     $p = Start-Process -FilePath $exe -ArgumentList $argList -NoNewWindow -PassThru
     $null = $p.Handle; $p.PriorityClass = 'BelowNormal'; $p.WaitForExit()
     if ($p.ExitCode -ne 0) { throw "$exe failed with exit code $($p.ExitCode)" }
 }
-function Build-Variant([string[]]$premakeExtra) {
+function Get-Tools {
     $lock = @{}
     foreach ($l in Get-Content "$root\scripts\premake.lock") { if ($l -match '^\s*(#|$)') { continue }; $k, $v = $l -split '\s+', 2; $lock[$k] = $v.Trim() }
     $premake = "$root\.tools\premake\$($lock['version'])\premake5.exe"
@@ -49,11 +64,15 @@ function Build-Variant([string[]]$premakeExtra) {
     $vsv = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -property installationVersion
     $action = if ([int]($vsv.Split('.')[0]) -ge 18) { 'vs2026' } else { 'vs2022' }
     $msbuild = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+    return @{ premake = $premake; msbuild = $msbuild; action = $action }
+}
+function Build-Variant([string[]]$premakeExtra) {
+    $t = Get-Tools; $action = $t.action
     Push-Location $root
     try {
-        Invoke-Low $premake (@($action) + $premakeExtra)
+        Invoke-Low $t.premake (@($action) + $premakeExtra)
         $sln = if ($action -eq 'vs2026' -and (Test-Path 'Astra.slnx')) { 'Astra.slnx' } else { 'Astra.sln' }
-        Invoke-Low $msbuild @($sln, '/p:Configuration=Release', '/m:2', '/p:CL_MPCount=1', '/nologo', '/v:minimal', '/nr:false', '/t:Astra\AstraBenchmark')
+        Invoke-Low $t.msbuild @($sln, '/p:Configuration=Release', '/m:2', '/p:CL_MPCount=1', '/nologo', '/v:minimal', '/nr:false', '/t:Astra\AstraBenchmark')
     } finally { Pop-Location }
 }
 
@@ -74,17 +93,36 @@ if (($deskMean -gt $MaxForeignCpu -or $bp.Count -gt 0) -and -not $Force) {
 }
 if ($DeskCheckOnly) { exit 0 }
 
+# fresh run: never let s4_gate see files from an earlier or aborted run
+Get-ChildItem $Out -File | Where-Object { $_.Name -match '^(base|branch)_\d+\.(json|txt|err)$' -or $_.Name -eq 'table.md' } | ForEach-Object { Remove-Item $_.FullName -Force; 'removed stale {0}' -f $_.Name | Tee-Object -FilePath $log -Append }
+
 # ---- build both variants, each to its own bin folder ----
 $cfgDir = Join-Path $root 'bin\Release-windows-x86_64'
 $exeBranch = Join-Path $cfgDir 'AstraBenchmark\AstraBenchmark.exe'
 $exeBase = Join-Path $cfgDir 'AstraBenchmark-w32x8\AstraBenchmark.exe'
 if (-not $SkipBuild) {
-    Build-Variant @('--entity-width=32x8')
-    Build-Variant @()
+    try {
+        Build-Variant @('--entity-width=32x8')
+        Build-Variant @()
+    } catch {
+        # leave the generated IDE project in the default (64/32) state, not 32x8
+        $t = Get-Tools; Push-Location $root
+        try { Invoke-Low $t.premake @($t.action) } catch { Write-Warning "premake restore failed: $_" } finally { Pop-Location }
+        throw
+    }
+} else {
+    $since = (git -C $root log -1 --format=%cI -- include benchmark premake5.lua 2>$null)
+    if ($since) {
+        $ct = [datetimeoffset]::Parse($since).LocalDateTime
+        foreach ($e in $exeBase, $exeBranch) {
+            if ((Test-Path $e) -and (Get-Item $e).LastWriteTime -lt $ct) { Write-Warning "$e is older than the last commit touching include/ or benchmark/ ($ct): rebuild, do not -SkipBuild" }
+        }
+    }
 }
 foreach ($e in $exeBase, $exeBranch) { if (-not (Test-Path $e)) { throw "missing $e" } }
 
 # ---- measure ----
+$stillLoud = New-Object System.Collections.Generic.List[string]
 $paths = @{ base = $exeBase; branch = $exeBranch }
 for ($r = 1; $r -le $Rounds; ++$r) {
     $order = if ($r % 2 -eq 1) { 'base', 'branch' } else { 'branch', 'base' }
@@ -97,30 +135,50 @@ for ($r = 1; $r -le $Rounds; ++$r) {
             $null = $p.Handle
             $peak = 0; $fs = New-Object System.Collections.Generic.List[double]
             $prevOwn = [TimeSpan]::Zero; $prevT = Get-Date
-            while (-not $p.HasExited) {
-                $c = @(Get-Process cl, link -ErrorAction SilentlyContinue).Count; if ($c -gt $peak) { $peak = $c }
-                $tot = (Get-Counter '\Processor(_Total)\% Processor Time' -SampleInterval 1 -MaxSamples 1 -ErrorAction SilentlyContinue).CounterSamples[0].CookedValue
-                try { $p.Refresh(); $own = $p.TotalProcessorTime } catch { break }
-                $now = Get-Date; $dt = ($now - $prevT).TotalSeconds
-                if ($dt -gt 0 -and $null -ne $tot) { $fs.Add([math]::Max(0, $tot - ($own - $prevOwn).TotalSeconds / $dt / $Cores * 100)) }
-                $prevOwn = $own; $prevT = $now
+            try {
+                while (-not $p.HasExited) {
+                    $c = @(Get-Process cl, link -ErrorAction SilentlyContinue).Count; if ($c -gt $peak) { $peak = $c }
+                    $tot = Get-TotalCpu
+                    try { $p.Refresh(); $own = $p.TotalProcessorTime } catch { break }
+                    $now = Get-Date; $dt = ($now - $prevT).TotalSeconds
+                    if ($dt -gt 0) { $fs.Add([math]::Max(0, $tot - ($own - $prevOwn).TotalSeconds / $dt / $Cores * 100)) }
+                    $prevOwn = $own; $prevT = $now
+                }
+            } catch {
+                if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+                throw "sampling failed during $l round ${r}: $_ (benchmark process stopped)"
             }
             $p.WaitForExit()
             $fmean = if ($fs.Count) { ($fs | Measure-Object -Average).Average } else { 0 }
             $fmax = if ($fs.Count) { ($fs | Measure-Object -Maximum).Maximum } else { 0 }
-            $loud = ($peak -gt 0 -or $fmean -gt $MaxForeignCpu)
+            $loud = ($peak -gt 0 -or $fmean -gt $LegLoudCpu)
             '  {0} round {1} try {2} start {3:s} exit={4} cl/link-peak={5} foreign-cpu-mean/max={6:N0}/{7:N0}{8}' -f $l, $r, $try, $t0, $p.ExitCode, $peak, $fmean, $fmax, $(if ($loud) { ' LOUD' } else { '' }) | Tee-Object -FilePath $log -Append
             if ($p.ExitCode -ne 0) { throw "$l round $r exited $($p.ExitCode)" }
             if (-not $loud) { break }
-            if ($try -eq 1) { # wait (up to 10 min) for the desk to quiet before the redo
+            if ($try -eq 1) { # wait (up to -RedoWaitSec) for BOTH build processes and CPU load to clear before the redo
                 $tw = Get-Date
-                do { Start-Sleep 15 } while ((@(Get-BuildProcs).Count -gt 0) -and ((Get-Date) - $tw).TotalSeconds -lt 600)
+                do {
+                    Start-Sleep 5
+                    $busy = (@(Get-BuildProcs).Count -gt 0) -or ((Get-TotalCpu) -gt $LegLoudCpu)
+                } while ($busy -and ((Get-Date) - $tw).TotalSeconds -lt $RedoWaitSec)
+            } else {
+                $stillLoud.Add(('{0} round {1} (foreign CPU mean {2:N0} %, cl/link peak {3})' -f $l, $r, $fmean, $peak))
             }
         }
     }
 }
 
 # ---- compare (information only: the exit code is not a gate) ----
-& (Join-Path $PSScriptRoot 's4_gate.ps1') -Dir $Out -Threshold 10 -BaseLabel 32x8 -Markdown
+$tableMd = Join-Path $Out 'table.md'
+$hdr = @()
+if ($stillLoud.Count -gt 0) {
+    $hdr += '**CONTAMINATED: unjudgeable window.** These legs were still LOUD after their redo; the table below is NOT to be trusted:'
+    $hdr += ($stillLoud | ForEach-Object { "- $_" })
+    $hdr += ''
+}
+$hdr | Out-File -Encoding utf8 $tableMd
+$hdr | ForEach-Object { Write-Host $_ }
+& (Join-Path $PSScriptRoot 's4_gate.ps1') -Dir $Out -Threshold 10 -BaseLabel 32x8 -Markdown | Tee-Object -FilePath $tableMd -Append
 'gate exit {0} (information only)' -f $LASTEXITCODE | Tee-Object -FilePath $log -Append
+if ($stillLoud.Count -gt 0) { 'UNJUDGEABLE WINDOW: {0} leg(s) still loud after redo; table.md marked CONTAMINATED' -f $stillLoud.Count | Tee-Object -FilePath $log -Append; exit 4 }
 exit 0
