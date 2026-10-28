@@ -18,6 +18,7 @@
 
 #include "BinaryArchive.hpp"
 #include "Compression/Compression.hpp"
+#include "../Core/Log.hpp"
 #include "../Core/Result.hpp"
 #include "../Core/TypeID.hpp"
 
@@ -165,6 +166,23 @@ namespace Astra
                 return Result<BinaryHeader, SerializationError>::Err(SerializationError::UnsupportedVersion);
             }
             
+            {
+                const EntityWidths archive = header.ArchiveWidths();
+                if (archive.entity != kBuildEntityWidths.entity
+                    || archive.version != kBuildEntityWidths.version
+                    || archive.tag != kBuildEntityWidths.tag)
+                {
+                    m_error = SerializationError::EntityWidthMismatch;
+                    const std::string msg = "Astra: archive entity widths "
+                        + std::to_string(archive.entity) + "/" + std::to_string(archive.version) + "/" + std::to_string(archive.tag)
+                        + " do not match this build's "
+                        + std::to_string(kBuildEntityWidths.entity) + "/" + std::to_string(kBuildEntityWidths.version) + "/" + std::to_string(kBuildEntityWidths.tag)
+                        + "; binary archives do not migrate across entity widths";
+                    ASTRA_LOG_ERROR(msg);
+                    return Result<BinaryHeader, SerializationError>::Err(SerializationError::EntityWidthMismatch);
+                }
+            }
+
             if (!header.IsEndianCompatible())
             {
                 m_error = SerializationError::EndiannessMismatch;
