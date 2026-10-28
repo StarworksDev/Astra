@@ -4,6 +4,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <span>
 #include <string>
@@ -122,4 +125,71 @@ TEST(WidthGate, TruncatedHeaderIsNotWidthError)
     auto loaded = LoadBytes(std::span<const std::byte>(bytes.data(), 20));
     ASSERT_TRUE(loaded.IsErr());
     EXPECT_NE(*loaded.GetError(), Astra::SerializationError::EntityWidthMismatch);
+}
+
+// ---- Default build (64/32/0) refuses every foreign-width archive (lane step 1, Task 6) ----
+#ifndef ASTRA_TEST_SOURCE_DIR
+    #error "ASTRA_TEST_SOURCE_DIR must be defined by the build"
+#endif
+
+namespace
+{
+    constexpr const char* kRefusal =
+        "Astra: archive entity widths 32/8/0 do not match this build's 64/32/0; "
+        "binary archives do not migrate across entity widths";
+
+    std::vector<std::byte> ReadGolden(const char* name)
+    {
+        const auto path = std::filesystem::path(ASTRA_TEST_SOURCE_DIR) / "Variant" / "Legacy" / "data" / name;
+        std::ifstream in(path, std::ios::binary);
+        std::vector<char> raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::vector<std::byte> out(raw.size());
+        if (!raw.empty()) std::memcpy(out.data(), raw.data(), raw.size());
+        return out;
+    }
+
+    void ExpectRefusedAs32x8(const std::vector<std::byte>& bytes)
+    {
+        ASSERT_FALSE(bytes.empty());
+        Capture cap;
+        Astra::Testing::ScopedLogSink guard(&CapturingSink, &cap);
+        LevelGuard level;
+        auto loaded = LoadBytes(bytes);
+        ASSERT_TRUE(loaded.IsErr());
+        EXPECT_EQ(*loaded.GetError(), Astra::SerializationError::EntityWidthMismatch);
+        EXPECT_EQ(cap.errors, 1);
+        EXPECT_EQ(cap.message, kRefusal);
+    }
+}
+
+TEST(WidthGate, V6GoldenRefusedOnDefault)
+{
+    Astra::TestSupport::ScopedDefaultTypeContext ctx;
+    for (const char* name : {"v6_none.bin", "v6_lz4.bin"})
+    {
+        SCOPED_TRACE(name);
+        ExpectRefusedAs32x8(ReadGolden(name));
+    }
+}
+
+TEST(WidthGate, V5HeaderRefusedOnDefault)
+{
+    Astra::TestSupport::ScopedDefaultTypeContext ctx;
+    auto bytes = SaveOne();
+    ASSERT_GE(bytes.size(), sizeof(Astra::BinaryHeader));
+    Astra::BinaryHeader header;
+    std::memcpy(&header, bytes.data(), sizeof(header));
+    header.version = 5; // width-gate-case
+    std::memcpy(bytes.data(), &header, sizeof(header));
+    ExpectRefusedAs32x8(bytes);
+}
+
+TEST(WidthGate, V7At32x8RefusedOnDefault)
+{
+    Astra::TestSupport::ScopedDefaultTypeContext ctx;
+    auto bytes = SaveOne();
+    Patch(bytes, 0, 32);
+    Patch(bytes, 1, 8);
+    Patch(bytes, 2, 0);
+    ExpectRefusedAs32x8(bytes);
 }

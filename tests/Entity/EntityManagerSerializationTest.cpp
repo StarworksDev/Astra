@@ -515,3 +515,48 @@ TEST_F(EntityManagerSerializationTest, LargeScale)
         }
     }
 }
+// Default-width round trip: recycled ids and the fresh-id watermark survive.
+TEST_F(EntityManagerSerializationTest, DefaultRoundTripKeepsRecycledAndNextId)
+{
+    EntityManager pool;
+    std::vector<Entity> made;
+    for (int i = 0; i < 10; ++i)
+        made.push_back(pool.Create());
+    ASSERT_TRUE(pool.Destroy(made[3]));
+    ASSERT_TRUE(pool.Destroy(made[7]));
+    const std::size_t nextId = pool.Capacity();
+    ASSERT_EQ(nextId, 10u);
+    ASSERT_EQ(pool.RecycledCount(), 2u);
+
+    std::vector<std::byte> buffer;
+    {
+        BinaryWriter writer(buffer);
+        pool.Serialize(writer);
+        ASSERT_FALSE(writer.HasError());
+    }
+    BinaryReader reader(buffer);
+    auto result = EntityManager::Deserialize(reader);
+    ASSERT_TRUE(result.IsOk());
+    auto& loaded = *result.GetValue();
+
+    EXPECT_EQ(loaded->Capacity(), nextId);
+    EXPECT_EQ(loaded->RecycledCount(), 2u);
+    EXPECT_EQ(loaded->Size(), 8u);
+    for (int i = 0; i < 10; ++i)
+    {
+        if (i == 3 || i == 7)
+            EXPECT_FALSE(loaded->IsValid(made[i]));
+        else
+            EXPECT_TRUE(loaded->IsValid(made[i]));
+    }
+    // LIFO: 7 then 3, each at its next version; then a fresh id at nextId.
+    const Entity r1 = loaded->Create();
+    const Entity r2 = loaded->Create();
+    EXPECT_EQ(r1.GetID(), 7u);
+    EXPECT_EQ(r1.GetVersion(), made[7].GetVersion() + 1);
+    EXPECT_EQ(r2.GetID(), 3u);
+    EXPECT_EQ(r2.GetVersion(), made[3].GetVersion() + 1);
+    const Entity fresh = loaded->Create();
+    EXPECT_EQ(fresh.GetID(), nextId);
+    EXPECT_EQ(fresh.GetVersion(), 1u);
+}

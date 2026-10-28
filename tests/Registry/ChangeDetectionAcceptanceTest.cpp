@@ -53,7 +53,7 @@ TEST(ChangeDetectionAcceptance, FivePercentPerFrameVisitsOnlyChangedChunksAndMat
 
         // "Physics" writes 5% of LocalTransforms, CLUSTERED (as a real scene is: a moving
         // region of entities), via the explicit raw-pointer contract.
-        std::unordered_set<uint32_t> changed;
+        std::unordered_set<Astra::Entity::StorageType> changed;
         const size_t start = std::uniform_int_distribution<size_t>(0, kN - kN / 20)(rng);
         for (size_t i = start; i < start + kN / 20; ++i)
         {
