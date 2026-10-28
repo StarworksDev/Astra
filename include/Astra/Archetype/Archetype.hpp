@@ -996,7 +996,7 @@ namespace Astra
                         // compression happens exactly once, here in the outer stream.
                         std::vector<std::byte> colBuf;
                         {
-                            BinaryWriter sub(colBuf);
+                            BinaryWriter sub(colBuf, 256);
                             sub.SetChecksumEnabled(false);
                             SerializeColumn(sub, chunk.get(), desc, chunkEntityCount);
                             sub.Flush();
@@ -1010,23 +1010,27 @@ namespace Astra
                     {
                         if (framed)
                         {
-                            // None mode: measure the payload in a scratch pass, write the
-                            // length, then serialize straight into the main stream. The
-                            // archive checksum depends on how bytes are chunked, so the
-                            // payload must reach the main writer piecewise exactly as the
-                            // reader consumes it (a single blob write would not verify).
+                            // v7 None mode mirrors the LZ4 shape without compression: serialize
+                            // ONCE into a checksum-off sub-buffer (padding is relative to the
+                            // payload, as under LZ4), write u64 n, then the n bytes as ONE call.
+                            // The reader mirrors it with one n-byte read, so the chunk-sensitive
+                            // checksum agrees and a later skip is a single n-byte read.
                             std::vector<std::byte> colBuf;
                             {
-                                BinaryWriter sub(colBuf);
+                                BinaryWriter sub(colBuf, 256);
                                 sub.SetChecksumEnabled(false);
                                 SerializeColumn(sub, chunk.get(), desc, chunkEntityCount);
                                 sub.Flush();
                             }
                             writer(static_cast<uint64_t>(colBuf.size()));
+                            writer.WriteBytes(colBuf.data(), colBuf.size());
                         }
-                        // v<=6 None mode: byte-identical to the pre-compression format --
-                        // SerializeColumn writes straight into the main stream.
-                        SerializeColumn(writer, chunk.get(), desc, chunkEntityCount);
+                        else
+                        {
+                            // v<=6 None mode: byte-identical to the pre-compression format --
+                            // SerializeColumn writes straight into the main stream.
+                            SerializeColumn(writer, chunk.get(), desc, chunkEntityCount);
+                        }
                     }
                 }
             }
@@ -1323,18 +1327,17 @@ namespace Astra
                         // archive wrote nothing for reads zero bytes in DivertColumn.
                         const bool diskHasColumn = column.diskSize > 0 || column.hasDisabledSection;
                         bool ok = false;
-                        // Format v7: u64 payload length prefix, verified after the read.
-                        uint64_t framedBytes = 0;
-                        size_t framedStart = 0;
-                        const bool framed = diskHasColumn && reader.GetVersion() >= 7;
-                        if (framed)
+                        if (diskHasColumn && reader.GetVersion() >= 7)
                         {
-                            reader(framedBytes);
-                            if (reader.HasError() || reader.CountExceedsRemaining(framedBytes, 1))
-                                return ResultType::Err(SerializationError::CorruptedData);
-                            framedStart = reader.GetPosition();
+                            // Format v7: u64 n + n bytes; ReadFramedPayload verifies the length
+                            // and that the decode consumed the whole payload.
+                            ok = reader.ReadFramedPayload([&](BinaryReader& sub)
+                            {
+                                return DivertColumn(sub, chunk, desc, chunkEntityCount,
+                                                    column.diskSize > 0, column.hasDisabledSection, *hooks);
+                            });
                         }
-                        if (diskHasColumn && reader.GetVersion() >= 5 && reader.GetCompressionMode() == CompressionMode::LZ4)
+                        else if (diskHasColumn && reader.GetVersion() >= 5 && reader.GetCompressionMode() == CompressionMode::LZ4)
                         {
                             auto blk = reader.ReadCompressedBlock();
                             if (blk.IsErr())
@@ -1353,8 +1356,6 @@ namespace Astra
                         }
                         if (!ok)
                             return ResultType::Err(reader.HasError() ? reader.GetError() : SerializationError::CorruptedData);
-                        if (framed && reader.GetPosition() - framedStart != framedBytes)
-                            return ResultType::Err(SerializationError::CorruptedData);
                         continue;
                     }
 
@@ -1375,25 +1376,31 @@ namespace Astra
                     // DeserializeColumn consume the plain bytes. None archives feed
                     // the main reader directly -- byte-identical to the old format.
                     ResultType colResult = ResultType::Ok(nullptr);
-                    // Format v7: u64 payload length prefix (the whole compressed frame
-                    // under LZ4), verified after the read. v<=6 has none.
-                    uint64_t framedBytes = 0;
-                    size_t framedStart = 0;
-                    const bool framed = reader.GetVersion() >= 7;
-                    if (framed)
-                    {
-                        reader(framedBytes);
-                        if (reader.HasError() || reader.CountExceedsRemaining(framedBytes, 1))
-                            return ResultType::Err(SerializationError::CorruptedData);
-                        framedStart = reader.GetPosition();
-                    }
                     // Compressed columns exist only in v5+ archives. A v<=4 file predates
                     // per-column compression, so its columns are always plain -- even when
                     // its header carries a CompressionMode::LZ4 flag (the flag was written
                     // but never acted on before v5, so last-build v4 "LZ4" files hold plain
                     // columns). Gate on version AND mode so those legacy files read as raw
                     // (spec 4), never misparsed through ReadCompressedBlock.
-                    if (reader.GetVersion() >= 5 && reader.GetCompressionMode() == CompressionMode::LZ4)
+                    if (reader.GetVersion() >= 7)
+                    {
+                        // Format v7: u64 n + n bytes (the whole compressed frame under LZ4);
+                        // ReadFramedPayload verifies the length and full consumption.
+                        const bool okFramed = reader.ReadFramedPayload([&](BinaryReader& sub)
+                        {
+                            colResult = DeserializeColumn(sub, chunk, archetype.get(), desc,
+                                                          static_cast<size_t>(chunkEntityCount),
+                                                          column.diskSize > 0, column.hasDisabledSection);
+                            return colResult.IsOk();
+                        });
+                        if (!okFramed)
+                        {
+                            if (colResult.IsErr())
+                                return colResult;
+                            return ResultType::Err(reader.HasError() ? reader.GetError() : SerializationError::CorruptedData);
+                        }
+                    }
+                    else if (reader.GetVersion() >= 5 && reader.GetCompressionMode() == CompressionMode::LZ4)
                     {
                         auto blk = reader.ReadCompressedBlock();
                         if (blk.IsErr())
@@ -1414,8 +1421,6 @@ namespace Astra
                     }
                     if (colResult.IsErr())
                         return colResult;
-                    if (framed && reader.GetPosition() - framedStart != framedBytes)
-                        return ResultType::Err(SerializationError::CorruptedData);
                 }
 
                 // AppendChunk already installed the chunk in archetype->m_chunks.

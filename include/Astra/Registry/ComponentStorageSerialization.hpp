@@ -164,7 +164,7 @@ namespace Astra
                 // plain bytes into a checksum-off sub-writer, compressed once here.
                 std::vector<std::byte> payload;
                 {
-                    BinaryWriter sub(payload);
+                    BinaryWriter sub(payload, 256);
                     sub.SetChecksumEnabled(false);
                     Detail::WriteStoredPayload(sub, c, flags);
                     sub.Flush();
@@ -178,19 +178,22 @@ namespace Astra
             {
                 if (framed)
                 {
-                    // Measured in a scratch pass, then written straight into the stream
-                    // (the archive checksum is sensitive to byte chunking, so the payload
-                    // must be written piecewise exactly as the reader consumes it).
+                    // v7 None: serialize ONCE into a checksum-off sub-buffer, write u64 n, then
+                    // the n bytes as ONE call (the reader mirrors it; see ReadFramedPayload).
                     std::vector<std::byte> payload;
                     {
-                        BinaryWriter sub(payload);
+                        BinaryWriter sub(payload, 256);
                         sub.SetChecksumEnabled(false);
                         Detail::WriteStoredPayload(sub, c, flags);
                         sub.Flush();
                     }
                     w(static_cast<uint64_t>(payload.size()));
+                    w.WriteBytes(payload.data(), payload.size());
                 }
-                Detail::WriteStoredPayload(w, c, flags);
+                else
+                {
+                    Detail::WriteStoredPayload(w, c, flags);
+                }
             }
         }
     }

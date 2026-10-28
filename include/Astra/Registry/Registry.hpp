@@ -3561,20 +3561,17 @@ namespace Astra
             if (!desc)
                 return refuse(SerializationError::UnknownComponent);   // unregistered in the loading build
 
-            // Format v7: u64 payload length (the whole compressed frame under LZ4),
-            // verified once the payload is consumed. The block gate itself stays >= 6.
-            uint64_t framedBytes = 0;
-            size_t framedStart = 0;
-            const bool framed = r.GetVersion() >= 7;
-            if (framed)
+            if (r.GetVersion() >= 7)
             {
-                r(framedBytes);
-                if (r.HasError() || r.CountExceedsRemaining(framedBytes, 1))
+                // Format v7: u64 n + n bytes (the whole frame under LZ4). The block gate
+                // itself stays >= 6; only the per-entry framing changes.
+                if (!r.ReadFramedPayload([&](BinaryReader& in)
+                    { return Detail::ReadStoredPayload(in, *this, registry, *desc, flags, count); }))
                     return corrupt();
-                framedStart = r.GetPosition();
+                continue;
             }
 
-            // Same gate as the writer: LZ4 archives frame each component's payload.
+            // v6: LZ4 archives frame each component's payload.
             std::vector<uint8_t> inflated;
             std::optional<BinaryReader> sub;
             BinaryReader* in = &r;
@@ -3593,8 +3590,6 @@ namespace Astra
                 return corrupt();
             if (in != &r && in->GetRemaining() != 0)
                 return corrupt();   // a framed block must be consumed exactly
-            if (framed && r.GetPosition() - framedStart != framedBytes)
-                return corrupt();   // v7: the prefix must match the bytes the payload consumed
         }
         return r.HasError() ? corrupt() : true;
     }

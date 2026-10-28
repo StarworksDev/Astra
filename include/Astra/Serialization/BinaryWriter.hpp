@@ -181,9 +181,8 @@ namespace Astra
         {
             m_headerPosition = m_totalBytesWritten;
             m_header = header;
-            // The writer emits the format it stamps: a header below the current version
-            // keeps the matching (unframed) body layout, so synthesized legacy archives
-            // stay byte-faithful. GetVersion() >= 7 selects the u64-framed v7 bodies.
+            // The writer's version follows the header it stamps; GetVersion() >= 7 selects the
+            // u64-framed v7 bodies. Older bodies otherwise follow the caller's block choices.
             m_version = header.version;
             // Set compression mode in header
             m_header.compressionMode = static_cast<uint8_t>(m_compressionMode);
