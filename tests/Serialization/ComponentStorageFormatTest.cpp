@@ -13,6 +13,21 @@ namespace
 {
     using namespace Astra::Test;
 
+    // Format v7: an entry's payload is "u64 n + n bytes". `fn(BinaryWriter&)` writes the payload.
+    template<class Fn>
+    void WritePayload(Astra::BinaryWriter& w, Fn&& fn)
+    {
+        std::vector<std::byte> bytes;
+        {
+            Astra::BinaryWriter sub(bytes);
+            sub.SetChecksumEnabled(false);
+            fn(sub);
+            sub.Flush();
+        }
+        w(static_cast<uint64_t>(bytes.size()));
+        w.WriteBytes(bytes.data(), bytes.size());
+    }
+
     struct BlockHeader { uint64_t hash; uint32_t version; uint8_t kind; uint8_t flags; uint32_t count; };
 
     BlockHeader ReadBlockHeader(Astra::BinaryReader& r)
@@ -86,6 +101,9 @@ TEST(ComponentStorageFormat, BlockIsSortedByHashWithAscendingEntitiesValuesAndDi
         if (b > 0) { EXPECT_GT(h.hash, previous) << "blocks must be sorted by hash"; }
         previous = h.hash;
         EXPECT_EQ(h.version, 1u);
+        uint64_t payloadBytes = 0;
+        r(payloadBytes);   // v7: u64 length prefix
+        const size_t payloadStart = r.GetPosition();
 
         if (h.hash == hierHash)
         {
@@ -123,6 +141,7 @@ TEST(ComponentStorageFormat, BlockIsSortedByHashWithAscendingEntitiesValuesAndDi
                 EXPECT_EQ(v.current, expected[i] == world.e[2] ? 7 : 100);
             }
         }
+        EXPECT_EQ(r.GetPosition() - payloadStart, payloadBytes) << "the prefix must equal the payload length";
     }
     EXPECT_EQ(r.GetRemaining(), 0u);
 }
@@ -130,7 +149,7 @@ TEST(ComponentStorageFormat, BlockIsSortedByHashWithAscendingEntitiesValuesAndDi
 // s8.1: header, EntityManager, ArchetypeManager, ComponentStorage, RelationshipGraph,
 // ResourceStorage, checksum. Parse a None-mode Save up to the block and check it
 // sits right after the archetypes.
-TEST(ComponentStorageFormat, SaveWritesTheBlockBetweenArchetypesAndRelationsAtVersion6)
+TEST(ComponentStorageFormat, SaveWritesTheBlockBetweenArchetypesAndRelationsAtVersion7)
 {
     Astra::TestSupport::ScopedDefaultTypeContext ctx;
     FormatWorld world;
@@ -142,8 +161,8 @@ TEST(ComponentStorageFormat, SaveWritesTheBlockBetweenArchetypesAndRelationsAtVe
 
     uint16_t version = 0;
     std::memcpy(&version, bytes.data() + 5, sizeof(version));   // BinaryHeader: magic[5], then version
-    EXPECT_EQ(version, 6u);
-    EXPECT_EQ(Astra::BINARY_FORMAT_VERSION, 6u);
+    EXPECT_EQ(version, 7u);
+    EXPECT_EQ(Astra::BINARY_FORMAT_VERSION, 7u);
 
     Astra::BinaryReader r{std::span<const std::byte>(bytes)};
     ASSERT_TRUE(r.ReadHeader().IsOk());
@@ -179,9 +198,13 @@ TEST(ComponentStorageFormat, ValuesFlaggedBlockForATagTypeIsRefused)
         uint8_t kind = Astra::StorageFormat::KIND_UNIVERSAL;
         uint8_t flags = Astra::StorageFormat::FLAG_HAS_VALUES;
         Astra::Entity e = reg.CreateEntity<EnTag>();
-        w(stored)(hash)(version)(kind)(flags)(count)(e);
-        uint64_t valueHash = hash; uint32_t valueVersion = 1, payload = 0xABCDu;   // per-element versioned bytes the stub cannot size
-        w(valueHash)(valueVersion)(payload);
+        w(stored)(hash)(version)(kind)(flags)(count);
+        WritePayload(w, [&](Astra::BinaryWriter& p)
+        {
+            p(e);
+            uint64_t valueHash = hash; uint32_t valueVersion = 1, payload = 0xABCDu;   // per-element versioned bytes the stub cannot size
+            p(valueHash)(valueVersion)(payload);
+        });
         ASSERT_FALSE(w.HasError());
     }
     Astra::BinaryReader r{std::span<const std::byte>(bytes)};
@@ -388,7 +411,7 @@ TEST(ComponentStorageFormat, BlockNamingADeadEntityIsRefused)
         Astra::BinaryWriter w(buf);
         w(uint32_t{1});
         WriteBlockHeader(w, Astra::TypeID<Player>::Hash(), Astra::StorageFormat::KIND_SPARSE, 0, 1);
-        w(Astra::Entity(live.GetID() + 1000, 1));   // never created in `reg`
+        WritePayload(w, [&](Astra::BinaryWriter& p) { p(Astra::Entity(live.GetID() + 1000, 1)); });   // never created in `reg`
     }
     Astra::BinaryReader r{std::span<const std::byte>(buf)};
     Astra::SerializationError error = Astra::SerializationError::None;
@@ -417,15 +440,18 @@ TEST(ComponentStorageFormat, BlocksOutOfHashOrderAreRefused)
             {
                 WriteBlockHeader(w, hash, Astra::StorageFormat::KIND_SPARSE,
                                  Astra::StorageFormat::FLAG_HAS_VALUES | Astra::StorageFormat::FLAG_HAS_DISABLED, 1);
-                w(e);
-                Hierarchy h{};
-                w.WriteVersionedComponent(h);
-                Astra::StorageFormat::WriteDisabledBitmap(w, {0});
+                WritePayload(w, [&](Astra::BinaryWriter& p)
+                {
+                    p(e);
+                    Hierarchy h{};
+                    p.WriteVersionedComponent(h);
+                    Astra::StorageFormat::WriteDisabledBitmap(p, {0});
+                });
             }
             else
             {
                 WriteBlockHeader(w, hash, Astra::StorageFormat::KIND_SPARSE, 0, 1);
-                w(e);
+                WritePayload(w, [&](Astra::BinaryWriter& p) { p(e); });
             }
         };
         w(uint32_t{2});
@@ -451,11 +477,14 @@ TEST(ComponentStorageFormat, DisabledBitmapPopcountMismatchIsRefused)
         w(uint32_t{1});
         WriteBlockHeader(w, Astra::TypeID<Hierarchy>::Hash(), Astra::StorageFormat::KIND_SPARSE,
                          Astra::StorageFormat::FLAG_HAS_VALUES | Astra::StorageFormat::FLAG_HAS_DISABLED, 1);
-        w(e);
-        Hierarchy h{};
-        w.WriteVersionedComponent(h);
-        w(uint32_t{2});     // claims two disabled elements...
-        w(uint64_t{1});     // ...but one bit is set
+        WritePayload(w, [&](Astra::BinaryWriter& p)
+        {
+            p(e);
+            Hierarchy h{};
+            p.WriteVersionedComponent(h);
+            p(uint32_t{2});     // claims two disabled elements...
+            p(uint64_t{1});     // ...but one bit is set
+        });
     }
     Astra::BinaryReader r{std::span<const std::byte>(buf)};
     Astra::SerializationError error = Astra::SerializationError::None;
@@ -478,7 +507,7 @@ TEST(ComponentStorageFormat, UnknownFlagsAndEmptyBlocksAreCorrupted)
             Astra::BinaryWriter w(buf);
             w(uint32_t{1});
             WriteBlockHeader(w, Astra::TypeID<Player>::Hash(), Astra::StorageFormat::KIND_SPARSE, flags, count);
-            if (count) w(e);
+            WritePayload(w, [&](Astra::BinaryWriter& p) { if (count) p(e); });
         }
         Astra::BinaryReader r{std::span<const std::byte>(buf)};
         Astra::SerializationError error = Astra::SerializationError::None;
@@ -502,9 +531,12 @@ TEST(ComponentStorageFormat, BlockForATableNowComponentIsConsumedAndDiscarded)
         w(uint32_t{1});
         WriteBlockHeader(w, Astra::TypeID<Position>::Hash(), Astra::StorageFormat::KIND_SPARSE,
                          Astra::StorageFormat::FLAG_HAS_VALUES, 1);
-        w(e);
-        Position p{};
-        w.WriteVersionedComponent(p);
+        WritePayload(w, [&](Astra::BinaryWriter& pw)
+        {
+            pw(e);
+            Position p{};
+            pw.WriteVersionedComponent(p);
+        });
     }
     Astra::BinaryReader r{std::span<const std::byte>(buf)};
     EXPECT_TRUE(reg.GetComponentStorage()->Deserialize(r, reg));

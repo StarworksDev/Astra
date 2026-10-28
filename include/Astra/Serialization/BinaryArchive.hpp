@@ -101,8 +101,12 @@ namespace Astra
      *     is one WriteCompressedBlock frame per component under LZ4. Archetype
      *     records are unchanged. Loads are storage-agnostic: v5 and older
      *     archives (no block, every component a Table column) load unchanged.
+     * v7: Every per-chunk column payload and every ComponentStorage entry
+     *     payload is prefixed with a u64 byte length (under LZ4, the byte size
+     *     of the whole WriteCompressedBlock frame, its two uint32 sizes
+     *     included); the reader verifies it. v6 and older bodies are unchanged.
      */
-    inline constexpr uint16_t BINARY_FORMAT_VERSION = 6;
+    inline constexpr uint16_t BINARY_FORMAT_VERSION = 7;
     inline constexpr char BINARY_MAGIC[6] = "ASTRA";
     
     /**
