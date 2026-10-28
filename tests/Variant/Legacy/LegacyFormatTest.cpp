@@ -1,0 +1,453 @@
+// Tests that hand-build a pre-v7 archive (header.version stamped below the
+// current BINARY_FORMAT_VERSION) and load it. The default binary's width gate
+// (lane step 1) refuses such archives, so they run here in AstraTestLegacy at
+// the old 32/8 width. Moved unchanged, names kept, from
+// tests/Registry/ArchetypeManagerTest.cpp, tests/Registry/EnableableTagTest.cpp,
+// tests/Serialization/BinarySerializationTests.cpp and
+// tests/Serialization/StorageMigrationTest.cpp.
+
+#include <gtest/gtest.h>
+#include <Astra/Astra.hpp>
+#include <cstddef>
+#include <cstring>
+#include <memory>
+#include <span>
+#include <vector>
+#include "../../TestComponents.hpp"
+#include "../../Support/ArchetypeManagerFixture.hpp"
+#include "../../Support/NamedWorld.hpp"
+#include "../../Support/StorageOverride.hpp"
+
+static_assert(Astra::Entity::ID_MASK == 0xFFFFFF && Astra::Entity::VERSION_MASK == 255);
+
+using Astra::Test::EnTag;
+using Astra::Test::Player;
+using Astra::Test::Position;
+using Astra::Test::Velocity;
+
+// BinarySerializationTests' fixture, without the temp-file path these cases never use.
+class BinarySerializationTests : public ::testing::Test
+{
+};
+
+namespace
+{
+    using namespace Astra::TestSupport::Migration;
+    // Writes `reg` exactly as a format-v5 Astra did: header stamped 5, entity
+    // manager, archetypes, relationship graph, empty resource block, and NO
+    // ComponentStorage block. Valid for registries whose components are all
+    // Table (v5 had no other storage) and that hold no resources.
+    std::vector<std::byte> SaveAsV5(const Astra::Registry& reg, Astra::CompressionMode mode)
+    {
+        std::vector<std::byte> buf;
+        {
+            Astra::BinaryWriter::Config wc;
+            wc.compressionMode = mode;
+            Astra::BinaryWriter w(buf, wc);
+            Astra::BinaryHeader header;
+            header.version = 5;
+            header.entityCount = static_cast<uint32_t>(reg.Size());
+            header.archetypeCount = static_cast<uint32_t>(reg.GetArchetypeManager()->GetArchetypeCount());
+            w.WriteHeader(header);
+            reg.GetEntityManager().Serialize(w);
+            reg.GetArchetypeManager()->Serialize(w);
+            reg.GetRelationshipGraph().Serialize(w);
+            w(uint32_t{0});   // ResourceStorage::Serialize of an empty store
+            w.FinalizeHeader();
+            EXPECT_FALSE(w.HasError());
+        }
+        return buf;
+    }
+}
+
+// Review Task 5 (latent UAF): loading a v2-format archive OVER a manager that
+// has already cached a root transition edge must null that edge. Deserialize
+// mass-frees every non-root archetype (the pop_back loop) but carries the root
+// at index 0 over as a reused object. The v3 branch replaces index 0 outright,
+// so a v3 round-trip is safe -- and does NOT exercise this bug. The v2-and-
+// earlier branch (firstArchetypeIndex == 1) never touches index 0, so pre-fix
+// the carried-over root kept its cached add-edge pointing at the just-freed
+// {Position} archetype -- a dangling pointer the next root AddComponent would
+// follow into freed memory (UAF).
+//
+// This is a deterministic state-check + behavioral path-exerciser. The root-
+// edge-is-null EXPECT below FAILS pre-fix (stale non-null pointer survives the
+// v2 load) and PASSES post-fix (ClearAllEdges nulled it) -- a genuine RED->GREEN
+// guard that never DEREFERENCES the freed archetype (it only compares the stored
+// pointer value against nullptr, which is well-defined against the still-live
+// root). Full UAF detection -- actually following the dangling edge -- needs an
+// ASan CI run, a tracked deferred follow-up.
+TEST_F(ArchetypeManagerTest, V2LoadNullsSurvivingRootStaleEdges)
+{
+    using namespace Astra::Test;
+
+    // Capture the root archetype via a component-less entity that stays in it.
+    // The root object lives at m_archetypes[0] and survives Deserialize, so this
+    // raw pointer remains valid across the load.
+    Astra::Entity keeper(1, 1);
+    manager->AddEntity(keeper);
+    Astra::Archetype* root = manager->GetEntityRecord(keeper)->archetype;
+    ASSERT_NE(root, nullptr);
+
+    // Cache a root add-edge for Position: adding Position to a root-resident
+    // entity transitions root -> {Position} and stores that edge on the root.
+    Astra::Entity mover(2, 1);
+    manager->AddEntity(mover);
+    ASSERT_NE(manager->AddComponent<Position>(mover), nullptr);
+    const Astra::ComponentID posId = Astra::TypeID<Position>::Value();
+    ASSERT_NE(root->GetAddEdge(posId), nullptr);   // sanity: the edge is cached
+
+    // Build a minimal v2-format archive. Only the header's version field is load-
+    // bearing here -- it drives ArchetypeManager::Deserialize down the v2 branch
+    // (firstArchetypeIndex == 1), which carries the root over instead of replacing
+    // it. The payload is an empty archetype/entity set (archetypeCount == 0), which
+    // keeps the crafted buffer trivial while still exercising the v2 path: the bug
+    // is about the PRE-LOAD cached edge to the {Position} archetype (freed by
+    // Deserialize's mass-free), independent of what the archive itself contains.
+    std::vector<std::byte> buf;
+    {
+        Astra::BinaryHeader header;                  // ctor stamps magic/endianness/current version...
+        header.version = 2;                           // ...override to the pre-v3 format
+        const auto* raw = reinterpret_cast<const std::byte*>(&header);
+        buf.insert(buf.end(), raw, raw + sizeof(header));
+
+        Astra::BinaryWriter writer(buf);             // memory mode appends after the header bytes
+        writer(static_cast<uint32_t>(0));             // archetypeCount = 0
+        writer(static_cast<uint32_t>(0));             // entityCount    = 0
+        ASSERT_FALSE(writer.HasError());
+    }
+
+    Astra::BinaryReader reader{std::span<const std::byte>(buf)};
+    ASSERT_TRUE(reader.ReadHeader().IsOk());           // sets the reader's version to 2
+    ASSERT_EQ(reader.GetVersion(), 2u);                // confirm we drive the v2 branch
+    ASSERT_TRUE(manager->Deserialize(reader));
+
+    // Deterministic guard: the {Position} archetype the root's add-edge pointed at
+    // was freed by Deserialize's mass-free. Pre-fix the v2 branch left the edge
+    // dangling (non-null); post-fix ClearAllEdges nulled it. Comparison only -- the
+    // freed archetype is never dereferenced.
+    EXPECT_EQ(root->GetAddEdge(posId), nullptr);
+
+    // Behavioral path-exerciser: a post-load root transition must recompute cleanly
+    // rather than follow the stale edge. Pre-fix this is the actual UAF site
+    // (GetArchetypeWithAdded would return the freed archetype); post-fix the null
+    // edge forces a correct recompute into a fresh {Position} archetype.
+    Astra::Entity fresh(3, 1);
+    manager->AddEntity(fresh);
+    Position* p = manager->AddComponent<Position>(fresh, 1.0f, 2.0f, 3.0f);
+    ASSERT_NE(p, nullptr);
+    EXPECT_FLOAT_EQ(p->x, 1.0f);
+    EXPECT_FLOAT_EQ(p->y, 2.0f);
+    EXPECT_FLOAT_EQ(p->z, 3.0f);
+    EXPECT_EQ(manager->GetComponent<Position>(fresh), p);
+}
+
+// A capture written at the pre-v4 version (bits section absent entirely) must
+// load with every enableable component enabled. There is no live pre-v4
+// writer to call (Archetype::Serialize always emits the current wire format),
+// so this hand-builds the legacy buffer directly -- mirroring the exact field
+// order visible in Archetype::Serialize/Deserialize today, minus the
+// disabledCount+words section this task adds -- and stamps the header at the
+// old version, the same seam ArchetypeManagerTest.cpp's
+// V2LoadNullsSurvivingRootStaleEdges test uses to drive a specific version's
+// deserialize branch.
+TEST_F(BinarySerializationTests, LegacyFormatLoadsAllEnabled)
+{
+    using namespace Astra::Test;
+
+    auto cr = std::make_shared<Astra::ComponentRegistry>();
+    cr->RegisterComponents<Hierarchy>();
+    const Astra::ComponentID hierId = Astra::TypeID<Hierarchy>::Value();
+    const Astra::ComponentDescriptor* hierDesc = cr->GetComponentDescriptor(hierId);
+    ASSERT_NE(hierDesc, nullptr);
+
+    std::vector<Astra::ComponentDescriptor> registryDescriptors;
+    cr->GetAllDescriptors(registryDescriptors);
+
+    const uint32_t chunkEntityCount = 5;
+    const uint64_t entitiesPerChunk = 8;
+
+    std::vector<std::byte> buf;
+    {
+        Astra::BinaryHeader header;             // ctor stamps magic/endianness/current version...
+        header.version = 3;   // ...override to the pre-bits format (v3: last version before the
+                               // IM-9 disabled-bit section, added at v4; the Archetype::Deserialize
+                               // gate is a fixed `>= 4`, not relative to BINARY_FORMAT_VERSION, so
+                               // this must be a hardcoded version-3 stamp -- not BINARY_FORMAT_VERSION
+                               // - 1, which would drift onto v4 (which DOES carry the section) on
+                               // the next format bump)
+        const auto* raw = reinterpret_cast<const std::byte*>(&header);
+        buf.insert(buf.end(), raw, raw + sizeof(header));
+
+        Astra::BinaryWriter writer(buf);        // memory mode appends after the header bytes
+
+        Astra::ComponentMask mask;
+        mask.Set(hierId);
+        for (size_t i = 0; i < Astra::ComponentMask::WORD_COUNT; ++i)
+        {
+            writer(mask.Data()[i]);
+        }
+
+        writer(static_cast<uint64_t>(chunkEntityCount));   // archetype entityCount
+        writer(entitiesPerChunk);
+        writer(static_cast<uint32_t>(1));                   // chunkCount = 1
+
+        writer(static_cast<uint32_t>(1));                   // descriptorCount = 1
+        writer(hierDesc->hash);
+        writer(static_cast<uint64_t>(hierDesc->size));
+        writer(static_cast<uint64_t>(hierDesc->alignment));
+        writer(hierDesc->version);
+
+        // Chunk 0: chunkEntityCount entities, then Hierarchy's per-entity
+        // component data. The ComponentRegistry factory wires serializeVersioned
+        // for every registered type regardless of triviality (ComponentRegistry.hpp
+        // Register<T>), so Archetype::Serialize's real wire format for Hierarchy is
+        // WriteVersionedComponent per entity (hash+version+POD data), not the
+        // compressed-block path -- WriteVersionedComponent is public, so call it
+        // directly to guarantee an exact format match. No disabledCount/words
+        // section follows: this is the pre-bump format.
+        writer(chunkEntityCount);
+        for (uint32_t i = 0; i < chunkEntityCount; ++i)
+        {
+            writer(Astra::Entity(i + 1, 1));
+        }
+        for (uint32_t i = 0; i < chunkEntityCount; ++i)
+        {
+            Hierarchy h{};
+            writer.WriteVersionedComponent(h);
+        }
+
+        ASSERT_FALSE(writer.HasError());
+    }
+
+    Astra::BinaryReader reader{std::span<const std::byte>(buf)};
+    ASSERT_TRUE(reader.ReadHeader().IsOk());
+    ASSERT_EQ(reader.GetVersion(), static_cast<uint16_t>(3));  // confirm the legacy (pre-bits) branch is driven
+
+    Astra::ArchetypeChunkPool pool;
+    auto result = Astra::Archetype::Deserialize(reader, registryDescriptors, &pool);
+    ASSERT_TRUE(result.IsOk()) << "legacy load must succeed cleanly";
+    auto archetype = std::move(*result.GetValue());
+
+    ASSERT_EQ(archetype->GetChunkCount(), 1u);
+    Astra::ArchetypeChunk& chunk = *archetype->GetChunks()[0];
+    const Astra::ArchetypeColumnMeta& meta = archetype->GetColumnMeta();
+    ASSERT_EQ(meta.enableableColumnCount, 1u);
+    const int col = meta.enableableColumns[0];
+
+    EXPECT_EQ(chunk.GetDisabledCount(col), 0u);
+    for (uint32_t i = 0; i < chunkEntityCount; ++i)
+    {
+        EXPECT_FALSE(chunk.IsDisabled(col, i)) << "legacy load must be all-enabled at slot " << i;
+    }
+}
+
+// s8.3: "v5 and older archives load through the same path". All of a v5
+// archive's components are Table columns.
+TEST(StorageMigration, FormatV5ArchivesLoadIntoUniversalSparseAndTableRegistries)
+{
+    Astra::TestSupport::ScopedDefaultTypeContext ctx;
+    NamedWorld world;
+    for (const auto mode : {Astra::CompressionMode::None, Astra::CompressionMode::LZ4})
+    {
+        const auto v5 = SaveAsV5(*world.reg, mode);
+        uint16_t version = 0;
+        std::memcpy(&version, v5.data() + offsetof(Astra::BinaryHeader, version), sizeof(version));
+        ASSERT_EQ(version, 5u);
+
+        {   // Name declared Universal
+            auto creg = std::make_shared<Astra::ComponentRegistry>();
+            creg->RegisterComponents<Position, Name>();
+            int inits = 0;
+            Astra::Registry::Config cfg;
+            cfg.AddUniversal<Name>(&MintName, &inits);
+            auto loaded = Astra::Registry::Load(v5, creg, cfg);
+            ASSERT_TRUE(loaded.IsOk()) << "error " << static_cast<int>(*loaded.GetError());
+            Astra::Registry& out = **loaded.GetValue();
+            EXPECT_EQ(inits, kEntities / 2);
+            for (int i = 0; i < kEntities; i += 2)
+            {
+                ASSERT_NE(out.GetComponent<Name>(world.entities[i]), nullptr);
+                EXPECT_EQ(out.GetComponent<Name>(world.entities[i])->value, LongName(i));
+            }
+            EXPECT_EQ(out.ValidateStorageInvariants(), "");
+        }
+        {   // Name Sparse
+            auto creg = std::make_shared<Astra::ComponentRegistry>();
+            creg->RegisterComponents<Position>();
+            Astra::TestSupport::InstallWithStorage<Name>(*creg, Astra::Storage::Sparse);
+            auto loaded = Astra::Registry::Load(v5, creg);
+            ASSERT_TRUE(loaded.IsOk()) << "error " << static_cast<int>(*loaded.GetError());
+            Astra::Registry& out = **loaded.GetValue();
+            for (int i = 0; i < kEntities; ++i)
+                EXPECT_EQ(out.HasComponentByHash(world.entities[i], Astra::TypeID<Name>::Hash()), i % 2 == 0);
+            EXPECT_EQ(out.ValidateStorageInvariants(), "");
+        }
+        {   // Name still Table
+            auto creg = std::make_shared<Astra::ComponentRegistry>();
+            creg->RegisterComponents<Position, Name>();
+            auto loaded = Astra::Registry::Load(v5, creg);
+            ASSERT_TRUE(loaded.IsOk()) << "error " << static_cast<int>(*loaded.GetError());
+            Astra::Registry& out = **loaded.GetValue();
+            for (int i = 0; i < kEntities; ++i)
+            {
+                ASSERT_EQ(out.HasComponent<Name>(world.entities[i]), i % 2 == 0);
+                if (i % 2 == 0)
+                {
+                    ASSERT_NE(out.GetComponent<Name>(world.entities[i]), nullptr);
+                    EXPECT_EQ(out.GetComponent<Name>(world.entities[i])->value, LongName(i));
+                }
+            }
+            EXPECT_EQ(out.ValidateStorageInvariants(), "");
+        }
+    }
+}
+
+namespace
+{
+    // Hand-built single-archetype {EnTag, Position} archive at format v5, following
+    // the field order of Archetype::Serialize (see the legacy-format tests in
+    // BinarySerializationTests). Version 5 is HARDCODED: it is the last format before the
+    // storage-policies bump to 6, and v5 archives stay loadable. Five entities in one
+    // chunk, EnTag first in descriptor order.
+    //   withSection == false: a writer whose EnTag was a PLAIN tag. Flag 0, no column block.
+    //   withSection == true:  a writer that stored EnTag as a bit-only column. Flag 1, zero
+    //                         data bytes, then disabledCount 2 + one word with slots 1 and 3 set.
+    constexpr uint32_t kTagArchiveCount = 5;
+
+    void BuildTagArchive(std::vector<std::byte>& buf, const Astra::ComponentDescriptor& tag,
+                         const Astra::ComponentDescriptor& pos, bool withSection)
+    {
+        Astra::BinaryHeader header;                               // magic/endianness, compression None
+        header.version = 5;
+        const auto* raw = reinterpret_cast<const std::byte*>(&header);
+        buf.insert(buf.end(), raw, raw + sizeof(header));
+        {
+            Astra::BinaryWriter writer(buf);                      // memory mode appends after the header
+            Astra::ComponentMask mask;
+            mask.Set(tag.id);
+            mask.Set(pos.id);
+            for (size_t i = 0; i < Astra::ComponentMask::WORD_COUNT; ++i)
+                writer(mask.Data()[i]);
+            writer(static_cast<uint64_t>(kTagArchiveCount));      // archetype entityCount
+            writer(static_cast<uint64_t>(8));                     // entitiesPerChunk bound
+            writer(static_cast<uint32_t>(1));                     // chunkCount
+            writer(static_cast<uint32_t>(2));                     // descriptorCount
+            for (const Astra::ComponentDescriptor* d : {&tag, &pos})
+            {
+                writer(d->hash);
+                writer(static_cast<uint64_t>(d->size));
+                writer(static_cast<uint64_t>(d->alignment));
+                writer(d->version);
+                writer(static_cast<uint8_t>((d == &tag && withSection) ? 1 : 0));   // IM-9 has-section flag
+            }
+            writer(kTagArchiveCount);                             // chunk 0 entity count
+            for (uint32_t i = 0; i < kTagArchiveCount; ++i)
+                writer(Astra::Entity(i + 1, 1));
+            if (withSection)                                      // EnTag block: no data, then the section
+            {
+                writer(static_cast<uint32_t>(2));
+                writer(static_cast<uint64_t>((1ull << 1) | (1ull << 3)));
+            }
+            for (uint32_t i = 0; i < kTagArchiveCount; ++i)       // Position block
+            {
+                Position p{static_cast<float>(i), 1.0f, 2.0f};
+                writer.WriteVersionedComponent(p);
+            }
+        }
+    }
+}
+
+TEST(EnableableTagSerialization, ArchiveFromAPlainTagWriterLoadsAllEnabled)
+{
+    auto cr = std::make_shared<Astra::ComponentRegistry>();
+    cr->RegisterComponents<EnTag, Position>();
+    const Astra::ComponentDescriptor* tag = cr->GetComponentDescriptor(Astra::TypeID<EnTag>::Value());
+    const Astra::ComponentDescriptor* pos = cr->GetComponentDescriptor(Astra::TypeID<Position>::Value());
+    ASSERT_NE(tag, nullptr);
+    ASSERT_NE(pos, nullptr);
+    std::vector<Astra::ComponentDescriptor> descriptors;
+    cr->GetAllDescriptors(descriptors);
+
+    std::vector<std::byte> buf;
+    BuildTagArchive(buf, *tag, *pos, /*withSection=*/false);
+    Astra::BinaryReader reader{std::span<const std::byte>(buf)};
+    ASSERT_TRUE(reader.ReadHeader().IsOk());
+    Astra::ArchetypeChunkPool pool;
+    auto result = Astra::Archetype::Deserialize(reader, descriptors, &pool);
+    ASSERT_TRUE(result.IsOk()) << "flag 0 => no EnTag block in the stream; the reader must not expect one";
+    auto archetype = std::move(*result.GetValue());
+
+    const int col = archetype->GetColumnMeta().idToColumn[tag->id];
+    ASSERT_GE(col, 0);                                            // THIS build stores EnTag as a bit-only column
+    Astra::ArchetypeChunk& chunk = *archetype->GetChunks()[0];
+    EXPECT_EQ(chunk.GetDisabledCount(col), 0u);
+    for (uint32_t i = 0; i < kTagArchiveCount; ++i)
+    {
+        EXPECT_FALSE(chunk.IsDisabled(col, i)) << i;
+        EXPECT_EQ(chunk.GetComponent<Position>(i)->x, static_cast<float>(i)) << "stream desync at " << i;
+    }
+}
+
+TEST(EnableableTagSerialization, BitOnlySectionAppliesWhenThisBuildHasTheColumn)
+{
+    auto cr = std::make_shared<Astra::ComponentRegistry>();
+    cr->RegisterComponents<EnTag, Position>();
+    const Astra::ComponentDescriptor* tag = cr->GetComponentDescriptor(Astra::TypeID<EnTag>::Value());
+    const Astra::ComponentDescriptor* pos = cr->GetComponentDescriptor(Astra::TypeID<Position>::Value());
+    ASSERT_NE(tag, nullptr);
+    ASSERT_NE(pos, nullptr);
+    std::vector<Astra::ComponentDescriptor> descriptors;
+    cr->GetAllDescriptors(descriptors);
+
+    std::vector<std::byte> buf;
+    BuildTagArchive(buf, *tag, *pos, /*withSection=*/true);
+    Astra::BinaryReader reader{std::span<const std::byte>(buf)};
+    ASSERT_TRUE(reader.ReadHeader().IsOk());
+    Astra::ArchetypeChunkPool pool;
+    auto result = Astra::Archetype::Deserialize(reader, descriptors, &pool);
+    ASSERT_TRUE(result.IsOk());
+    auto archetype = std::move(*result.GetValue());
+
+    const int col = archetype->GetColumnMeta().idToColumn[tag->id];
+    ASSERT_GE(col, 0);
+    Astra::ArchetypeChunk& chunk = *archetype->GetChunks()[0];
+    EXPECT_EQ(chunk.GetDisabledCount(col), 2u);
+    for (uint32_t i = 0; i < kTagArchiveCount; ++i)
+    {
+        EXPECT_EQ(chunk.IsDisabled(col, i), i == 1 || i == 3) << i;
+        EXPECT_EQ(chunk.GetComponent<Position>(i)->x, static_cast<float>(i)) << "stream desync at " << i;
+    }
+}
+
+TEST(EnableableTagSerialization, BitOnlySectionIsConsumedWhenThisBuildHasNoColumn)
+{
+    // The archive writer stored EnTag as a bit-only column (flag 1). Simulate a loading
+    // build where EnTag is a PLAIN tag by clearing isEnableable on the descriptor copy
+    // handed to Deserialize. The section must be consumed (stream stays in sync) and dropped.
+    auto cr = std::make_shared<Astra::ComponentRegistry>();
+    cr->RegisterComponents<EnTag, Position>();
+    const Astra::ComponentDescriptor* tag = cr->GetComponentDescriptor(Astra::TypeID<EnTag>::Value());
+    const Astra::ComponentDescriptor* pos = cr->GetComponentDescriptor(Astra::TypeID<Position>::Value());
+    ASSERT_NE(tag, nullptr);
+    ASSERT_NE(pos, nullptr);
+    std::vector<Astra::ComponentDescriptor> descriptors;
+    cr->GetAllDescriptors(descriptors);
+    for (Astra::ComponentDescriptor& d : descriptors)
+        if (d.id == tag->id)
+            d.isEnableable = false;
+
+    std::vector<std::byte> buf;
+    BuildTagArchive(buf, *tag, *pos, /*withSection=*/true);
+    Astra::BinaryReader reader{std::span<const std::byte>(buf)};
+    ASSERT_TRUE(reader.ReadHeader().IsOk());
+    Astra::ArchetypeChunkPool pool;
+    auto result = Astra::Archetype::Deserialize(reader, descriptors, &pool);
+    ASSERT_TRUE(result.IsOk()) << "flag 1 => the section must be consumed even with no local column";
+    auto archetype = std::move(*result.GetValue());
+
+    EXPECT_EQ(archetype->GetColumnMeta().idToColumn[tag->id], -1);   // plain tag here: no column
+    Astra::ArchetypeChunk& chunk = *archetype->GetChunks()[0];
+    for (uint32_t i = 0; i < kTagArchiveCount; ++i)
+        EXPECT_EQ(chunk.GetComponent<Position>(i)->x, static_cast<float>(i)) << "stream desync at " << i;
+}

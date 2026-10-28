@@ -66,27 +66,13 @@ workspace "Astra"
                 "include/Astra/**.cpp"
             }
         
-        project "AstraTest"
-            kind "ConsoleApp"
-            language "C++"
-            cppdialect "C++20"
-            staticruntime "on"
-            location "ide"  -- Project files go to ide folder
-            
-            targetdir ("bin/" .. outputdir .. "/%{prj.name}")
-            objdir ("bin-int/" .. outputdir .. "/%{prj.name}")
-            
-            files
-            {
-                "tests/**.hpp",
-                "tests/**.cpp"
-            }
-
-            removefiles
-            {
-                "tests/Compile/**.hpp",
-                "tests/Compile/**.cpp"
-            }
+        -- Everything the test binaries share: includes, GoogleTest (as SYSTEM includes),
+        -- links, the component ceiling, warning flags and the per-configuration filters.
+        -- AstraTest and the width-variant binaries (astraTestVariant) all call this.
+        local function astraTestSettings()
+            -- The repo's tests/ directory (WidthVariantGuard scans it; the Legacy
+            -- binary loads its checked-in v6 blobs from it).
+            defines { "ASTRA_TEST_SOURCE_DIR=\"" .. path.getabsolute("tests") .. "\"" }
 
             includedirs
             {
@@ -234,6 +220,35 @@ workspace "Astra"
                 rtti "off"
 
             filter {}
+            filter {}
+        end
+
+        project "AstraTest"
+            kind "ConsoleApp"
+            language "C++"
+            cppdialect "C++20"
+            staticruntime "on"
+            location "ide"  -- Project files go to ide folder
+            
+            targetdir ("bin/" .. outputdir .. "/%{prj.name}")
+            objdir ("bin-int/" .. outputdir .. "/%{prj.name}")
+            
+            files
+            {
+                "tests/**.hpp",
+                "tests/**.cpp"
+            }
+
+            removefiles
+            {
+                "tests/Compile/**.hpp",
+                "tests/Compile/**.cpp",
+                "tests/Variant/**.hpp",
+                "tests/Variant/**.cpp"
+            }
+
+            astraTestSettings()
+
 
         project "AstraBenchmark"
             kind "ConsoleApp"
@@ -449,6 +464,37 @@ workspace "Astra"
         end
         astraCompileCheck("AstraCompile16", "tests/Compile/Entity16Main.cpp")
         astraCompileCheck("AstraCompile64", "tests/Compile/Entity64Main.cpp")
+
+        -- Width-variant test binaries: the tests that only a particular entity
+        -- width can run (a slot driven to VERSION_MASK needs a narrow version
+        -- field; hand-stamped pre-v7 archives need the legacy width) live under
+        -- tests/Variant/<dir> and build here with the same settings as AstraTest
+        -- but their own ASTRA_ENTITY_BITS / ASTRA_ENTITY_VERSION_BITS.
+        local function astraTestVariant(name, entityBits, versionBits, dir)
+            project(name)
+                kind "ConsoleApp"
+                language "C++"
+                cppdialect "C++20"
+                staticruntime "on"
+                location "ide"
+                targetdir ("bin/" .. outputdir .. "/%{prj.name}")
+                objdir ("bin-int/" .. outputdir .. "/%{prj.name}")
+                files
+                {
+                    dir .. "/**.cpp",
+                    dir .. "/**.hpp",
+                    "tests/TestMain.cpp",
+                    "tests/Support/**.hpp"
+                }
+                defines
+                {
+                    "ASTRA_ENTITY_BITS=" .. entityBits,
+                    "ASTRA_ENTITY_VERSION_BITS=" .. versionBits
+                }
+                astraTestSettings()
+        end
+        astraTestVariant("AstraTestNarrow", 16, 8, "tests/Variant/Narrow")
+        astraTestVariant("AstraTestLegacy", 32, 8, "tests/Variant/Legacy")
 
     group ""
     

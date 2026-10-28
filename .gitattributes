@@ -1,0 +1,2 @@
+# Checked-in golden archives are binary: no EOL conversion, no diff.
+*.bin binary

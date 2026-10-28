@@ -1,4 +1,4 @@
-# Runs AstraTest for one configuration -- the PowerShell twin of
+# Runs AstraTest, AstraTestNarrow and AstraTestLegacy for one configuration -- the PowerShell twin of
 # scripts/run-tests.sh, with the same arguments:
 #
 #   scripts/run-tests.ps1 <Debug|Release|Dist> [--rng-seed N]
@@ -28,24 +28,34 @@ if ($null -ne $seed) {
 }
 
 $root = Split-Path -Parent $PSScriptRoot
-$binary = Join-Path $root "bin/$Config-windows-x86_64/AstraTest/AstraTest.exe"
-if (-not (Test-Path $binary)) {
-    Write-Error "run-tests.ps1: no $Config AstraTest under bin\ -- run scripts/build.ps1 $Config first"
-    exit 1
-}
-
 $results = Join-Path $root 'test-results'
 New-Item -ItemType Directory -Force -Path $results | Out-Null
 $suffix = if ($null -ne $seed) { "-seed$seed" } else { '' }
-$report = Join-Path $results "AstraTest-windows-$Config$suffix.xml"
-$testArgs = @('--gtest_brief=1', "--gtest_output=xml:$report")
-if ($null -ne $seed) { $testArgs += @('--gtest_shuffle', "--gtest_random_seed=$seed") }
 
+# The default binary plus the width-variant ones (tests/Variant/*), each with
+# its own JUnit file; the exit code is non-zero if any of them fails.
+$names = @('AstraTest', 'AstraTestNarrow', 'AstraTestLegacy')
+foreach ($name in $names) {
+    $binary = Join-Path $root "bin/$Config-windows-x86_64/$name/$name.exe"
+    if (-not (Test-Path $binary)) {
+        Write-Error "run-tests.ps1: no $Config $name under bin\ -- run scripts/build.ps1 $Config first"
+        exit 1
+    }
+}
+
+$status = 0
 Push-Location $root
 try {
-    Write-Host "run-tests.ps1: $binary $($testArgs -join ' ')"
-    & $binary @testArgs
-    exit $LASTEXITCODE
+    foreach ($name in $names) {
+        $binary = Join-Path $root "bin/$Config-windows-x86_64/$name/$name.exe"
+        $report = Join-Path $results "$name-windows-$Config$suffix.xml"
+        $testArgs = @('--gtest_brief=1', "--gtest_output=xml:$report")
+        if ($null -ne $seed) { $testArgs += @('--gtest_shuffle', "--gtest_random_seed=$seed") }
+        Write-Host "run-tests.ps1: $binary $($testArgs -join ' ')"
+        & $binary @testArgs
+        if ($LASTEXITCODE -ne 0) { $status = $LASTEXITCODE }
+    }
+    exit $status
 }
 finally {
     Pop-Location

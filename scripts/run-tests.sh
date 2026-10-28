@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs AstraTest for one configuration -- the POSIX twin of
+# Runs AstraTest, AstraTestNarrow and AstraTestLegacy for one configuration -- the POSIX twin of
 # scripts/run-tests.ps1, with the same arguments:
 #
 #   scripts/run-tests.sh <Debug|Release|Dist> [--rng-seed N]
@@ -36,24 +36,29 @@ case "$(uname -s)" in
     *) echo "run-tests.sh: unsupported host $(uname -s)" >&2; exit 1 ;;
 esac
 
-# bin/<Config>-<system>-<architecture>/AstraTest/AstraTest
-BINARY=""
-for candidate in "$ROOT/bin/$CONFIG-$PLATFORM-"*/AstraTest/AstraTest; do
-    [ -x "$candidate" ] || continue
-    if [ -n "$BINARY" ]; then
-        echo "run-tests.sh: more than one $CONFIG AstraTest under bin/ ($BINARY, $candidate)" >&2; exit 1
-    fi
-    BINARY="$candidate"
-done
-if [ -z "$BINARY" ]; then
-    echo "run-tests.sh: no $CONFIG AstraTest under bin/ -- run scripts/build.sh $CONFIG first" >&2; exit 1
-fi
-
 mkdir -p "$ROOT/test-results"
-REPORT="$ROOT/test-results/AstraTest-$PLATFORM-$CONFIG${SEED:+-seed$SEED}.xml"
-ARGS=(--gtest_brief=1 "--gtest_output=xml:$REPORT")
-[ -n "$SEED" ] && ARGS+=(--gtest_shuffle "--gtest_random_seed=$SEED")
-
 cd "$ROOT"
-echo "run-tests.sh: $BINARY ${ARGS[*]}"
-exec "$BINARY" "${ARGS[@]}"
+
+# Runs the default binary plus the width-variant ones (tests/Variant/*), each
+# with its own JUnit file; exits non-zero if any of them fails.
+STATUS=0
+for NAME in AstraTest AstraTestNarrow AstraTestLegacy; do
+    # bin/<Config>-<system>-<architecture>/<Name>/<Name>
+    BINARY=""
+    for candidate in "$ROOT/bin/$CONFIG-$PLATFORM-"*/"$NAME"/"$NAME"; do
+        [ -x "$candidate" ] || continue
+        if [ -n "$BINARY" ]; then
+            echo "run-tests.sh: more than one $CONFIG $NAME under bin/ ($BINARY, $candidate)" >&2; exit 1
+        fi
+        BINARY="$candidate"
+    done
+    if [ -z "$BINARY" ]; then
+        echo "run-tests.sh: no $CONFIG $NAME under bin/ -- run scripts/build.sh $CONFIG first" >&2; exit 1
+    fi
+    REPORT="$ROOT/test-results/$NAME-$PLATFORM-$CONFIG${SEED:+-seed$SEED}.xml"
+    ARGS=(--gtest_brief=1 "--gtest_output=xml:$REPORT")
+    [ -n "$SEED" ] && ARGS+=(--gtest_shuffle "--gtest_random_seed=$SEED")
+    echo "run-tests.sh: $BINARY ${ARGS[*]}"
+    "$BINARY" "${ARGS[@]}" || STATUS=1
+done
+exit "$STATUS"
