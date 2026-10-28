@@ -1068,7 +1068,7 @@ namespace Astra
 
             // Bound chunkCount against the remaining buffer via the reader's
             // width-agnostic count-bound helper (chunkCount is a uint32_t on disk;
-            // Archetype::Serialize writes it via writer(static_cast<uint32_t>(...))).
+            // Archetype::Serialize writes it via writer.WriteCount32(...), which refuses a count above UINT32_MAX).
             // Each chunk's only guaranteed fixed prefix is its 4-byte chunkEntityCount
             // field; everything after it is variable-length.
             if (reader.CountExceedsRemaining(chunkCount, sizeof(uint32_t)))

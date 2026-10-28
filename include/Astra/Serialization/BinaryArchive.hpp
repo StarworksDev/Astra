@@ -151,7 +151,7 @@ namespace Astra
         uint32_t entityCount;        // Total entity count - 4 bytes
         uint32_t dataChecksum;       // CRC32 of data after header - 4 bytes
         uint8_t compressionMode;     // CompressionMode enum - 1 byte
-        uint8_t reserved[11];        // Reserved for future expansion - 11 bytes
+        uint8_t reserved[11];        // [0..2] = v7 entity/version/tag width triple; [3..10] reserved - 11 bytes
         // Total: 5 + 2 + 1 + 4 + 4 + 4 + 1 + 11 = 32 bytes
         
         BinaryHeader() noexcept

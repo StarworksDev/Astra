@@ -1052,8 +1052,8 @@ namespace Astra
 
             // Bound archetypeCount against the remaining buffer via the reader's
             // width-agnostic count-bound helper (archetypeCount is a uint32_t on
-            // disk; Serialize above writes it via writer(static_cast<uint32_t>(
-            // m_archetypes.size()))). Each archetype record's guaranteed fixed
+            // disk; Serialize above writes it via writer.WriteCount32(
+            // m_archetypes.size()), which refuses a count above UINT32_MAX). Each archetype record's guaranteed fixed
             // prefix: a uint32_t index, the ComponentMask words,
             // Archetype::Serialize's own unconditional fixed fields (entityCount,
             // entitiesPerChunk, chunkCount, descriptorCount), and the trailing

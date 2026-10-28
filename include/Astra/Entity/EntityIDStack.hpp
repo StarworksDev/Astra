@@ -191,7 +191,7 @@ namespace Astra
             ASTRA_LOG_WARN("Astra: entity ids exhausted -- every id is in use or retired; Create() returns Entity::Invalid() until one is freed.");
         }
 
-        SmallVector<RecycledEntry, 256> m_recycledIDs;  // 256 entries inline (~1.25KB)
+        SmallVector<RecycledEntry, 256> m_recycledIDs;  // 256 entries inline (sizeof(RecycledEntry) * 256; the size follows the build's id/version widths)
         IDType m_nextID = 0;
         bool m_exhaustionLogged = false;
     };
