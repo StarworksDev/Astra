@@ -155,6 +155,9 @@ namespace Astra
             w(flags);
             w(static_cast<uint32_t>(c.entities.size()));
 
+            // Format v7: u64 payload length prefix (the whole frame under LZ4). A writer
+            // stamped below v7 keeps the v6 entry body.
+            const bool framed = w.GetVersion() >= 7;
             if (w.GetCompressionMode() == CompressionMode::LZ4)
             {
                 // Per-component block, the per-column precedent (Archetype::Serialize):
@@ -166,10 +169,27 @@ namespace Astra
                     Detail::WriteStoredPayload(sub, c, flags);
                     sub.Flush();
                 }
-                w.WriteCompressedBlock(payload.data(), payload.size());
+                if (framed)
+                    w.WriteLengthPrefixedCompressedBlock(payload.data(), payload.size());
+                else
+                    w.WriteCompressedBlock(payload.data(), payload.size());
             }
             else
             {
+                if (framed)
+                {
+                    // Measured in a scratch pass, then written straight into the stream
+                    // (the archive checksum is sensitive to byte chunking, so the payload
+                    // must be written piecewise exactly as the reader consumes it).
+                    std::vector<std::byte> payload;
+                    {
+                        BinaryWriter sub(payload);
+                        sub.SetChecksumEnabled(false);
+                        Detail::WriteStoredPayload(sub, c, flags);
+                        sub.Flush();
+                    }
+                    w(static_cast<uint64_t>(payload.size()));
+                }
                 Detail::WriteStoredPayload(w, c, flags);
             }
         }

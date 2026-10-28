@@ -2185,7 +2185,7 @@ namespace Astra
             // Serialize components
             m_entityManager.Serialize(writer);
             m_archetypeManager->Serialize(writer);
-            m_componentStorage->Serialize(writer);   // format v6 ComponentStorage block (s8.1)
+            m_componentStorage->Serialize(writer);   // format v7 ComponentStorage block (s8.1)
             m_relationshipGraph->Serialize(writer);
             m_resourceStorage.Serialize(writer);   // format v2 resource block
 
@@ -2220,7 +2220,7 @@ namespace Astra
             // Serialize components
             m_entityManager.Serialize(writer);
             m_archetypeManager->Serialize(writer);
-            m_componentStorage->Serialize(writer);   // format v6 ComponentStorage block (s8.1)
+            m_componentStorage->Serialize(writer);   // format v7 ComponentStorage block (s8.1)
             m_relationshipGraph->Serialize(writer);
             m_resourceStorage.Serialize(writer);   // format v2 resource block
 
@@ -3183,7 +3183,7 @@ namespace Astra
                 return Result<std::unique_ptr<Registry>, SerializationError>::Err(SerializationError::CorruptedData);
             }
 
-            // Format v6 (s8.1): the ComponentStorage block sits between the
+            // Format v7 (s8.1): the ComponentStorage block sits between the
             // archetype records and the relationship graph. v5 and older have none.
             if (reader.GetVersion() >= 6)
             {
@@ -3514,7 +3514,7 @@ namespace Astra
         }
     }
 
-    // Format v6 block reader (spec s8.2, s8.3). Defined after Registry is complete:
+    // Format v6+ block reader (spec s8.2, s8.3). Defined after Registry is complete:
     // it validates every entity against the registry being loaded. A refused block may
     // leave partially inserted elements behind; Load discards the whole registry then.
     inline bool ComponentStorage::Deserialize(BinaryReader& r, Registry& registry, SerializationError* error)
@@ -3561,6 +3561,19 @@ namespace Astra
             if (!desc)
                 return refuse(SerializationError::UnknownComponent);   // unregistered in the loading build
 
+            // Format v7: u64 payload length (the whole compressed frame under LZ4),
+            // verified once the payload is consumed. The block gate itself stays >= 6.
+            uint64_t framedBytes = 0;
+            size_t framedStart = 0;
+            const bool framed = r.GetVersion() >= 7;
+            if (framed)
+            {
+                r(framedBytes);
+                if (r.HasError() || r.CountExceedsRemaining(framedBytes, 1))
+                    return corrupt();
+                framedStart = r.GetPosition();
+            }
+
             // Same gate as the writer: LZ4 archives frame each component's payload.
             std::vector<uint8_t> inflated;
             std::optional<BinaryReader> sub;
@@ -3580,6 +3593,8 @@ namespace Astra
                 return corrupt();
             if (in != &r && in->GetRemaining() != 0)
                 return corrupt();   // a framed block must be consumed exactly
+            if (framed && r.GetPosition() - framedStart != framedBytes)
+                return corrupt();   // v7: the prefix must match the bytes the payload consumed
         }
         return r.HasError() ? corrupt() : true;
     }

@@ -387,5 +387,6 @@ TEST(EnableableTagSerialization, BitOnlyColumnWritesZeroDataBytes)
     auto b = withPlayer.Save(cfg);
     ASSERT_TRUE(a.IsOk());
     ASSERT_TRUE(b.IsOk());
-    EXPECT_EQ(a.GetValue()->size(), b.GetValue()->size() + sizeof(uint32_t) + 2 * sizeof(uint64_t));
+    // + the v7 u64 length prefix that frames the EnTag column block.
+    EXPECT_EQ(a.GetValue()->size(), b.GetValue()->size() + sizeof(uint64_t) + sizeof(uint32_t) + 2 * sizeof(uint64_t));
 }
