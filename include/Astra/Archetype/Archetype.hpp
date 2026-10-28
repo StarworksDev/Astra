@@ -934,10 +934,10 @@ namespace Astra
             }
             writer(maxChunkEntityCount);
 
-            writer(static_cast<uint32_t>(m_chunks.size()));
+            writer.WriteCount32(m_chunks.size());
 
             // Write component descriptors
-            writer(static_cast<uint32_t>(m_componentDescriptors.size()));
+            writer.WriteCount32(m_componentDescriptors.size());
             for (const auto& desc : m_componentDescriptors)
             {
                 writer(desc.hash);  // Write stable hash instead of runtime ID
@@ -962,7 +962,7 @@ namespace Astra
                 
                 // Write chunk metadata
                 size_t chunkEntityCount = chunk->GetCount();
-                writer(static_cast<uint32_t>(chunkEntityCount));
+                writer.WriteCount32(chunkEntityCount);
                 
                 // Write entities array
                 const auto& entities = chunk->GetEntities();
@@ -1000,6 +1000,7 @@ namespace Astra
                             sub.SetChecksumEnabled(false);
                             SerializeColumn(sub, chunk.get(), desc, chunkEntityCount);
                             sub.Flush();
+                            if (sub.HasError()) writer.SetError(sub.GetError());
                         }
                         if (framed)
                             writer.WriteLengthPrefixedCompressedBlock(colBuf.data(), colBuf.size());
@@ -1021,6 +1022,7 @@ namespace Astra
                                 sub.SetChecksumEnabled(false);
                                 SerializeColumn(sub, chunk.get(), desc, chunkEntityCount);
                                 sub.Flush();
+                                if (sub.HasError()) writer.SetError(sub.GetError());
                             }
                             writer(static_cast<uint64_t>(colBuf.size()));
                             writer.WriteBytes(colBuf.data(), colBuf.size());

@@ -552,6 +552,29 @@ namespace Astra
          */
         [[nodiscard]] bool HasError() const noexcept { return m_error != SerializationError::None; }
         [[nodiscard]] SerializationError GetError() const noexcept { return m_error; }
+
+        /**
+         * Record an error; the FIRST error wins and None is ignored. Used to forward a
+         * checksum-off sub-writer's error into the outer writer.
+         */
+        void SetError(SerializationError e) noexcept
+        {
+            if (m_error == SerializationError::None) m_error = e;
+        }
+
+        /**
+         * Write an on-disk record count as u32. A count above UINT32_MAX fails the
+         * save with SizeMismatch (nothing written) instead of truncating.
+         */
+        void WriteCount32(uint64_t n) noexcept
+        {
+            if (n > UINT32_MAX)
+            {
+                SetError(SerializationError::SizeMismatch);
+                return;
+            }
+            (*this)(static_cast<uint32_t>(n));
+        }
         
         /**
          * Enable/disable checksum calculation

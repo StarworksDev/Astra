@@ -475,8 +475,7 @@ namespace Astra
         {
             // Write parent-child relationships
             // Write parent count
-            uint32_t parentCount = static_cast<uint32_t>(m_parents.Size());
-            writer(parentCount);
+            writer.WriteCount32(m_parents.Size());
             
             // Write each parent-child pair
             for (const auto& [child, parent] : m_parents)
@@ -487,14 +486,12 @@ namespace Astra
             
             // Write children mappings
             // Note: We can reconstruct this from parents, but storing it is faster
-            uint32_t parentWithChildrenCount = static_cast<uint32_t>(m_children.Size());
-            writer(parentWithChildrenCount);
+            writer.WriteCount32(m_children.Size());
             
             for (const auto& [parent, children] : m_children)
             {
                 writer(parent.GetValue());
-                uint32_t childCount = static_cast<uint32_t>(children.size());
-                writer(childCount);
+                writer.WriteCount32(children.size());
                 
                 for (Entity child : children)
                 {
@@ -503,14 +500,12 @@ namespace Astra
             }
             
             // Write link relationships
-            uint32_t linkedEntityCount = static_cast<uint32_t>(m_links.Size());
-            writer(linkedEntityCount);
+            writer.WriteCount32(m_links.Size());
             
             for (const auto& [entity, links] : m_links)
             {
                 writer(entity.GetValue());
-                uint32_t linkCount = static_cast<uint32_t>(links.size());
-                writer(linkCount);
+                writer.WriteCount32(links.size());
                 
                 for (Entity linked : links)
                 {

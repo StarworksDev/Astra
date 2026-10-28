@@ -2177,6 +2177,8 @@ namespace Astra
             
             // Write header
             BinaryHeader header;
+            if (m_entityManager.Size() > UINT32_MAX || m_archetypeManager->GetArchetypeCount() > UINT32_MAX)
+                return Result<void, SerializationError>::Err(SerializationError::SizeMismatch);
             header.entityCount = static_cast<uint32_t>(m_entityManager.Size());
             header.archetypeCount = static_cast<uint32_t>(m_archetypeManager->GetArchetypeCount());
             
@@ -2212,6 +2214,8 @@ namespace Astra
             
             // Write header
             BinaryHeader header;
+            if (m_entityManager.Size() > UINT32_MAX || m_archetypeManager->GetArchetypeCount() > UINT32_MAX)
+                return Result<std::vector<std::byte>, SerializationError>::Err(SerializationError::SizeMismatch);
             header.entityCount = static_cast<uint32_t>(m_entityManager.Size());
             header.archetypeCount = static_cast<uint32_t>(m_archetypeManager->GetArchetypeCount());
             
