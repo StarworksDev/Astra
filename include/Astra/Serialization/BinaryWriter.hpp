@@ -228,6 +228,8 @@ namespace Astra
         void WriteCompressedBlock(const void* data, size_t size)
         {
             if (m_error != SerializationError::None) return;
+            // Block sizes are u32 on disk; refuse (never truncate) before any byte is written.
+            if (size > UINT32_MAX) { SetError(SerializationError::SizeMismatch); return; }
             const std::vector<uint8_t> compressed = CompressForBlock(data, size);
             EmitCompressedBlock(data, size, compressed);
         }
@@ -242,6 +244,8 @@ namespace Astra
         void WriteLengthPrefixedCompressedBlock(const void* data, size_t size)
         {
             if (m_error != SerializationError::None) return;
+            // Block sizes are u32 on disk; refuse (never truncate) before any byte is written.
+            if (size > UINT32_MAX) { SetError(SerializationError::SizeMismatch); return; }
             const std::vector<uint8_t> compressed = CompressForBlock(data, size);
             const uint64_t frameBytes = 2 * sizeof(uint32_t) + (compressed.empty() ? size : compressed.size());
             (*this)(frameBytes);

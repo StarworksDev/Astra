@@ -7,9 +7,11 @@
 
 #include <gtest/gtest.h>
 #include <cstring>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <span>
 #include <string>
 #include <vector>
 #include "LegacyFixture.hpp"

@@ -79,7 +79,7 @@ TEST(WidthGate, SameBinaryV7Loads)
     ASSERT_GE(bytes.size(), sizeof(Astra::BinaryHeader));
     Astra::BinaryHeader h;
     std::memcpy(&h, bytes.data(), sizeof(h));
-    EXPECT_EQ(h.version, 7u);
+    EXPECT_EQ(static_cast<unsigned>(h.version), 7u);
     EXPECT_EQ(h.EntityBits(), Astra::kBuildEntityWidths.entity);
     EXPECT_EQ(h.VersionBits(), Astra::kBuildEntityWidths.version);
     EXPECT_EQ(h.TagBits(), Astra::kBuildEntityWidths.tag);

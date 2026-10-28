@@ -108,8 +108,8 @@ TEST_F(BinarySerializationTests, HeaderWriteRead)
         EXPECT_TRUE(header.IsValid());
         EXPECT_TRUE(header.IsVersionSupported());
         EXPECT_TRUE(header.IsEndianCompatible());
-        EXPECT_EQ(header.archetypeCount, 3u);
-        EXPECT_EQ(header.entityCount, 1000u);
+        EXPECT_EQ(static_cast<uint32_t>(header.archetypeCount), 3u);
+        EXPECT_EQ(static_cast<uint32_t>(header.entityCount), 1000u);
     }
 }
 
