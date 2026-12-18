@@ -184,7 +184,10 @@ namespace Astra
             }
         }
 
-        template<Component... Components>
+        // Constrained on the decayed type: a const lvalue deduces `const T&`, and a reference
+        // type never satisfies Component's move-assignability terms.
+        template<typename... Components>
+            requires (Component<std::remove_cvref_t<Components>> && ...)
         Entity CreateEntityWith(Components&&... components)
         {
             static_assert(sizeof...(Components) > 0, "CreateEntityWith requires at least one component");
@@ -3037,7 +3040,9 @@ namespace Astra
         void PlaceWith(Entity entity, ComponentID* supplied, size_t& suppliedCount, Vs&&... values)
         {
             auto refs = std::forward_as_tuple(std::forward<Vs>(values)...);
-            using Refs = decltype(refs);
+            // Spelled out rather than decltype(refs): GCC 13 resolves that alias inside the
+            // generic lambda below as a reference to the tuple, and tuple_element rejects it.
+            using Refs = std::tuple<Vs&&...>;
 
             [&]<std::size_t... I>(std::index_sequence<I...>)
             {

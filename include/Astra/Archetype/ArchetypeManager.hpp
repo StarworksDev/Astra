@@ -81,7 +81,8 @@ namespace Astra
             CommitPlacement(entity, archetype, archetype->AddEntity(entity));
         }
 
-        template<Component... Components>
+        template<typename... Components>
+            requires (Component<std::remove_cvref_t<Components>> && ...)
         void AddEntityWith(Entity entity, Components&&... components)
         {
             static_assert(sizeof...(Components) > 0, "AddEntityWith requires at least one component");
