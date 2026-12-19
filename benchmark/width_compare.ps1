@@ -43,9 +43,16 @@ $Out = (Resolve-Path $Out).Path
 $log = Join-Path $Out 'run.log'
 
 # One total-CPU sample; throws (never returns $null) so a counter failure cannot be indexed as an empty result.
+# The counter now and then fails one sample ("negative denominator"); that sample is retried, up to 3 times.
 function Get-TotalCpu {
-    $c = Get-Counter '\Processor(_Total)\% Processor Time' -SampleInterval 1 -MaxSamples 1 -ErrorAction Stop
-    return [double]$c.CounterSamples[0].CookedValue
+    for ($try = 1; ; ++$try) {
+        try {
+            $c = Get-Counter '\Processor(_Total)\% Processor Time' -SampleInterval 1 -MaxSamples 1 -ErrorAction Stop
+            return [double]$c.CounterSamples[0].CookedValue
+        } catch {
+            if ($try -ge 3) { throw }
+        }
+    }
 }
 function Get-BuildProcs { @(Get-Process cl, link, MSBuild -ErrorAction SilentlyContinue) }
 
@@ -80,7 +87,7 @@ function Build-Variant([string[]]$premakeExtra) {
 $cpuSamples = New-Object System.Collections.Generic.List[double]
 $ts = Get-Date
 for ($i = 0; $i -lt $DeskCheckSec; ++$i) {
-    $cpuSamples.Add([double](Get-Counter '\Processor(_Total)\% Processor Time' -SampleInterval 1 -MaxSamples 1).CounterSamples[0].CookedValue)
+    $cpuSamples.Add((Get-TotalCpu))
 }
 $deskMean = ($cpuSamples | Measure-Object -Average).Average
 $deskMax = ($cpuSamples | Measure-Object -Maximum).Maximum
