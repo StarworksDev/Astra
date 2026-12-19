@@ -803,7 +803,9 @@ namespace Astra
         // Swap-remove carry (spec s5.3): the tail slot's bits fill `index`, then the
         // tail is cleared. With index == lastIndex only the tail clear runs, which
         // drops exactly the removed entity's own bits.
-        void SwapRemoveSparseBits(size_t index, size_t lastIndex) noexcept
+        // Out of line: RemoveEntity runs on every structural move, and this body (reached only
+        // by a chunk with sparse members) would otherwise be inlined into it.
+        ASTRA_NOINLINE void SwapRemoveSparseBits(size_t index, size_t lastIndex) noexcept
         {
             for (SparseBlock& b : m_sparseBlocks)
             {

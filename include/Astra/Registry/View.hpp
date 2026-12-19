@@ -568,16 +568,13 @@ namespace Astra
             EnsureArchetypes();
             // The iterator carries the current tick so it can apply the coarse
             // change-detection stamp on every chunk it enters (non-const yields only).
-            if (UsesStoragePath())
-            {
-                // s6.5: a Sparse argument (or a Universal member here) is walked in matching
-                // runs through the view's hooks; the required-enableable refusal above is
-                // unchanged and a required Sparse argument does not trigger it.
-                ResolveStores();
-                m_iterHooks = ViewIterHooks{ this, &View::IterChunkMask, &View::IterResolve, IterPerEntity() };
-                return Iterator(m_archetypes.data(), m_archetypes.size(), m_archetypeManager->CurrentTick(), &m_iterHooks);
-            }
-            return Iterator(m_archetypes.data(), m_archetypes.size(), m_archetypeManager->CurrentTick());
+            // A Sparse argument (or a Universal member here) is walked in matching runs through
+            // the view's hooks; the required-enableable refusal above is unchanged and a required
+            // Sparse argument does not trigger it. One construction site, with the hook setup out
+            // of line: with two inlined constructions MSVC stopped keeping the column bases of a
+            // 3+ component range-for in registers and reloaded them on every entity.
+            const ViewIterHooks* hooks = UsesStoragePath() ? PrepareIterHooks() : nullptr;
+            return Iterator(m_archetypes.data(), m_archetypes.size(), m_archetypeManager->CurrentTick(), hooks);
         }
 
         /**
@@ -1668,6 +1665,14 @@ namespace Astra
                 return true;
             else
                 return m_anyUniversal;
+        }
+
+        // The range-for hooks, refreshed for this walk (see begin()).
+        ASTRA_NOINLINE const ViewIterHooks* PrepareIterHooks() noexcept
+        {
+            ResolveStores();
+            m_iterHooks = ViewIterHooks{ this, &View::IterChunkMask, &View::IterResolve, IterPerEntity() };
+            return &m_iterHooks;
         }
 
         template<typename T>

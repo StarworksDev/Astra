@@ -78,12 +78,10 @@ namespace Astra
                 : m_archetypes(archetypes)
                 , m_archetypeCount(archetypeCount)
                 , m_now(now)
-                , m_hooks(hooks)
             {
-                if (m_archetypeCount > 0)
-                {
-                    FindFirstValidPosition();
-                }
+                if (hooks)
+                    m_walk.p = new HookWalk{ hooks };
+                Seek();
             }
 
             /**
@@ -135,11 +133,25 @@ namespace Astra
             }
 
         private:
-            // The walk machinery below is force-inlined: the plain (Table-only) loop must keep the
-            // iterator's indices and column bases in registers, which a non-inlined member call
-            // taking `this` forbids (the pre-storage walk was fully inlined). Everything the hook
-            // path needs beyond the plain state lives in the heap HookWalk, never in the iterator.
-            ASTRA_FORCEINLINE void FindFirstValidPosition() noexcept
+            // Storage-policy run-stepping state, on the heap so the iterator holds one pointer to it.
+            struct HookWalk
+            {
+                const ViewIterHooks* hooks = nullptr;
+                Archetype* archetype = nullptr;
+                ArchetypeChunk* chunk = nullptr;
+                std::vector<uint64_t> words;   // the current chunk's match mask
+                size_t chunkCount = 0;         // the chunk's real entity count (m_chunkEntityCount is the run end)
+                void* ptrs[sizeof...(Components) == 0 ? 1 : sizeof...(Components)] = {};   // per-entity mode: the resolved element pointers
+            };
+
+            // The whole walk, hooked or not, is force-inlined into the loop's function, and the
+            // hook work runs in static noinline functions that see only the heap HookWalk. Keep
+            // it that way: MSVC keeps a range-for loop's column bases in registers only while it
+            // can see that no call made from the loop captures the iterator. Out of line, the
+            // walk is a call that takes `this` (an escape to MSVC unless it inlines or analyses
+            // the callee), and with any of it out of line MSVC reloaded column bases, the index
+            // or the count from memory on every entity.
+            ASTRA_FORCEINLINE void Seek() noexcept
             {
                 while (m_archetypeIndex < m_archetypeCount)
                 {
@@ -168,12 +180,10 @@ namespace Astra
             // Past the current run (hooks: the next run of this chunk), else the next chunk.
             ASTRA_FORCEINLINE void AdvanceChunk() noexcept
             {
-                // m_walk.p is null until the first hooked chunk is entered (an end iterator of a
-                // view that never entered one): no run to seek.
-                if (m_hooks && m_walk.p && SeekRun(m_entityIndex))
+                if (m_walk.p && TakeRun(HookSeek(*m_walk.p, m_entityIndex)))
                     return;
                 ++m_chunkIndex;
-                FindFirstValidPosition();
+                Seek();
             }
 
             // Enter a non-empty chunk. False when no entity of it is visible (hooks only).
@@ -183,24 +193,17 @@ namespace Astra
                 m_chunkEntityCount = chunk->GetCount();
                 m_entities = chunk->GetEntities().data();
                 m_componentArrays = std::tuple{chunk->GetComponentArray<std::remove_const_t<Components>>()...};
-                if (m_hooks)
+                if (m_walk.p)
                 {
-                    if (!m_walk.p) ASTRA_UNLIKELY
-                        m_walk.p = new HookWalk{};
-                    HookWalk& walk = *m_walk.p;
-                    walk.archetype = archetype;
-                    walk.chunk = chunk;
-                    walk.chunkCount = m_chunkEntityCount;
-                    if (!m_hooks->chunkMask(m_hooks->view, archetype, chunk, walk.words) || !SeekRun(0))
+                    if (!TakeRun(HookEnter(*m_walk.p, archetype, chunk, m_chunkEntityCount)))
                     {
                         m_chunkEntityCount = 0;
                         return false;
                     }
-                    StampChunk(archetype, chunk);    // only a chunk with a visible entity is stamped
-                    return true;
                 }
-                StampChunk(archetype, chunk);
-                m_entityIndex = 0;
+                else
+                    m_entityIndex = 0;
+                StampChunk(archetype, chunk);    // with hooks, only a chunk with a visible entity is stamped
                 return true;
             }
 
@@ -224,11 +227,59 @@ namespace Astra
                     chunk->StampColumn(col, m_now);
             }
 
-            // First index >= from (within this chunk) whose match bit equals `set`; the
-            // count when there is none. The words are tail-cleared (WriteMatchWords).
-            ASTRA_FORCEINLINE size_t NextBit(size_t from, bool set) const noexcept
+            // A run of visible entities [begin, end) of the current chunk; end == 0 when there is
+            // none (a found run is never empty, so its end is at least 1).
+            struct Run
             {
-                const HookWalk& walk = *m_walk.p;
+                size_t begin = 0;
+                size_t end = 0;
+            };
+
+            // Position on a run the hook walk found. Run mode: the run over the chunk arrays.
+            // Per-entity mode: one entity, with the element pointers the walk resolved.
+            // m_chunkEntityCount becomes the run end.
+            ASTRA_FORCEINLINE bool TakeRun(Run run) noexcept
+            {
+                if (run.end == 0)
+                    return false;
+                m_entityIndex = run.begin;
+                m_chunkEntityCount = run.end;
+                if (m_walk.p->hooks->perEntity)
+                    SetEntityPointers(m_walk.p->ptrs, run.begin, std::index_sequence_for<Components...>{});
+                return true;
+            }
+
+            static ASTRA_NOINLINE Run HookEnter(HookWalk& walk, Archetype* archetype, ArchetypeChunk* chunk, size_t count) noexcept
+            {
+                walk.archetype = archetype;
+                walk.chunk = chunk;
+                walk.chunkCount = count;
+                if (!walk.hooks->chunkMask(walk.hooks->view, archetype, chunk, walk.words))
+                    return {};
+                return HookSeek(walk, 0);
+            }
+
+            // The first visible run at or after `from` in the walk's chunk. An entity whose
+            // element vanished mid-walk (reported by the Debug guard) is skipped.
+            static ASTRA_NOINLINE Run HookSeek(HookWalk& walk, size_t from) noexcept
+            {
+                const size_t n = walk.chunkCount;
+                for (size_t i = NextBit(walk, from, true); i < n; i = NextBit(walk, i + 1, true))
+                {
+                    if (!walk.hooks->perEntity)
+                        return { i, NextBit(walk, i, false) };
+                    for (void*& p : walk.ptrs)
+                        p = nullptr;
+                    if (walk.hooks->resolve(walk.hooks->view, walk.archetype, walk.chunk, i, walk.ptrs))
+                        return { i, i + 1 };
+                }
+                return {};
+            }
+
+            // First index >= from (within the walk's chunk) whose match bit equals `set`; the
+            // count when there is none. The words are tail-cleared (WriteMatchWords).
+            static size_t NextBit(const HookWalk& walk, size_t from, bool set) noexcept
+            {
                 const size_t n = walk.chunkCount;
                 while (from < n)
                 {
@@ -243,31 +294,6 @@ namespace Astra
                     from = (w + 1) << 6;
                 }
                 return n;
-            }
-
-            // Position on the first visible entity at or after `from` (hooks mode). Run
-            // mode: the whole run [i, end) with the chunk arrays. Per-entity mode: one
-            // entity, with its element pointers; an entity whose element vanished mid-walk
-            // (reported by the Debug guard) is skipped. m_chunkEntityCount becomes the run end.
-            ASTRA_FORCEINLINE bool SeekRun(size_t from) noexcept
-            {
-                const size_t n = m_walk.p->chunkCount;
-                for (size_t i = NextBit(from, true); i < n; i = NextBit(i + 1, true))
-                {
-                    m_entityIndex = i;
-                    if (!m_hooks->perEntity)
-                    {
-                        m_chunkEntityCount = NextBit(i, false);
-                        return true;
-                    }
-                    void* ptrs[sizeof...(Components) == 0 ? 1 : sizeof...(Components)] = {};
-                    if (!m_hooks->resolve(m_hooks->view, m_walk.p->archetype, m_walk.p->chunk, i, ptrs))
-                        continue;
-                    SetEntityPointers(ptrs, i, std::index_sequence_for<Components...>{});
-                    m_chunkEntityCount = i + 1;
-                    return true;
-                }
-                return false;
             }
 
             // Per-entity mode: an element pointer is not a column base, but a dereference is
@@ -322,13 +348,13 @@ namespace Astra
             }
 
             // View-level state
+            // The view's archetype list and the walk position in it.
             Archetype* const* m_archetypes = nullptr;
             size_t m_archetypeCount = 0;
+            size_t m_archetypeIndex = 0;
             Tick m_now = 0;   // change-detection tick stamped on chunk entry; 0 ("never") only in the empty iterator, which enters no chunk
-            const ViewIterHooks* m_hooks = nullptr;   // null = plain Table walk
 
             // Navigation state
-            size_t m_archetypeIndex = 0;
             size_t m_chunkIndex = 0;
             size_t m_entityIndex = 0;
 
@@ -337,16 +363,8 @@ namespace Astra
             const Entity* m_entities = nullptr;
             std::tuple<std::remove_const_t<Components>*...> m_componentArrays{};
 
-            // Storage-policy run-stepping (hooks mode only; the plain walk never reads it).
-            // A heap object so the iterator itself holds one pointer and nothing a callee could
-            // reach: the plain walk stays register-resident. Deep-copied with the iterator.
-            struct HookWalk
-            {
-                Archetype* archetype = nullptr;
-                ArchetypeChunk* chunk = nullptr;
-                std::vector<uint64_t> words;   // the current chunk's match mask
-                size_t chunkCount = 0;         // the chunk's real entity count (m_chunkEntityCount is the run end)
-            };
+            // Owns the HookWalk (hooks mode only; null on the plain walk, which tests it at chunk
+            // boundaries and never reads through it). Deep-copied with the iterator.
             struct WalkPtr
             {
                 HookWalk* p = nullptr;

@@ -2626,11 +2626,12 @@ namespace Astra
         // True when `id` is a Sparse component in this registry (a Universal declaration
         // wins, so a Sparse-trait type declared Universal is not). Runtime twin of
         // ResolveKind<T>() == Sparse for the type-erased paths.
-        ASTRA_NODISCARD bool IsSparseId(ComponentID id) const noexcept
+        ASTRA_NODISCARD ASTRA_FORCEINLINE bool IsSparseId(ComponentID id) const noexcept
         {
             // A Table-only registry (no Sparse-trait descriptor ever installed) answers
             // without a descriptor read: Sparse can only come from the trait, and a
-            // Universal declaration wins over it anyway.
+            // Universal declaration wins over it anyway. Force-inlined so that answer is
+            // one flag load on every by-id add and remove, not a call.
             return m_componentRegistry->MaySpawnSparse() && m_componentStorage->KindOf(id) == StorageKind::Sparse;
         }
 
