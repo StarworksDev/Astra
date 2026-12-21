@@ -121,8 +121,11 @@ namespace Astra
         using NamedRequiredTypes = decltype(std::tuple_cat(
             std::declval<RequiredTypes>(), std::declval<WithTypes>()));
 
-        // Parallel execution thresholds - based on empirical testing
-        static constexpr size_t AVG_ENTITIES_PER_CHUNK = 256;                           // Typical for 16KB chunks with ~50 byte entities
+        // Parallel execution thresholds - based on empirical testing. Chunk capacity is
+        // variable (4 KB-512 KB, grown as the archetype fills), so there is no typical
+        // chunk size; this constant is only the unit the dispatch thresholds below are
+        // expressed in. It is not used to size any allocation.
+        static constexpr size_t AVG_ENTITIES_PER_CHUNK = 256;
         static constexpr size_t MIN_CHUNKS_PER_THREAD = 4;                              // Each thread should process at least 4 chunks (64KB)
         static constexpr size_t MIN_CHUNKS_FOR_PARALLEL = MIN_CHUNKS_PER_THREAD * 2;    // Need enough for at least 2 threads
 
@@ -283,9 +286,10 @@ namespace Astra
                 return ForEachSince(since, adapted);
 
             std::vector<std::pair<Archetype*, size_t>> chunkWork;
-            // Better estimation based on typical entities per 16KB chunk
-            size_t estimatedChunks = (quickCount / AVG_ENTITIES_PER_CHUNK) + m_archetypes.size();
-            chunkWork.reserve(estimatedChunks);
+            size_t totalChunks = 0;
+            for (Archetype* archetype : m_archetypes)
+                totalChunks += archetype->GetChunkCount();
+            chunkWork.reserve(totalChunks);
             size_t totalMatchingEntities = 0;
             
             for (Archetype* archetype : m_archetypes)
@@ -415,8 +419,10 @@ namespace Astra
             // the parallel-dispatch and the inline fallback path need it, and
             // the per-archetype chunk index it carries.
             std::vector<std::pair<Archetype*, size_t>> chunkWork;
-            size_t estimatedChunks = (quickCount / AVG_ENTITIES_PER_CHUNK) + m_archetypes.size();
-            chunkWork.reserve(estimatedChunks);
+            size_t totalChunks = 0;
+            for (Archetype* archetype : m_archetypes)
+                totalChunks += archetype->GetChunkCount();
+            chunkWork.reserve(totalChunks);
             size_t totalMatchingEntities = 0;
 
             for (Archetype* archetype : m_archetypes)
