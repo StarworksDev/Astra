@@ -653,7 +653,7 @@ namespace Astra
             {
                 return;
             }
-            m_idStack.Recycle(id, nextVersion, true);   // preferLocal is ignored (LIFO)
+            m_idStack.Recycle(id, nextVersion);   // LIFO
         }
 
         EntityIDStack m_idStack;

@@ -102,11 +102,6 @@ namespace Astra
             m_recycledIDs.push_back({id, nextVersion});
         }
         
-        void Recycle(IDType id, VersionType nextVersion, bool) noexcept
-        {
-            Recycle(id, nextVersion);  // Ignore preferLocal in simple design
-        }
-        
         template<typename InputIt>
         void RecycleBatch(InputIt first, InputIt last)
         {
