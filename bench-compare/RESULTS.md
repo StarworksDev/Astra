@@ -2240,3 +2240,30 @@ The wave changed the Table create path (`CreateEntity<>()` runs the suspended-un
 - **S4 part 1 stays PENDING.** This window cannot re-judge it (foreign CPU ~20 % in every leg, base spreads above 5 % on half the rows, layout swings of +-15 %). The open rows listed in the Verdict above are unchanged; they still need the clean-room window.
 
 **Follow-ups recorded by the final review, not built:** (a) an informational benchmark "Table-only workload in a registry that declares one Universal" (G4 and S4 measure only Universal-free registries, while every Arcane scene registry declares `Identity`); (b) if a clean-room re-judge still shows `RangeFor*` positive, a separate iterator type for hooked views, so the pure-Table range-for iterator drops `m_hooks`, `WalkPtr` and its non-trivial destructor (and the rebased per-entity pointers with it).
+
+### S4 (1) re-judged, December 2026 (`c9ee3e1`, MSVC Release with /GL /LTCG, i7-12700K, Windows 10)
+
+**What changed in the code.** The 12-18 quiet-window run found the range-for loop of the branch slower than the base: RangeFor 1 / 2 / 3 components +75 / +60 / +20 % at the worst size. The disassembly showed MSVC spilling the loop's column bases and index and reloading them on every entity, because the hook walk was inlined into the loop and the out-of-line walk took the iterator's address. `c9ee3e1` moves the hook state to a heap `HookWalk` reached through one pointer, runs the hook work in static noinline functions that see only that state, and inlines one index-based walk for every arity. In the Release binary the per-entity loop of `BM_RangeForSingleComponent` and `BM_RangeForTwoComponents` is now instruction-for-instruction the base's (8 and 12 instructions, no stack access; dumpbin of both executables).
+
+**Quiet window 2026-12-19 09:0x-09:20** (owner away, the other sessions' builders held; 9 alternating rounds, base `975cdb7` vs `c9ee3e1`; `bin/s4-gate-1218/rone/gate.md`):
+
+| family | delta vs base (median) |
+|---|---|
+| RangeForThreeComponents | -1.1 .. -0.4 % |
+| RangeForFiveComponents | +4.7 .. +6.0 % (was about +10 %) |
+| AddRemoveByID | +2.8 .. +6.4 % |
+| CreateEntities | +3.1 .. +4.0 % |
+| RemoveComponents | +2.2 .. +6.4 % |
+| CommandBufferAddRemove, AddComponents, SystemScheduler_Sequential | -3.0 .. +1.5 % |
+| RangeForSingleComponent | +8.4 .. +20.3 % |
+| RangeForTwoComponents / TwoHalf | +6.7 .. +32.9 % |
+
+Most rows were LOUD (base spread above 5 %), so the gate script judged only 4 of 32.
+
+**Why the 1- and 2-component rows are not an iterator cost.**
+- The loops are instruction-identical (above), and the gap does not follow code alignment: builds with `__nop()` padding that put the 2-component loop in one 64-byte line or across two (`AstraBenchmark_pad43/54.exe`) time the same as the base (about 20 us at 10K).
+- The same executable runs `BM_RangeForTwoComponents/10000` at about 20 us in some processes and about 27 us in others, and the base shows the same two levels.
+- A build instrumented to record, per pass, the core it ran on (efficiency class from `GetSystemCpuSetInformation`) and the 4 KiB offsets of the first columns and of the stack ran 8 alternating rounds of the full sequence. Every pass of every process ran on an E-core (benchmarks started by background-priority processes on this Windows 10 machine land there), and with both builds on the same core type the branch was at parity on 1 and 3 components and faster on 2 components (about 25 us vs 31 us at 10K). The instrumentation moved the base's loop and added one instruction to the branch's; that this flips the sign of the gap marks it as code or data placement, not work.
+- The column addresses are identical for the base and the branch (a standalone probe printed every chunk's column addresses; they match to the byte).
+
+**Status.** The regression that reproduced as code is fixed. The remaining 1- and 2-component deltas are placement effects on this machine; their exact mechanism (cache-set or 4K-alias conflicts are suspected) needs hardware counters, which VTune cannot read here while the hypervisor runs. The 2 % gate itself cannot be judged on this machine until benchmarks can run on reserved P-cores: re-run `benchmark/s4_gate.ps1` there before relying on the small structural deltas (AddRemoveByID, CreateEntities, RemoveComponents, RangeForFive, +2 .. +6 %), which are the per-operation storage-kind checks the branch adds and are expected to remain.
