@@ -13,6 +13,7 @@
 #include "../Component/ComponentRegistry.hpp"
 #include "../Core/Assert.hpp"
 #include "../Core/Base.hpp"
+#include "../Core/Log.hpp"
 #include "../Core/Tick.hpp"
 #include "../Entity/Entity.hpp"
 #include "../Serialization/SerializationError.hpp"
@@ -113,6 +114,7 @@ namespace Astra
             {
                 ASTRA_ASSERT(m_usedSlots < MAX_SPARSE_COMPONENTS,
                     "Sparse slot cap exhausted: raise ASTRA_MAX_SPARSE_COMPONENTS (spec 2026-10-01 s3.2)");
+                ASTRA_LOG_ERROR("Astra: Sparse component slot cap exhausted -- this Sparse component is refused and will not be stored; raise ASTRA_MAX_SPARSE_COMPONENTS.");
                 return -1;
             }
             for (size_t s = 0; s < MAX_SPARSE_COMPONENTS; ++s)
