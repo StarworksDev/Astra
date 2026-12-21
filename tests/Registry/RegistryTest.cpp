@@ -54,6 +54,36 @@ TEST_F(RegistryTest, BasicEntityOperations)
 }
 
 // Test entity creation with components
+TEST_F(RegistryTest, CreateEntityWithAcceptsConstAndNonConstLvalues)
+{
+    using namespace Astra::Test;
+
+    const Position constPos{1.0f, 2.0f, 3.0f};
+    Velocity mutableVel{4.0f, 5.0f, 6.0f};
+    const Name constName{"const-name"};
+
+    Astra::Entity entity = registry->CreateEntityWith(constPos, mutableVel, constName, Health{50, 100});
+    ASSERT_TRUE(entity.IsValid());
+
+    const Position* pos = registry->GetComponent<Position>(entity);
+    const Velocity* vel = registry->GetComponent<Velocity>(entity);
+    const Name* name = registry->GetComponent<Name>(entity);
+    const Health* health = registry->GetComponent<Health>(entity);
+    ASSERT_NE(pos, nullptr);
+    ASSERT_NE(vel, nullptr);
+    ASSERT_NE(name, nullptr);
+    ASSERT_NE(health, nullptr);
+    EXPECT_EQ(pos->x, 1.0f);
+    EXPECT_EQ(pos->z, 3.0f);
+    EXPECT_EQ(vel->dy, 5.0f);
+    EXPECT_EQ(name->value, "const-name");
+    EXPECT_EQ(health->current, 50);
+
+    // Lvalue sources are copied, never moved from.
+    EXPECT_EQ(constName.value, "const-name");
+    EXPECT_EQ(mutableVel.dx, 4.0f);
+}
+
 TEST_F(RegistryTest, CreateEntityWithComponents)
 {
     using namespace Astra::Test;
