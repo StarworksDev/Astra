@@ -2146,7 +2146,7 @@ static void BM_AB_HeavyBody(benchmark::State& state)
             for (int round = 0; round < 64; ++round) { h ^= h >> 33; h *= 0xff51afd7ed558ccdULL; }
             benchmark::DoNotOptimize(h);
         });
-    }, count >= 1'000'000 ? 40 : PairedAB::PairsFor(count), false);
+    }, PairedAB::PairsFor(count), false);
 }
 
 static void BM_AB_HalfDisabled(benchmark::State& state)

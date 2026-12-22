@@ -17,7 +17,7 @@ if [ "$lane" = tsan ]; then
   export TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1:suppressions=ci/tsan-suppressions.txt"
 else
   ./premake5 gmake2 > /dev/null
-  make config=release AstraTest -j$jobs CC=gcc CXX=g++ > build.log 2>&1 || { tail -30 build.log; exit 1; }
+  make config=release AstraTest -j$jobs CC=${PARDIST_CC:-clang} CXX=${PARDIST_CXX:-clang++} > build.log 2>&1 || { tail -30 build.log; exit 1; }
   bin=bin/Release-linux-x86_64/AstraTest/AstraTest
 fi
 for combo in "$@"; do
