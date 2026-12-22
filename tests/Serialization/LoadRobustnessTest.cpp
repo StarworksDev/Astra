@@ -5,6 +5,7 @@
 #include <limits>
 #include <memory>
 #include <span>
+#include <utility>
 #include <vector>
 #include "Astra/Archetype/Archetype.hpp"
 #include "Astra/Archetype/ArchetypeManager.hpp"
@@ -1198,4 +1199,296 @@ TEST(LoadRobustness, ArchetypeTrailingEntityCountDisagreeingWithChunksIsRejected
     ASSERT_TRUE(r.IsErr());
     EXPECT_EQ(*r.GetError(), Astra::SerializationError::CorruptedData)
         << "must be refused by the manager's trailing-count check, not caught later by the checksum";
+}
+
+// The entity map must describe the chunks exactly: every row names the entity its
+// slot holds, and every slot is named by one row. A map that disagrees with the
+// chunks used to load, leaving a slot no record points to (or two records on one
+// slot); the next structural change on such an entity dereferenced a null record or
+// underflowed a chunk count. These archives are rewritten with a valid checksum, so
+// only the reader's own checks can refuse them.
+namespace
+{
+    using Astra::TestSupport::EntityMapRow;
+
+    std::shared_ptr<Astra::ComponentRegistry> PositionOnlyRegistry()
+    {
+        auto cr = std::make_shared<Astra::ComponentRegistry>();
+        cr->RegisterComponents<Astra::Test::Position>();
+        return cr;
+    }
+
+    // Two entities, a and b, in one Position chunk (slots 0 and 1), and one in the root.
+    struct TwoSlotWorld
+    {
+        Astra::Registry reg{PositionOnlyRegistry()};
+        Astra::Entity a = reg.CreateEntityWith(Astra::Test::Position{1, 2, 3});
+        Astra::Entity b = reg.CreateEntityWith(Astra::Test::Position{4, 5, 6});
+        Astra::Entity root = reg.CreateEntity();
+
+        std::vector<EntityMapRow> rows = Astra::TestSupport::EntityMapRows(reg);
+
+        EntityMapRow& RowOf(Astra::Entity e)
+        {
+            for (auto& row : rows)
+                if (row.entity == e) return row;
+            ADD_FAILURE() << "no map row for the entity";
+            return rows.front();
+        }
+
+        std::vector<std::byte> Archive()
+        {
+            const auto records = Astra::TestSupport::ArchetypeRecords(reg);
+            return Astra::TestSupport::RewriteArchive(reg, [&](Astra::BinaryWriter& w)
+            {
+                Astra::TestSupport::WriteManagerBlock(w, records, rows);
+            });
+        }
+    };
+
+    void ExpectRefusedAsCorrupt(const std::vector<std::byte>& archive)
+    {
+        auto r = Astra::Registry::Load(std::span<const std::byte>(archive), PositionOnlyRegistry());
+        ASSERT_TRUE(r.IsErr()) << "Load accepted the crafted archive";
+        EXPECT_EQ(*r.GetError(), Astra::SerializationError::CorruptedData);
+    }
+}
+
+// The rewrite helper reproduces Registry::Save byte for byte (checksum included),
+// so the tests below differ from a real archive only where they say.
+TEST(LoadRobustness, RewrittenArchiveMatchesSave)
+{
+    TwoSlotWorld w;
+    Astra::Registry::SaveConfig sc;
+    sc.compressionMode = Astra::CompressionMode::None;
+    auto saved = w.reg.Save(sc);
+    ASSERT_TRUE(saved.IsOk());
+
+    const std::vector<std::byte> rewritten = w.Archive();
+    EXPECT_EQ(rewritten, *saved.GetValue());
+
+    auto r = Astra::Registry::Load(std::span<const std::byte>(rewritten), PositionOnlyRegistry());
+    ASSERT_TRUE(r.IsOk()) << "error " << static_cast<int>(*r.GetError());
+    EXPECT_EQ((*r.GetValue())->ValidateStorageInvariants(), "");
+}
+
+// b's row names a's slot: two rows on one slot, and b's own slot named by none.
+TEST(LoadRobustness, EntityMapRowNamingAnotherEntitysSlotIsRefused)
+{
+    TwoSlotWorld w;
+    const EntityMapRow aRow = w.RowOf(w.a);
+    EntityMapRow& bRow = w.RowOf(w.b);
+    ASSERT_EQ(aRow.archetype, bRow.archetype);
+    bRow.chunk = aRow.chunk;
+    bRow.index = aRow.index;
+    ExpectRefusedAsCorrupt(w.Archive());
+}
+
+// a is mapped twice (b's row replaced by a copy of a's), so b's slot has no row.
+TEST(LoadRobustness, EntityMappedTwiceIsRefused)
+{
+    TwoSlotWorld w;
+    const EntityMapRow aRow = w.RowOf(w.a);
+    w.RowOf(w.b) = aRow;
+    ExpectRefusedAsCorrupt(w.Archive());
+}
+
+// b's row is dropped: every row is right, but b's slot is named by none.
+TEST(LoadRobustness, EntityMapMissingASlottedEntityIsRefused)
+{
+    TwoSlotWorld w;
+    const Astra::Entity b = w.b;
+    std::erase_if(w.rows, [b](const EntityMapRow& row) { return row.entity == b; });
+    ExpectRefusedAsCorrupt(w.Archive());
+}
+
+// One entity stored in two slots of the root's chunk, each slot named by a row for
+// it: every row names the entity its slot holds and the counts agree, but the record
+// can be located at only one of the slots.
+TEST(LoadRobustness, EntityStoredInTwoSlotsIsRefused)
+{
+    Astra::Registry reg{PositionOnlyRegistry()};
+    const Astra::Entity a = reg.CreateEntity();
+
+    Astra::ArchetypeChunkPool pool;
+    Astra::Archetype root(Astra::ComponentMask{});
+    root.SetComponentPool(&pool);
+    root.Initialize({});
+    const Astra::EntityLocation first = root.AddEntity(a);
+    const Astra::EntityLocation second = root.AddEntity(a);
+    ASSERT_TRUE(first.IsValid() && second.IsValid());
+
+    Astra::Archetype* records[] = {&root};
+    const EntityMapRow rows[] = {
+        {a, 0, first.chunkIndex, first.entityIndex},
+        {a, 0, second.chunkIndex, second.entityIndex},
+    };
+    ExpectRefusedAsCorrupt(Astra::TestSupport::RewriteArchive(reg, [&](Astra::BinaryWriter& w)
+    {
+        Astra::TestSupport::WriteManagerBlock(w, records, rows);
+    }));
+}
+
+// Records whose masks are equal are merged into the first one on load. An archive
+// can carry many: here every entity sits alone in its own zero-component record,
+// so all of them merge into the root. Each must come out located, iterable and
+// movable. (A merge used to search and erase the record list once per duplicate,
+// quadratic in the number of duplicates; this checks the result, not the time.)
+TEST(LoadRobustness, ManyDuplicateArchetypeRecordsMergeIntoOne)
+{
+    constexpr int kEntities = 300;
+    Astra::Registry reg{PositionOnlyRegistry()};
+    std::vector<Astra::Entity> entities;
+    for (int i = 0; i < kEntities; ++i)
+        entities.push_back(reg.CreateEntity());
+
+    // Record 0 is an empty root; record i + 1 holds entities[i] alone.
+    Astra::ArchetypeChunkPool pool;
+    std::vector<std::unique_ptr<Astra::Archetype>> owned;
+    std::vector<Astra::Archetype*> records;
+    std::vector<EntityMapRow> rows;
+    auto emptyMaskRecord = [&]
+    {
+        owned.push_back(std::make_unique<Astra::Archetype>(Astra::ComponentMask{}));
+        owned.back()->SetComponentPool(&pool);
+        owned.back()->Initialize({});
+        records.push_back(owned.back().get());
+        return owned.back().get();
+    };
+    emptyMaskRecord();
+    for (int i = 0; i < kEntities; ++i)
+    {
+        const Astra::EntityLocation loc = emptyMaskRecord()->AddEntity(entities[i]);
+        ASSERT_TRUE(loc.IsValid());
+        rows.push_back({entities[i], static_cast<uint32_t>(records.size() - 1), loc.chunkIndex, loc.entityIndex});
+    }
+    const auto archive = Astra::TestSupport::RewriteArchive(reg, [&](Astra::BinaryWriter& w)
+    {
+        Astra::TestSupport::WriteManagerBlock(w, records, rows);
+    });
+
+    auto r = Astra::Registry::Load(std::span<const std::byte>(archive), PositionOnlyRegistry());
+    ASSERT_TRUE(r.IsOk()) << "error " << static_cast<int>(*r.GetError());
+    Astra::Registry& out = **r.GetValue();
+    EXPECT_EQ(out.GetArchetypeManager()->GetArchetypeCount(), 1u);
+    EXPECT_EQ(out.ValidateStorageInvariants(), "");
+
+    size_t seen = 0;
+    out.CreateView<>().ForEach([&](Astra::Entity) { ++seen; });
+    EXPECT_EQ(seen, static_cast<size_t>(kEntities));
+
+    for (int i = 0; i < kEntities; ++i)
+    {
+        ASSERT_TRUE(out.IsValid(entities[i])) << i;
+        out.AddComponent<Astra::Test::Position>(entities[i], Astra::Test::Position{static_cast<float>(i), 0, 0});
+        if (i % 2 == 0)
+            out.DestroyEntity(entities[i]);
+    }
+    EXPECT_EQ(out.Size(), static_cast<size_t>(kEntities / 2));
+    EXPECT_EQ(out.ValidateStorageInvariants(), "");
+}
+
+// Record 0 is the root: the zero-component archetype every plain CreateEntity()
+// is placed in. An archive whose record 0 holds a component used to load, and every
+// entity created afterwards silently got that component.
+TEST(LoadRobustness, RootRecordWithAComponentIsRefused)
+{
+    TwoSlotWorld w;
+    std::vector<Astra::Archetype*> records = Astra::TestSupport::ArchetypeRecords(w.reg);
+    ASSERT_EQ(records.size(), 2u);
+    ASSERT_FALSE(records[0]->GetMask().Any());
+    ASSERT_TRUE(records[1]->GetMask().Any());
+
+    // Swap the root and the Position record, and the rows with them.
+    std::swap(records[0], records[1]);
+    for (EntityMapRow& row : w.rows)
+        row.archetype = 1u - row.archetype;
+    const auto archive = Astra::TestSupport::RewriteArchive(w.reg, [&](Astra::BinaryWriter& out)
+    {
+        Astra::TestSupport::WriteManagerBlock(out, records, w.rows);
+    });
+    ExpectRefusedAsCorrupt(archive);
+}
+
+// The archived autoRelease flag is one byte, 0 or 1. Reading any other value
+// straight into a bool is undefined behaviour (the table branches on it on every
+// destroy), so the reader refuses it. The byte on disk is unchanged.
+TEST(LoadRobustness, EntityManagerAutoReleaseByteOtherThanZeroOrOneIsRejected)
+{
+    using IDType = Astra::EntityManager::IDType;
+    using VersionType = Astra::EntityManager::VersionType;
+
+    const auto craft = [](uint8_t autoRelease)
+    {
+        std::vector<std::byte> buf;
+        Astra::BinaryWriter writer(buf);
+        writer(static_cast<IDType>(1024));            // entitiesPerSegment
+        writer(static_cast<IDType>(10));              // entitiesPerSegmentShift
+        writer(static_cast<IDType>(1023));            // entitiesPerSegmentMask
+        writer(0.1f);                                  // releaseThreshold
+        writer(autoRelease);                            // the field under test
+        writer(static_cast<uint64_t>(2));                // maxEmptySegments
+        writer(static_cast<IDType>(1));                   // nextFreshID
+        writer(static_cast<uint32_t>(0));                  // recycledCount
+        writer(static_cast<uint32_t>(1));                  // aliveCount
+        writer(static_cast<IDType>(0));                     // alive id 0 ...
+        writer(static_cast<VersionType>(1));                 // ... at version 1
+        EXPECT_FALSE(writer.HasError());
+        return buf;
+    };
+
+    // The byte Serialize writes for each value of the flag.
+    for (const bool flag : {false, true})
+    {
+        Astra::EntityManager::Config config;
+        config.tableConfig.autoRelease = flag;
+        Astra::EntityManager manager(config);
+        std::vector<std::byte> buf;
+        Astra::BinaryWriter writer(buf);
+        manager.Serialize(writer);
+        ASSERT_FALSE(writer.HasError());
+        constexpr size_t kAutoReleaseOffset = 3 * sizeof(IDType) + sizeof(float);
+        ASSERT_GT(buf.size(), kAutoReleaseOffset);
+        EXPECT_EQ(static_cast<uint8_t>(buf[kAutoReleaseOffset]), flag ? 1u : 0u);
+    }
+
+    for (const uint8_t ok : {uint8_t{0}, uint8_t{1}})
+    {
+        const auto buf = craft(ok);
+        Astra::BinaryReader reader{std::span<const std::byte>(buf)};
+        auto result = Astra::EntityManager::Deserialize(reader);
+        EXPECT_TRUE(result.IsOk()) << "autoRelease byte " << int(ok);
+    }
+    for (const uint8_t bad : {uint8_t{2}, uint8_t{5}, uint8_t{0xFF}})
+    {
+        const auto buf = craft(bad);
+        Astra::BinaryReader reader{std::span<const std::byte>(buf)};
+        auto result = Astra::EntityManager::Deserialize(reader);
+        ASSERT_TRUE(result.IsErr()) << "autoRelease byte " << int(bad);
+        EXPECT_EQ(*result.GetError(), Astra::SerializationError::CorruptedData);
+    }
+}
+
+// A live entity must have a slot. Here the root entity is alive in the entity block
+// but its slot is gone (the root record is written empty) and no row names it. Such
+// an entity would be valid and counted by Size(), yet invisible to views, and
+// DestroyEntity could not remove it.
+TEST(LoadRobustness, LiveEntityWithoutASlotIsRefused)
+{
+    TwoSlotWorld w;
+    const Astra::Entity root = w.root;
+    std::erase_if(w.rows, [root](const EntityMapRow& row) { return row.entity == root; });
+
+    Astra::ArchetypeChunkPool pool;
+    Astra::Archetype emptyRoot(Astra::ComponentMask{});
+    emptyRoot.SetComponentPool(&pool);
+    emptyRoot.Initialize({});
+    std::vector<Astra::Archetype*> records = Astra::TestSupport::ArchetypeRecords(w.reg);
+    ASSERT_FALSE(records[0]->GetMask().Any());
+    records[0] = &emptyRoot;
+
+    ExpectRefusedAsCorrupt(Astra::TestSupport::RewriteArchive(w.reg, [&](Astra::BinaryWriter& out)
+    {
+        Astra::TestSupport::WriteManagerBlock(out, records, w.rows);
+    }));
 }

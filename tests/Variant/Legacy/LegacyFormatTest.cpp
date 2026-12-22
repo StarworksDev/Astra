@@ -18,6 +18,7 @@
 #include "../../TestComponents.hpp"
 #include "../../Support/ArchetypeManagerFixture.hpp"
 #include "../../Support/ArchiveRecord.hpp"
+#include "../../Support/DiagnosticsTestGuards.hpp"
 #include "../../Support/NamedWorld.hpp"
 #include "../../Support/StorageOverride.hpp"
 
@@ -568,4 +569,200 @@ TEST(LegacyFormat, LegacyMaskWordsHelpers)
     EXPECT_TRUE(Astra::Detail::MaskFitsLegacyWords(mask));
     EXPECT_EQ(Astra::Detail::LegacyMaskWord(mask, Astra::kLegacyArchiveMaskWords - 1), 1ull << 63);
     EXPECT_EQ(Astra::Detail::LegacyMaskWord(mask, Astra::kLegacyArchiveMaskWords + 5), 0u);
+}
+
+namespace
+{
+    // A v6 archetype-manager stream, header included: `archetypeCount`, an empty entity
+    // map, one root record holding `maskWords` mask words (all 0) and no chunks or
+    // descriptors, then `padding` zero bytes.
+    std::vector<std::byte> V6ManagerStream(uint32_t archetypeCount, size_t maskWords, size_t padding)
+    {
+        std::vector<std::byte> buf;
+        Astra::BinaryHeader header;
+        header.version = 6;
+        const auto* raw = reinterpret_cast<const std::byte*>(&header);
+        buf.insert(buf.end(), raw, raw + sizeof(header));
+        {
+            Astra::BinaryWriter writer(buf);   // memory mode appends after the header bytes
+            writer(archetypeCount);
+            writer(uint32_t{0});               // entity map count
+            writer(uint32_t{0});               // archetype index
+            for (size_t w = 0; w < maskWords; ++w)
+                writer(uint64_t{0});           // mask word
+            writer(uint64_t{0});               // archetype entityCount
+            writer(uint64_t{1});               // max chunk entity count
+            writer(uint32_t{0});               // chunkCount
+            writer(uint32_t{0});               // descriptorCount
+            writer(uint64_t{0});               // trailing per-archetype entity count
+            for (size_t i = 0; i < padding; ++i)
+                writer(uint8_t{0});
+            EXPECT_FALSE(writer.HasError());
+        }
+        return buf;
+    }
+
+    struct LegacyLoadOutcome
+    {
+        bool loaded = false;
+        bool readerError = false;
+        size_t position = 0;     // reader position when Deserialize returned
+        int macroLogs = 0;       // error logs naming ASTRA_LEGACY_ARCHIVE_MASK_WORDS
+    };
+
+    void CountMacroLogs(const Astra::LogRecord& r, void* user) noexcept
+    {
+        if (r.level == Astra::LogLevel::Error && r.message.find("ASTRA_LEGACY_ARCHIVE_MASK_WORDS") != std::string_view::npos)
+            ++*static_cast<int*>(user);
+    }
+
+    LegacyLoadOutcome DeserializeV6Manager(const std::vector<std::byte>& buf)
+    {
+        LegacyLoadOutcome out;
+        Astra::Testing::ScopedLogSink sink(&CountMacroLogs, &out.macroLogs);
+        Astra::BinaryReader reader{std::span<const std::byte>(buf)};
+        EXPECT_TRUE(reader.ReadHeader().IsOk());
+        EXPECT_EQ(reader.GetVersion(), 6u);
+        auto cr = std::make_shared<Astra::ComponentRegistry>();
+        Astra::EntityTable table;
+        Astra::ArchetypeManager manager(cr, Astra::ArchetypeChunkPool::Config{}, &table);
+        out.loaded = manager.Deserialize(reader);
+        out.readerError = reader.HasError();
+        out.position = reader.GetPosition();
+        return out;
+    }
+
+    // Bytes of the smallest legacy record above, without its mask words.
+    constexpr size_t kRecordBytesWithoutMask = sizeof(uint32_t) + 2 * sizeof(uint64_t) + 2 * sizeof(uint32_t) + sizeof(uint64_t);
+    constexpr size_t kAfterManagerCounts = sizeof(Astra::BinaryHeader) + 2 * sizeof(uint32_t);
+}
+
+// The archetype-count bound counts a legacy record's mask words. Here the bytes left
+// hold two records only if a record had no mask words, so a bound that forgot them
+// would let the count through to a truncated read; the real bound refuses before
+// any record is read.
+TEST(LegacyFormat, V6ArchetypeCountBoundCountsMaskWords)
+{
+    constexpr size_t kWords = Astra::kLegacyArchiveMaskWords;
+    {
+        const auto out = DeserializeV6Manager(V6ManagerStream(1, kWords, 0));
+        EXPECT_TRUE(out.loaded) << "the smallest legacy record must pass the bound";
+    }
+    {
+        const size_t padding = 2 * kRecordBytesWithoutMask - (kRecordBytesWithoutMask + kWords * sizeof(uint64_t));
+        const auto out = DeserializeV6Manager(V6ManagerStream(2, kWords, padding));
+        EXPECT_FALSE(out.loaded);
+        EXPECT_FALSE(out.readerError) << "refused by a read past the end, not by the count bound";
+        EXPECT_EQ(out.position, kAfterManagerCounts) << "a record was read before the refusal";
+    }
+}
+
+// An archive whose legacy records hold a different number of mask words than this
+// build reads (ASTRA_LEGACY_ARCHIVE_MASK_WORDS set for another component ceiling) is
+// refused, and the error log names the macro, whether the count bound or the record
+// parse is what refuses it.
+TEST(LegacyFormat, MaskWordCountMismatchIsRefusedAndLogged)
+{
+    constexpr size_t kWords = Astra::kLegacyArchiveMaskWords;
+#if MOSAIC_ACTIVE_LEVEL <= MOSAIC_LEVEL_ERROR
+    constexpr bool kErrorsLogged = true;
+#else
+    constexpr bool kErrorsLogged = false;
+#endif
+    {
+        const auto out = DeserializeV6Manager(V6ManagerStream(1, kWords, 0));
+        EXPECT_TRUE(out.loaded);
+        EXPECT_EQ(out.macroLogs, 0);
+    }
+    {   // one word short: too few bytes for even one record, so the count bound refuses
+        const auto out = DeserializeV6Manager(V6ManagerStream(1, kWords - 1, 0));
+        EXPECT_FALSE(out.loaded);
+        EXPECT_EQ(out.position, kAfterManagerCounts);
+        if (kErrorsLogged)
+            EXPECT_EQ(out.macroLogs, 1);
+    }
+    {   // one word short, padded to a full record's size: the record parse refuses
+        const auto out = DeserializeV6Manager(V6ManagerStream(1, kWords - 1, sizeof(uint64_t)));
+        EXPECT_FALSE(out.loaded);
+        EXPECT_GT(out.position, kAfterManagerCounts);
+        if (kErrorsLogged)
+            EXPECT_EQ(out.macroLogs, 1);
+    }
+}
+
+// A v2 archive has no root record, but its writers wrote a map row for every live
+// entity: each one was placed in some archetype, and the row of one placed in the
+// root pointed at the unwritten root, which today's reader refuses. So a v2 archive
+// that loads locates every live entity, and one with a live entity no row places is
+// refused like a v7 archive. Here the one slot is in a zero-component record, which
+// merges into the root.
+TEST(LegacyFormat, V2LiveEntityWithoutARowIsRefused)
+{
+    // The archetype-count bound also counts the unwritten root, so the stream carries
+    // a few entities to stay above it.
+    constexpr int kPlaced = 3;
+    auto build = [](bool withUnplacedEntity)
+    {
+        auto creg = std::make_shared<Astra::ComponentRegistry>();
+        Astra::Registry reg(creg);
+        std::vector<Astra::Entity> placed;
+        for (int i = 0; i < kPlaced; ++i)
+            placed.push_back(reg.CreateEntity());
+        if (withUnplacedEntity)
+            (void)reg.CreateEntity();
+
+        Astra::ArchetypeChunkPool pool;
+        Astra::Archetype record(Astra::ComponentMask{});
+        record.SetComponentPool(&pool);
+        record.Initialize({});
+        std::vector<Astra::EntityLocation> locations;
+        for (const Astra::Entity e : placed)
+            locations.push_back(record.AddEntity(e));
+
+        std::vector<std::byte> buf;
+        Astra::BinaryWriter w(buf);   // memory mode: compression None
+        Astra::BinaryHeader header;
+        header.version = 2;
+        w.WriteHeader(header);        // the writer's version follows the stamp
+        reg.GetEntityManager().Serialize(w);
+        w(uint32_t{2});               // archetypeCount: the unwritten root and record 1
+        w(static_cast<uint32_t>(kPlaced));   // entity map rows
+        w(uint32_t{1});               // archetype index
+        record.Serialize(w);          // a v2 record: mask words, no descriptors
+        w(static_cast<uint64_t>(kPlaced));   // trailing per-archetype entity count
+        for (int i = 0; i < kPlaced; ++i)
+        {
+            w(placed[i]);
+            w(uint32_t{1});
+            w(locations[i].chunkIndex);
+            w(locations[i].entityIndex);
+        }
+        reg.GetRelationshipGraph().Serialize(w);
+        w(uint32_t{0});               // ResourceStorage::Serialize of an empty store
+        w.FinalizeHeader();
+        EXPECT_FALSE(w.HasError());
+        return std::make_pair(buf, placed);
+    };
+
+    {
+        const auto [buf, placed] = build(false);
+        auto r = Astra::Registry::Load(std::span<const std::byte>(buf), std::make_shared<Astra::ComponentRegistry>());
+        ASSERT_TRUE(r.IsOk()) << "control: every live entity has a row (error " << static_cast<int>(*r.GetError()) << ")";
+        Astra::Registry& out = **r.GetValue();
+        EXPECT_EQ(out.Size(), static_cast<size_t>(kPlaced));
+        size_t seen = 0;
+        out.CreateView<>().ForEach([&](Astra::Entity) { ++seen; });
+        EXPECT_EQ(seen, static_cast<size_t>(kPlaced));
+        for (const Astra::Entity e : placed)
+        {
+            out.DestroyEntity(e);
+            EXPECT_FALSE(out.IsValid(e));
+        }
+    }
+    {
+        const auto [buf, placed] = build(true);
+        auto r = Astra::Registry::Load(std::span<const std::byte>(buf), std::make_shared<Astra::ComponentRegistry>());
+        ASSERT_TRUE(r.IsErr()) << "a live entity with no row loaded";
+        EXPECT_EQ(*r.GetError(), Astra::SerializationError::CorruptedData);
+    }
 }

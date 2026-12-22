@@ -3187,6 +3187,24 @@ namespace Astra
                 return Result<std::unique_ptr<Registry>, SerializationError>::Err(SerializationError::CorruptedData);
             }
 
+            // Every live entity must have a slot. Deserialize matched the entity map to
+            // the chunk slots one to one, so the slots must number the live entities;
+            // a live entity without one would be valid and counted by Size(), yet
+            // invisible to views and impossible to destroy. Every format's writers gave
+            // each live entity a row (v2 writers too: a plain entity's row named the
+            // root, which v2 archives do not carry and the reader refuses). Checked
+            // here rather than in Deserialize, which may be run over a record table
+            // that holds more entities than the archive.
+            {
+                size_t placed = 0;
+                for (const Archetype* archetype : registry->m_archetypeManager->GetArchetypes())
+                    placed += archetype->GetEntityCount();
+                if (placed != registry->m_entityManager.Size())
+                {
+                    return Result<std::unique_ptr<Registry>, SerializationError>::Err(SerializationError::CorruptedData);
+                }
+            }
+
             // Format v7 (s8.1): the ComponentStorage block sits between the
             // archetype records and the relationship graph. v5 and older have none.
             if (reader.GetVersion() >= 6)

@@ -11,9 +11,12 @@
 #include <cstring>
 #include <memory>
 #include <span>
+#include <string>
+#include <string_view>
 #include <vector>
 #include "../TestComponents.hpp"
 #include "../Support/ArchiveRecord.hpp"
+#include "../Support/DiagnosticsTestGuards.hpp"
 #include "../Support/RawDescriptors.hpp"
 
 using Astra::Test::EnTag;
@@ -272,5 +275,178 @@ TEST(ArchetypeRecord, LegacyStampRefusesIdPastLegacyWords)
         Astra::BinaryWriter writer(buf);
         arch.Serialize(writer);
         EXPECT_FALSE(writer.HasError());
+    }
+}
+
+// The repeated-descriptor refusal covers every column kind, not only a Table one: a
+// column this registry diverts out of tables (Sparse or Universal here, Table in the
+// archive) and an enableable tag, whose only on-disk column is its disabled bits.
+TEST(ArchetypeRecord, DuplicateDescriptorIsRefusedForEveryColumnKind)
+{
+    auto cr = std::make_shared<Astra::ComponentRegistry>();
+    cr->RegisterComponents<Position, PosS, EnTag, Velocity>();
+    std::vector<Astra::ComponentDescriptor> descriptors;
+    cr->GetAllDescriptors(descriptors);
+
+    // A record naming `desc` `copies` times, with no chunks.
+    auto build = [](const Astra::ComponentDescriptor& desc, uint8_t hasDisabledSection, uint32_t copies)
+    {
+        std::vector<std::byte> buf;
+        Astra::BinaryWriter writer(buf);
+        writer(static_cast<uint64_t>(0));               // archetype entityCount
+        writer(static_cast<uint64_t>(1));               // max chunk entity count
+        writer(static_cast<uint32_t>(0));               // chunkCount
+        writer(copies);                                 // descriptorCount
+        for (uint32_t i = 0; i < copies; ++i)
+        {
+            writer(desc.hash);
+            writer(static_cast<uint64_t>(desc.size));
+            writer(static_cast<uint64_t>(desc.alignment));
+            writer(desc.version);
+            writer(hasDisabledSection);
+        }
+        EXPECT_FALSE(writer.HasError());
+        return buf;
+    };
+
+    // Registry::Load's hooks report a diverted column the same way: IsDiverted(id).
+    struct Diverted { Astra::ComponentID id; };
+    auto isDiverted = [](void* ctx, Astra::ComponentID id) { return static_cast<Diverted*>(ctx)->id == id; };
+
+    struct Case { const char* name; Astra::ComponentID id; uint8_t hasDisabledSection; bool diverted; };
+    const Case cases[] = {
+        {"Sparse PosS, diverted", Astra::TypeID<PosS>::Value(), 0, true},
+        {"Universal Velocity, diverted", Astra::TypeID<Velocity>::Value(), 0, true},
+        {"enableable tag EnTag", Astra::TypeID<EnTag>::Value(), 1, false},
+    };
+    Astra::ArchetypeChunkPool pool;
+    for (const Case& c : cases)
+    {
+        const Astra::ComponentDescriptor* desc = cr->GetComponentDescriptor(c.id);
+        ASSERT_NE(desc, nullptr) << c.name;
+        Diverted diverted{c.diverted ? c.id : Astra::ComponentID(Astra::MAX_COMPONENTS)};
+        Astra::StorageLoadHooks hooks;
+        hooks.ctx = &diverted;
+        hooks.isDiverted = isDiverted;
+        {
+            const auto buf = build(*desc, c.hasDisabledSection, 1);
+            Astra::BinaryReader reader{std::span<const std::byte>(buf)};
+            auto ok = Astra::Archetype::Deserialize(reader, descriptors, &pool, nullptr, &hooks);
+            ASSERT_TRUE(ok.IsOk()) << c.name << ": the single-descriptor control must load (error "
+                                   << static_cast<int>(*ok.GetError()) << ")";
+        }
+        {
+            const auto buf = build(*desc, c.hasDisabledSection, 2);
+            Astra::BinaryReader reader{std::span<const std::byte>(buf)};
+            auto dup = Astra::Archetype::Deserialize(reader, descriptors, &pool, nullptr, &hooks);
+            ASSERT_TRUE(dup.IsErr()) << c.name;
+            EXPECT_EQ(*dup.GetError(), Astra::SerializationError::CorruptedData) << c.name;
+        }
+    }
+}
+
+// A v7 archive from before the record dropped its mask words: every record starts
+// with this build's ComponentMask::WORD_COUNT words. It is refused, not misread.
+TEST(ArchetypeRecord, OldLayoutV7ArchiveIsRefused)
+{
+    auto makeCreg = []
+    {
+        auto creg = std::make_shared<Astra::ComponentRegistry>();
+        creg->RegisterComponents<Position, Velocity>();
+        return creg;
+    };
+    Astra::Registry reg(makeCreg());
+    for (int i = 0; i < 3; ++i)
+        (void)reg.CreateEntityWith(Position{static_cast<float>(i), 0, 0}, Velocity{1, 2, 3});
+    (void)reg.CreateEntityWith(Position{9, 9, 9});
+    (void)reg.CreateEntity();
+
+    const auto records = Astra::TestSupport::ArchetypeRecords(reg);
+    const auto rows = Astra::TestSupport::EntityMapRows(reg);
+    auto writeBlock = [&](Astra::BinaryWriter& w, bool withMaskWords)
+    {
+        w(static_cast<uint32_t>(records.size()));
+        w(static_cast<uint32_t>(rows.size()));
+        for (size_t i = 0; i < records.size(); ++i)
+        {
+            w(static_cast<uint32_t>(i));
+            if (withMaskWords)
+                for (size_t word = 0; word < Astra::ComponentMask::WORD_COUNT; ++word)
+                    w(records[i]->GetMask().Data()[word]);
+            records[i]->Serialize(w);
+            w(static_cast<uint64_t>(records[i]->GetEntityCount()));
+        }
+        for (const auto& row : rows)
+        {
+            w(row.entity);
+            w(row.archetype);
+            w(row.chunk);
+            w(row.index);
+        }
+    };
+
+    {   // control: the same block without the words is the current layout and loads
+        const auto current = Astra::TestSupport::RewriteArchive(reg, [&](Astra::BinaryWriter& w) { writeBlock(w, false); });
+        auto r = Astra::Registry::Load(std::span<const std::byte>(current), makeCreg());
+        ASSERT_TRUE(r.IsOk()) << "error " << static_cast<int>(*r.GetError());
+    }
+    const auto old = Astra::TestSupport::RewriteArchive(reg, [&](Astra::BinaryWriter& w) { writeBlock(w, true); });
+    auto r = Astra::Registry::Load(std::span<const std::byte>(old), makeCreg());
+    ASSERT_TRUE(r.IsErr()) << "an archive with mask words in its v7 records loaded";
+    EXPECT_NE(*r.GetError(), Astra::SerializationError::ChecksumMismatch) << "the checksum is valid; the record must be refused";
+}
+
+// A current record that does not parse is refused with an error log that names the
+// archive's format version (and nothing read from the file), whether the
+// archetype-count bound or the record parse refuses it.
+namespace
+{
+    void CountRecordLogs(const Astra::LogRecord& r, void* user) noexcept
+    {
+        if (r.level == Astra::LogLevel::Error && r.message.find("archetype record") != std::string_view::npos &&
+            r.message.find("format-v" + std::to_string(Astra::BINARY_FORMAT_VERSION)) != std::string_view::npos)
+            ++*static_cast<int*>(user);
+    }
+
+    struct RecordLoad { bool loaded; int logs; };
+
+    RecordLoad DeserializeManagerStream(const std::vector<std::byte>& buf)
+    {
+        RecordLoad out{false, 0};
+        Astra::Testing::ScopedLogSink sink(&CountRecordLogs, &out.logs);
+        auto cr = std::make_shared<Astra::ComponentRegistry>();
+        Astra::EntityTable table;
+        Astra::ArchetypeManager manager(cr, Astra::ArchetypeChunkPool::Config{}, &table);
+        Astra::BinaryReader reader{std::span<const std::byte>(buf)};
+        out.loaded = manager.Deserialize(reader);
+        return out;
+    }
+}
+
+TEST(ArchetypeRecord, UnparsableRecordIsLogged)
+{
+#if MOSAIC_ACTIVE_LEVEL <= MOSAIC_LEVEL_ERROR
+    constexpr int kLogged = 1;
+#else
+    constexpr int kLogged = 0;
+#endif
+    {
+        const auto out = DeserializeManagerStream(ManagerStream(1));
+        EXPECT_TRUE(out.loaded);
+        EXPECT_EQ(out.logs, 0);
+    }
+    {   // one more archetype than the bytes hold: the count bound refuses
+        const auto out = DeserializeManagerStream(ManagerStream(2));
+        EXPECT_FALSE(out.loaded);
+        EXPECT_EQ(out.logs, kLogged);
+    }
+    {   // the record claims more descriptors than the bytes hold: the record parse refuses
+        auto buf = ManagerStream(1);
+        constexpr size_t kDescriptorCount = 2 * sizeof(uint32_t) + sizeof(uint32_t) + 2 * sizeof(uint64_t) + sizeof(uint32_t);
+        const uint32_t huge = 1'000'000;
+        std::memcpy(buf.data() + kDescriptorCount, &huge, sizeof(huge));
+        const auto out = DeserializeManagerStream(buf);
+        EXPECT_FALSE(out.loaded);
+        EXPECT_EQ(out.logs, kLogged);
     }
 }

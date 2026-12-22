@@ -9,6 +9,7 @@
 #include <memory>
 #include <ranges>
 #include <span>
+#include <string>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -1059,9 +1060,39 @@ namespace Astra
             // unconditional fixed fields (entityCount, entitiesPerChunk, chunkCount,
             // descriptorCount), and the trailing per-archetype entityCount written
             // after it; the chunks/descriptors themselves are variable-length.
-            const uint64_t legacyMaskBytes = reader.GetVersion() < kArchetypeCountRecordVersion
-                ? kLegacyArchiveMaskWords * sizeof(uint64_t)
-                : 0;
+            const bool legacyRecords = reader.GetVersion() < kArchetypeCountRecordVersion;
+            const uint64_t legacyMaskBytes = legacyRecords ? kLegacyArchiveMaskWords * sizeof(uint64_t) : 0;
+
+            // Every refusal of the archetype records is logged with the archive's version
+            // (nothing read from the file goes into the message). A legacy record holds
+            // the saving build's whole component mask, so its size follows that build's
+            // component ceiling, which this build only knows from
+            // ASTRA_LEGACY_ARCHIVE_MASK_WORDS; for those the log names the macro, since a
+            // mis-set macro otherwise looks exactly like a corrupt file.
+            const auto refuseRecords = [&reader, legacyRecords]
+            {
+                if (!legacyRecords)
+                {
+                    const std::string msg = "Astra: an archetype record of this format-v"
+                        + std::to_string(reader.GetVersion())
+                        + " archive does not parse; the archive is corrupt or was not written by a compatible build.";
+                    ASTRA_LOG_ERROR(msg);
+                }
+                else
+                {
+                    const std::string msg = "Astra: an archetype record of this format-v"
+                        + std::to_string(reader.GetVersion())
+                        + " archive does not parse. Records older than format v"
+                        + std::to_string(kArchetypeCountRecordVersion)
+                        + " start with the saving build's component mask in ASTRA_LEGACY_ARCHIVE_MASK_WORDS"
+                          " 64-bit words; this build reads "
+                        + std::to_string(kLegacyArchiveMaskWords)
+                        + ". If the archive came from a build with a different component ceiling, define"
+                          " ASTRA_LEGACY_ARCHIVE_MASK_WORDS as that ceiling / 64; otherwise the archive is corrupt.";
+                    ASTRA_LOG_ERROR(msg);
+                }
+                return false;
+            };
             const uint64_t minBytesPerArchetype =
                 sizeof(uint32_t) +                                        // archetype index
                 legacyMaskBytes +                                         // mask (older records)
@@ -1069,7 +1100,7 @@ namespace Astra
                 sizeof(uint32_t) + sizeof(uint32_t) +                     // chunkCount, descriptorCount
                 sizeof(uint64_t);                                         // trailing per-archetype entity count
             if (reader.CountExceedsRemaining(archetypeCount, minBytesPerArchetype))
-                return false;
+                return refuseRecords();
 
             // Same bound for entityCount, sized to an entity-map record's fixed
             // on-disk fields: entity + archetypeIndex(4) + chunkIndex(4) +
@@ -1123,7 +1154,7 @@ namespace Astra
                 auto archetypeResult = Archetype::Deserialize(reader, registryDescriptors, &m_chunkPool, &m_tick, hooks);
                 if (archetypeResult.IsErr() || reader.HasError())
                 {
-                    return false;
+                    return refuseRecords();
                 }
                 auto archetype = std::move(*archetypeResult.GetValue());
 
@@ -1136,11 +1167,17 @@ namespace Astra
                 // sum, verified in Archetype::Deserialize); refuse the load otherwise.
                 if (reader.HasError() || entityCount != archetype->GetEntityCount()) ASTRA_UNLIKELY
                 {
-                    return false;
+                    return refuseRecords();
                 }
 
                 if (i == 0)
                 {
+                    // Record 0 is the root: the zero-component archetype every plain
+                    // CreateEntity() is placed in. A root holding a component would
+                    // hand it to every entity created after the load.
+                    if (archetype->GetMask().Any()) ASTRA_UNLIKELY
+                        return false;
+
                     // Repopulate the pre-existing root archetype entry instead of
                     // appending a new one.
                     m_archetypes[0].archetype = std::move(archetype);
@@ -1203,11 +1240,45 @@ namespace Astra
                 EntityRecord* rec = m_records->GetRecord(entity.GetID());
                 if (!rec || rec->version == 0 || rec->version != entity.GetVersion())
                     return false;
+
+                // A row names the entity its slot holds (the map is checked against
+                // the chunks as a whole after the loop).
+                if (arch->GetChunks()[chunkIndex]->GetEntities()[entityIndex] != entity)
+                    return false;
                 SetRecordLocation(rec, arch, EntityLocation::Create(chunkIndex, entityIndex));
             }
 
             if (reader.HasError())
                 return false;
+
+            // The map must match the archive's chunk slots one to one: as many rows as
+            // occupied slots, and every slot's entity located at that slot. Two rows on
+            // one slot leave another slot unnamed, and an entity stored in two slots
+            // can be located at only one; either way a slot is left that no record
+            // points at, and the next move or destroy of its entity follows a null
+            // record or underflows the chunk's count. A v2 archive has no root record:
+            // the surviving root is not part of it.
+            uint64_t occupiedSlots = 0;
+            for (size_t a = firstArchetypeIndex; a < m_archetypes.size(); ++a)
+                occupiedSlots += m_archetypes[a].archetype->GetEntityCount();
+            if (occupiedSlots != entityCount)
+                return false;
+            for (size_t a = firstArchetypeIndex; a < m_archetypes.size(); ++a)
+            {
+                const Archetype* arch = m_archetypes[a].archetype.get();
+                const auto& chunks = arch->GetChunks();
+                for (size_t c = 0; c < chunks.size(); ++c)
+                {
+                    const auto& entities = chunks[c]->GetEntities();
+                    for (size_t slot = 0; slot < chunks[c]->GetCount(); ++slot)
+                    {
+                        const EntityRecord* rec = m_records->GetRecord(entities[slot].GetID());
+                        if (!rec || rec->version != entities[slot].GetVersion() || rec->archetype != arch ||
+                            rec->location.chunkIndex != c || rec->location.entityIndex != slot)
+                            return false;
+                    }
+                }
+            }
             return duplicates.empty() || MergeDuplicateArchetypes(duplicates);
         }
 
@@ -1748,13 +1819,19 @@ namespace Astra
                 }
                 if (!batch.empty() && BatchMoveEntitiesWithoutComponent(dup, canonical, batch) != batch.size())
                     return false;
-
-                auto pos = std::find_if(m_archetypes.begin(), m_archetypes.end(),
-                                        [dup](const ArchetypeEntry& e) { return e.archetype.get() == dup; });
-                if (pos == m_archetypes.end())
-                    return false;
-                m_archetypes.erase(pos);
             }
+
+            // Drop the drained duplicates in one pass. An archive can carry a duplicate
+            // per record, so a search and erase per duplicate would be quadratic in the
+            // record count.
+            std::vector<const Archetype*> drained(duplicates.begin(), duplicates.end());
+            std::sort(drained.begin(), drained.end());
+            const size_t removed = std::erase_if(m_archetypes, [&](const ArchetypeEntry& e)
+            {
+                return std::binary_search(drained.begin(), drained.end(), e.archetype.get());
+            });
+            if (removed != drained.size())
+                return false;
             m_structuralChangeCounter.fetch_add(1, std::memory_order_release);
             m_archetypeRemovalCounter.fetch_add(1, std::memory_order_release);
             return true;
