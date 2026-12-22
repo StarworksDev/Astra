@@ -10,7 +10,7 @@
 #           9-rep delta is still > Threshold with a stable sign is reported, never silently passed.
 #   (Controller ruling 2026-10-25, Task 42 fix round 2: a tightening of the original PASS/NOISY/FAIL rule.)
 #   Exit 0 only when every row PASSes, no base benchmark is missing on the branch, and no branch
-#   benchmark (other than the branch-only BM_Storage_* rows) lacks a base counterpart: a branch-only
+#   benchmark (other than the branch-only rows matching -BranchOnlyPattern, default '^BM_Storage_') lacks a base counterpart: a branch-only
 #   row would otherwise escape the comparison silently.
 #
 # Storage mode:    -StorageJson <AstraBenchmark --benchmark_filter=BM_Storage_ --benchmark_repetitions=3 json>
@@ -24,6 +24,7 @@ param(
     [double]$LoudSpread = 5.0,
     [switch]$Markdown,
     [string]$StorageJson,
+    [string]$BranchOnlyPattern = '^BM_Storage_',
     [string]$BaseLabel = '975cdb7'
 )
 
@@ -105,8 +106,8 @@ foreach ($name in @($base.Keys | Sort-Object))
     }
 }
 $missing = @($base.Keys | Where-Object { -not $branch.ContainsKey($_) })
-# Branch-only rows are legitimate only for the new BM_Storage_ benchmarks (judged by storage mode).
-$unbased = @($branch.Keys | Where-Object { -not $base.ContainsKey($_) -and $_ -notmatch '^BM_Storage_' } | Sort-Object)
+# Branch-only rows are legitimate only when they match -BranchOnlyPattern (default: the BM_Storage_ benchmarks, judged by storage mode).
+$unbased = @($branch.Keys | Where-Object { -not $base.ContainsKey($_) -and $_ -notmatch $BranchOnlyPattern } | Sort-Object)
 
 if ($Markdown)
 {

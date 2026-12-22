@@ -28,7 +28,8 @@ namespace
     // are deterministic and independent of the timed registry. Google Benchmark calls a
     // benchmark function several times; the measurement is cached per (name, range(0)).
     template<typename Populate, typename MakeView>
-    void ReportWorkDistribution(benchmark::State& state, Populate&& populate, MakeView&& makeView)
+    void ReportWorkDistribution(benchmark::State& state, Populate&& populate, MakeView&& makeView,
+                                Astra::Tick since = 0)
     {
         using Key = std::pair<std::string, int64_t>;
         static std::map<Key, Astra::Testing::WorkDistribution> s_cache;
@@ -43,7 +44,7 @@ namespace
             Astra::Registry registry(config);
             populate(registry);
             auto view = makeView(registry);
-            it = s_cache.emplace(key, Astra::Testing::MeasureWorkDistribution(view, *recorder)).first;
+            it = s_cache.emplace(key, Astra::Testing::MeasureWorkDistribution(view, *recorder, since)).first;
         }
 
         const Astra::Testing::WorkDistribution& d = it->second;
@@ -72,6 +73,20 @@ struct StablePosition
 
 struct Velocity
 {
+    std::uint64_t x;
+    std::uint64_t y;
+};
+
+struct EnPos
+{
+    static constexpr bool AstraEnableable = true;
+    std::uint64_t x;
+    std::uint64_t y;
+};
+
+struct TrackedBenchPos
+{
+    static constexpr bool AstraChangeTracked = true;
     std::uint64_t x;
     std::uint64_t y;
 };
@@ -902,6 +917,179 @@ static void BM_ParallelIterateFiveComponents(benchmark::State& state)
     state.SetItemsProcessed(state.iterations() * count);
 }
 
+// Skewed: one large Position archetype next to 32 small ones.
+static void BM_ParIter_Skewed(benchmark::State& state)
+{
+    const size_t count = state.range(0);
+    Astra::Registry::Config config;
+    config.workScheduler = BenchPool();
+    Astra::Registry registry(config);
+
+    auto populate = [count](Astra::Registry& reg)
+    {
+        for (size_t i = 0; i < count; ++i)
+        {
+            auto entity = reg.CreateEntity();
+            reg.EmplaceComponent<Position>(entity);
+        }
+        [&]<size_t... K>(std::index_sequence<K...>)
+        {
+            (([&]
+            {
+                for (size_t i = 0; i < 100; ++i)
+                {
+                    auto entity = reg.CreateEntity();
+                    reg.EmplaceComponent<Position>(entity);
+                    reg.EmplaceComponent<Comp2<static_cast<int>(K)>>(entity);
+                }
+            }()), ...);
+        }(std::make_index_sequence<32>{});
+    };
+    populate(registry);
+    ReportWorkDistribution(state, populate, [](Astra::Registry& reg) { return reg.CreateView<Position>(); });
+
+    auto view = registry.CreateView<Position>();
+    for (auto _ : state)
+    {
+        view.ParallelForEach([](Astra::Entity, Position& pos)
+        {
+            benchmark::DoNotOptimize(pos.x = 0);
+        });
+    }
+
+    state.SetItemsProcessed(state.iterations() * (count + 32 * 100));
+}
+
+// Heavy body: 64 rounds of an integer hash per entity, so the walk is compute-bound.
+static void BM_ParIter_HeavyBody(benchmark::State& state)
+{
+    const size_t count = state.range(0);
+    Astra::Registry::Config config;
+    config.workScheduler = BenchPool();
+    Astra::Registry registry(config);
+
+    auto populate = [count](Astra::Registry& reg)
+    {
+        for (size_t i = 0; i < count; ++i)
+        {
+            auto entity = reg.CreateEntity();
+            reg.EmplaceComponent<Position>(entity, Position{i, i});
+            reg.EmplaceComponent<Velocity>(entity);
+        }
+    };
+    populate(registry);
+    ReportWorkDistribution(state, populate, [](Astra::Registry& reg) { return reg.CreateView<Position, Velocity>(); });
+
+    auto view = registry.CreateView<Position, Velocity>();
+    for (auto _ : state)
+    {
+        view.ParallelForEach([](Astra::Entity, Position& pos, Velocity&)
+        {
+            std::uint64_t h = pos.x;
+            for (int round = 0; round < 64; ++round)
+            {
+                h ^= h >> 33;
+                h *= 0xff51afd7ed558ccdULL;
+            }
+            benchmark::DoNotOptimize(h);
+        });
+    }
+
+    state.SetItemsProcessed(state.iterations() * count);
+}
+
+// Every other entity has EnPos disabled, so the enabled-only filter rejects half the slots.
+static void BM_ParIter_HalfDisabled(benchmark::State& state)
+{
+    const size_t count = state.range(0);
+    Astra::Registry::Config config;
+    config.workScheduler = BenchPool();
+    Astra::Registry registry(config);
+
+    auto populate = [count](Astra::Registry& reg)
+    {
+        for (size_t i = 0; i < count; ++i)
+        {
+            auto entity = reg.CreateEntity();
+            reg.EmplaceComponent<Position>(entity);
+            reg.EmplaceComponent<EnPos>(entity);
+            if (i % 2 == 0)
+            {
+                (void)reg.SetEnabled<EnPos>(entity, false);
+            }
+        }
+    };
+    populate(registry);
+    ReportWorkDistribution(state, populate, [](Astra::Registry& reg) { return reg.CreateView<Position, EnPos>(); });
+
+    auto view = registry.CreateView<Position, EnPos>();
+    for (auto _ : state)
+    {
+        view.ParallelForEach([](Astra::Entity, Position& pos, EnPos& en)
+        {
+            benchmark::DoNotOptimize(pos.x = 0);
+            benchmark::DoNotOptimize(en.x = 0);
+        });
+    }
+
+    state.SetItemsProcessed(state.iterations() * (count / 2));
+}
+
+// Changed filter: 10 % of the entities are written through Modified before each walk.
+static void BM_ParIter_ChangedTracked(benchmark::State& state)
+{
+    const size_t count = state.range(0);
+    Astra::Registry::Config config;
+    config.workScheduler = BenchPool();
+    Astra::Registry registry(config);
+
+    auto populate = [count](Astra::Registry& reg)
+    {
+        std::vector<Astra::Entity> entities;
+        entities.reserve(count);
+        for (size_t i = 0; i < count; ++i)
+        {
+            auto entity = reg.CreateEntity();
+            reg.EmplaceComponent<TrackedBenchPos>(entity);
+            entities.push_back(entity);
+        }
+        return entities;
+    };
+    // Modifies every tenth entity, then closes the tick; returns the walk's `since`.
+    auto touchTenth = [](Astra::Registry& reg, const std::vector<Astra::Entity>& entities)
+    {
+        const Astra::Tick t = reg.AdvanceTick();
+        for (size_t i = 0; i < entities.size(); i += 10)
+        {
+            (void)reg.Modified<TrackedBenchPos>(entities[i]);
+        }
+        reg.AdvanceTick();
+        return t - 1;
+    };
+
+    const std::vector<Astra::Entity> entities = populate(registry);
+    const Astra::Tick since = touchTenth(registry, entities);
+    ReportWorkDistribution(state,
+        [&](Astra::Registry& reg) { (void)touchTenth(reg, populate(reg)); },
+        [](Astra::Registry& reg) { return reg.CreateView<const TrackedBenchPos, Astra::Changed<TrackedBenchPos>>(); },
+        since);
+
+    auto view = registry.CreateView<const TrackedBenchPos, Astra::Changed<TrackedBenchPos>>();
+    Astra::Tick walkSince = since;
+    for (auto _ : state)
+    {
+        view.Since(walkSince).ParallelForEach([](Astra::Entity, const TrackedBenchPos& pos)
+        {
+            benchmark::DoNotOptimize(pos.x);
+        });
+        state.PauseTiming();
+        walkSince = touchTenth(registry, entities);
+        state.ResumeTiming();
+    }
+
+    state.SetItemsProcessed(state.iterations() * (count / 10));
+}
+
 // Tests random access to a single component
 static void BM_GetComponent(benchmark::State& state)
 {
@@ -1411,6 +1599,10 @@ BENCHMARK(BM_ParallelIterateTwoComponentsHalf)->Arg(10'000)->Arg(100'000)->Arg(1
 BENCHMARK(BM_ParallelIterateTwoComponentsOne)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
 BENCHMARK(BM_ParallelIterateThreeComponents)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
 BENCHMARK(BM_ParallelIterateFiveComponents)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
+BENCHMARK(BM_ParIter_Skewed)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
+BENCHMARK(BM_ParIter_HeavyBody)->Arg(1'000)->Arg(4'000)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
+BENCHMARK(BM_ParIter_HalfDisabled)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
+BENCHMARK(BM_ParIter_ChangedTracked)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
 
 // Random access
 BENCHMARK(BM_GetComponent)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
