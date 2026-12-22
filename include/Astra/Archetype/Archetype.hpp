@@ -74,7 +74,7 @@ namespace Astra
             for (const ComponentDescriptor& desc : m_componentDescriptors)
             {
                 // A non-enableable tag has no column (idToColumn stays -1). An ENABLEABLE tag
-                // gets a BIT-ONLY column (spec 2026-10-01 s3.2): stride 0, no data region, a
+                // gets a BIT-ONLY column: stride 0, no data region, a
                 // disabled-word region like any enableable column -- so SetEnabledByID, every
                 // view filter and every bit carry work unchanged through idToColumn.
                 if (desc.size == 0 && !desc.isEnableable) continue;
@@ -82,7 +82,7 @@ namespace Astra
                 m_columnMeta.columns[col] = { desc.id, static_cast<uint32_t>(desc.size), &desc };
                 if (!desc.is_trivially_copyable) m_columnMeta.isComplex = true;
             }
-            // Guarantee ascending-by-id column order (merge-join requirement in W3). If
+            // Guarantee ascending-by-id column order (merge-join requirement). If
             // m_componentDescriptors is already id-ascending this is a no-op; sort defensively.
             std::sort(m_columnMeta.columns, m_columnMeta.columns + m_columnMeta.columnCount,
                       [](const ArchetypeColumnMeta::ColumnDesc& a, const ArchetypeColumnMeta::ColumnDesc& b)
@@ -100,7 +100,7 @@ namespace Astra
                     m_columnMeta.enableableColumns[m_columnMeta.enableableColumnCount++] = c;
             }
 
-            // Same for AstraChangeTracked columns (Task 6): final ordinal order, so the
+            // Same for AstraChangeTracked columns: final ordinal order, so the
             // chunk carve and every tick init/copy site share one early-out.
             m_columnMeta.trackedColumnCount = 0;
             for (uint16_t c = 0; c < m_columnMeta.columnCount; ++c)
@@ -124,8 +124,8 @@ namespace Astra
             const size_t usable = chunkBytes > m_alignmentOverhead ? chunkBytes - m_alignmentOverhead : 0;
             size_t cap = usable / m_perEntitySize;
 
-            // Enableable columns carve disabled-bit words INSIDE the chunk (Task 2),
-            // and change-tracked columns carve per-entity tick columns (Task 6) --
+            // Enableable columns carve disabled-bit words INSIDE the chunk,
+            // and change-tracked columns carve per-entity tick columns --
             // neither of which the column-only estimate above accounts for.
             // Archetypes with NO enableable and NO tracked column skip this entirely
             // and keep the exact legacy value (verified: both counts == 0 => early
@@ -151,7 +151,7 @@ namespace Astra
                     // difference one capacity unit at a time (~thousands of layout
                     // calls per new chunk at the 512 KB ceiling for a small tracked
                     // component); with the tick bytes in the divisor it converges in
-                    // <= 2 iterations (final review Important #6b).
+                    // <= 2 iterations.
                     size_t dec = (layout - chunkBytes) /
                                  (m_perEntitySize + sizeof(EntityTicks) * static_cast<size_t>(m_columnMeta.trackedColumnCount));
                     if (dec == 0) dec = 1;
@@ -258,7 +258,6 @@ namespace Astra
             // `m_perEntitySize + m_alignmentOverhead`; with them, the legacy value
             // under-counted the carve, so a single large tracked component could
             // make ComputeCapacityForBytes(target) == 0 and Initialize refuse
-            // (final review Important #6a).
             const size_t oneEntityBytes = ChunkBytesToHold(1);
             const size_t target = std::max(raw, oneEntityBytes);
             return std::clamp(target, m_chunkPool->GetMinChunkBytes(), m_chunkPool->GetMaxChunkBytes());
@@ -759,13 +758,13 @@ namespace Astra
                     const ComponentDescriptor& desc = *dm.columns[a].descriptor;
                     if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dm.columns[a].stride);
                     else                            desc.MoveConstruct(dstPtr, srcPtr);
-                    // Disabled-bit carry (Task 2): shared enableable column keeps its
+                    // Disabled-bit carry: shared enableable column keeps its
                     // state. dst slot is freshly allocated (born enabled); the src bit
                     // is cleared by the caller's source swap-remove. Both column a (dst)
                     // and b (src) share id dId => same enableable-ness.
                     if (desc.isEnableable) ASTRA_UNLIKELY
                         dstChunk->SetDisabled(a, dstEntityIndex, srcChunk->IsDisabled(b, srcEntityIndex));
-                    // Tick carry (Task 6): a shared tracked column keeps the entity's own
+                    // Tick carry: a shared tracked column keeps the entity's own
                     // {added, changed}; AllocateEntitySlot's InitTicks(Now()) survives only
                     // on dst-only (newly added) tracked columns.
                     if (desc.isChangeTracked) ASTRA_UNLIKELY
@@ -779,7 +778,7 @@ namespace Astra
                 ++a;
             }
 
-            // Sparse presence carry (storage policies, spec s5.3). Presence follows the
+            // Sparse presence carry. Presence follows the
             // entity whatever the column sets are; the source bits are cleared by the
             // caller's swap-remove of the source.
             if (srcChunk->HasSparseBlocks()) ASTRA_UNLIKELY
@@ -855,7 +854,7 @@ namespace Astra
 
         // Same loop as ForEach, plus the coarse change-detection stamp: every
         // mutable-yield column (non-const, has storage) of every visited chunk is
-        // stamped with Now() BEFORE the chunk is iterated (spec §3.3 row 1). A view
+        // stamped with Now() BEFORE the chunk is iterated. A view
         // whose yields are all const instantiates the plain loop (empty column list).
         template<Component... Components, std::invocable<Entity, Components&...> Func>
         ASTRA_FORCEINLINE void ForEachStamped(Func&& func) { ForEachBody<true, Components...>(std::forward<Func>(func)); }
@@ -973,7 +972,7 @@ namespace Astra
                 
                 // Write component arrays (SOA layout). One block per COLUMN: every data
                 // component, and every enableable tag's bit-only column (zero data bytes +
-                // its disabled section, spec 2026-10-01 s3.2). A non-enableable tag has no
+                // its disabled section). A non-enableable tag has no
                 // column and writes nothing -- byte-identical to the earlier format.
                 for (const auto& desc : m_componentDescriptors)
                 {
@@ -1101,7 +1100,7 @@ namespace Astra
 
             // Every ARCHIVED descriptor, in disk order (the column order chunks were
             // written in). `descriptors` above keeps only the ones this registry stores
-            // in tables; a diverted one (s8.3: Table in the archive, Sparse/Universal
+            // in tables; a diverted one (Table in the archive, Sparse/Universal
             // here) is read straight into ComponentStorage. hasDisabledSection is the
             // IM-9 disk flag; diskSize > 0 || hasDisabledSection says whether the
             // archive wrote a column for it at all (tags without bits never did). Both
@@ -1176,7 +1175,7 @@ namespace Astra
             // ids), so it must equal the descriptor count regardless of process. A
             // mismatch means the mask half and the descriptor half of the record
             // disagree -> corrupt/crafted input.
-            // s8.3: the disk mask counts every ARCHIVED component (run-independent,
+            // The disk mask counts every ARCHIVED component (run-independent,
             // archive-internal); the rebuilt localMask counts only the Table ones.
             if (mask.Count() != archived.size())
             {
@@ -1245,7 +1244,7 @@ namespace Astra
             archetype->m_totalCapacity = 0;
             archetype->m_entityCount = 0;
 
-            // Untrusted-load (2026-09-11 grading finding S1): m_entityCount is
+            // Untrusted-load: m_entityCount is
             // derived from what the chunks actually hold, never taken from the
             // header. The header's entityCount is a cross-check only -- a
             // disagreement means a crafted or corrupted archive, and it is
@@ -1323,7 +1322,7 @@ namespace Astra
 
                     if (column.diverted)
                     {
-                        // s8.3: Table in the archive, Sparse/Universal here. Consume the
+                        // Table in the archive, Sparse/Universal here. Consume the
                         // column exactly as DeserializeColumn would, but into the store.
                         // A column block exists iff the archive wrote one; a tag the
                         // archive wrote nothing for reads zero bytes in DivertColumn.
@@ -1383,7 +1382,7 @@ namespace Astra
                     // its header carries a CompressionMode::LZ4 flag (the flag was written
                     // but never acted on before v5, so last-build v4 "LZ4" files hold plain
                     // columns). Gate on version AND mode so those legacy files read as raw
-                    // (spec 4), never misparsed through ReadCompressedBlock.
+                    // never misparsed through ReadCompressedBlock.
                     if (reader.GetVersion() >= 7)
                     {
                         // Format v7: u64 n + n bytes (the whole compressed frame under LZ4);
@@ -1542,7 +1541,7 @@ namespace Astra
                             }
                         }
 
-                        // Disabled-bit carry (Task 2, spec §12.5): src and dst are
+                        // Disabled-bit carry: src and dst are
                         // chunks of the SAME archetype, so column ordinal `c` matches on
                         // both. dst is a fresh chunk (born enabled); copy each moved
                         // slot's bit. src bits need no clearing -- the old chunks are
@@ -1553,7 +1552,7 @@ namespace Astra
                                 dst->SetDisabled(c, dstIndex + k, src->IsDisabled(c, srcIndex + k));
                         }
 
-                        // Tick carry (Task 6): same archetype => same ordinal; each moved
+                        // Tick carry: same archetype => same ordinal; each moved
                         // slot keeps its own {added, changed} in the fresh chunk.
                         if (desc.isChangeTracked) ASTRA_UNLIKELY
                         {
@@ -1562,13 +1561,13 @@ namespace Astra
                         }
                     }
 
-                    // Change-detection carry (plan deviation 4): the fresh dst chunk is at
+                    // Change-detection carry: the fresh dst chunk is at
                     // version 0; fold in the source chunk's version per column so a recent
                     // write is not lost by repacking. Ordinals match (same archetype).
                     for (uint16_t c = 0; c < m_columnMeta.columnCount; ++c)
                         dst->FoldColumnVersion(c, src->GetColumnVersion(c));
 
-                    // Sparse presence carry (storage policies, spec s5.3): a block is
+                    // Sparse presence carry: a block is
                     // re-created in the fresh chunk only for a slot some moved entity
                     // holds, so compaction also drops emptied blocks.
                     if (src->HasSparseBlocks()) ASTRA_UNLIKELY
@@ -1665,8 +1664,7 @@ namespace Astra
         // Writes one component column's per-chunk data: custom serialize
         // (versioned or plain) or a compressed trivially-copyable block,
         // followed by the column's disabled-bit section iff it is enableable.
-        // Extracted verbatim from Serialize()'s per-column loop body (Task 2 of
-        // the LZ4 per-column compression plan, NO behavior change) so Task 3's
+        // Extracted verbatim from Serialize()'s per-column loop body so the
         // compressed-column path can reuse it. Caller guarantees desc has a column
         // here (idToColumn >= 0): a data column, or an enableable tag's bit-only
         // column, which writes ZERO data bytes and then its disabled section.
@@ -1710,7 +1708,7 @@ namespace Astra
                 }
             }
 
-            // Enableable-components (Task 4, format v4): persist this column's
+            // Enableable-components (format v4): persist this column's
             // per-chunk disabled-bit state immediately after its component data.
             // Zero-cost for non-enableable columns (invariant 1) -- the branch
             // below is skipped entirely unless the descriptor opted into
@@ -1728,7 +1726,7 @@ namespace Astra
                 // reconstruct this chunk at (max(1, chunkEntityCount)), not this
                 // (possibly larger, not-yet-full) live chunk's own capacity. Any
                 // bit at or beyond chunkEntityCount is guaranteed zero by the
-                // disabled-bit invariant (spec 14.2), so truncating to the
+                // disabled-bit invariant, so truncating to the
                 // reader's exact-fit word count loses no information.
                 const size_t wordCapacity = std::max<size_t>(1, chunkEntityCount);
                 const size_t wordCount = (wordCapacity + 63) / 64;
@@ -1739,7 +1737,7 @@ namespace Astra
             }
         }
 
-        // s8.3: one chunk-column archived as Table whose component the loading
+        // One chunk-column archived as Table whose component the loading
         // registry keeps in ComponentStorage. Values are deserialized over the
         // store's element for each of the chunk's entities; the column's disabled
         // section (IM-9 disk flag) becomes the store's per-element flag. Consumes
@@ -1760,8 +1758,7 @@ namespace Astra
         // versioned or plain, or a compressed trivially-copyable block) into
         // the chunk's component array, then (iff hasDisabledSection) reads,
         // validates, and applies the column's disabled-bit section. Extracted
-        // verbatim from Deserialize()'s per-column loop body (Task 2 of the LZ4
-        // per-column compression plan, NO behavior change) so Task 3's
+        // verbatim from Deserialize()'s per-column loop body so the
         // compressed-column path can reuse it. Called iff the ARCHIVE holds a block
         // for desc (diskHasData || hasDisabledSection, the archive's own flags). For a tag that
         // block is zero data bytes plus the section; diskHasData (ArchivedColumn::diskSize > 0)
@@ -1815,7 +1812,7 @@ namespace Astra
                 }
             }
 
-            // Enableable-components (Task 4, format v4): mirror-image of the
+            // Enableable-components (format v4): mirror-image of the
             // write side above. When the ARCHIVE recorded a disabled-bit section
             // for this column (hasDisabledSection -- the per-descriptor flag read
             // from the descriptor block), a disabledCount + word section follows
@@ -1830,7 +1827,7 @@ namespace Astra
             // AppendChunk/InitializeColumns above and every entity comes back
             // enabled (invariant 8's "legacy loads all-enabled" contract).
             //
-            // The section is always VALIDATED (refuse-not-trust, spec 14 invariant
+            // The section is always VALIDATED (refuse-not-trust invariant
             // 8): a disabledCount that doesn't match popcount(words), or any bit
             // set at or beyond this chunk's live entity count, is corrupted data
             // and fails the whole load rather than loading it silently.
@@ -2056,7 +2053,7 @@ namespace Astra
             // This is the intersection of source and destination masks
             ComponentMask componentsToMove = srcArchetype.GetMask() & GetMask();
 
-            // Per chunk pair: carry sparse presence (spec s5.3) -- ALWAYS, because
+            // Per chunk pair: carry sparse presence -- ALWAYS, because
             // presence follows the entity even when no column is shared (a batch
             // leaving the root archetype) -- then move the shared columns.
             for (auto& [key, batch] : batches)

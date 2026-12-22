@@ -16,11 +16,11 @@
 
 namespace Astra
 {
-    // ---- SystemParam handle types (design §3.1) --------------------------------
+    // ---- SystemParam handle types --------------------------------
 
     // Read-only resource handle. Contributes T to a system's resourceReads.
     // Never null inside a system body: SystemParamBinder's resource-presence
-    // gate (Task 4) skips-and-logs before invoking if the resource is absent.
+    // gate skips-and-logs before invoking if the resource is absent.
     template<typename T>
     class Res
     {
@@ -62,7 +62,7 @@ namespace Astra
 
     namespace Detail
     {
-        // ---- Per-parameter access classification (design §4.1) --------------
+        // ---- Per-parameter access classification --------------
         // Default (Commands and anything else): contributes nothing.
         template<typename P> struct ParamAccess
         {
@@ -86,7 +86,7 @@ namespace Astra
             using ResReads = std::tuple<>;  using ResWrites = std::tuple<T>;
         };
 
-        // ---- IsSystemParam: the closed param set (design §5.1) --------------
+        // ---- IsSystemParam: the closed param set --------------
         template<typename P> struct IsSystemParam : std::false_type {};
         template<typename... A> struct IsSystemParam<View<A...>&> : std::true_type {};
         template<typename T>    struct IsSystemParam<Res<T>>      : std::true_type {};
@@ -94,7 +94,7 @@ namespace Astra
         template<>              struct IsSystemParam<Commands>    : std::true_type {};
         template<typename P> inline constexpr bool IsSystemParam_v = IsSystemParam<P>::value;
 
-        // ---- Shape helpers used by the binder (Task 3/4) --------------------
+        // ---- Shape helpers used by the binder --------------------
         template<typename P> struct IsView : std::false_type {};
         template<typename... A> struct IsView<View<A...>&> : std::true_type {};
 
@@ -121,7 +121,7 @@ namespace Astra
         template<typename R, typename... A>
         struct FnSignature<R(*)(A...)>          { using Params = std::tuple<A...>; };
 
-        // ---- Ordering on a param functor (Arcane input-seam spec s5.1) ------
+        // ---- Ordering on a param functor (Arcane input-seam) ------
         // A param functor may derive SystemTraits<...> carrying ONLY ordering
         // (Before/After/AmbiguousWith). Its ACCESS comes from its parameters;
         // traits that also declare access (Reads/Writes/ReadsResources/
@@ -182,8 +182,8 @@ namespace Astra
     template<typename T>
     concept ParamFunctor = Detail::IsParamFunctor_v<std::decay_t<T>>;
 
-    // Shared machinery for a parameter-function system (design §4.2). Task 3
-    // added the harvested-access typedefs; this task adds Run/BuildParam and
+    // Shared machinery for a parameter-function system: the
+    // harvested-access typedefs, Run/BuildParam and
     // the per-View cache. The typedefs make HasSystemTraits_v<Wrapper> true so
     // the existing ExtractSystemTraits fills the scheduler's masks unchanged.
     template<typename... Params>
@@ -210,7 +210,7 @@ namespace Astra
                 ResetViews(std::index_sequence_for<Params...>{});
                 m_viewRegistry = &reg;
             }
-            if (!ResourcesPresent(reg))   // skip-and-log (design §6)
+            if (!ResourcesPresent(reg))   // skip-and-log
             {
                 if (!m_loggedMissing)
                 {
@@ -296,7 +296,7 @@ namespace Astra
     {
         Fn m_fn;
     public:
-        // Keyed by the FUNCTOR, not the wrapper (input-seam spec s5.1): a named
+        // Keyed by the FUNCTOR, not the wrapper (input-seam): a named
         // param system is then HasSystem<Fn>/RemoveSystem<Fn>-addressable and a
         // valid Before<Fn>/After<Fn> target, exactly like a typed system. A
         // lambda's closure type still keys by its per-image anchor (SystemKey).

@@ -58,7 +58,7 @@ namespace Astra
             // multi-module (DLL) setups, the SAME instance into every module.
             std::shared_ptr<IWorkScheduler> workScheduler;
 
-            // Universal components (spec 2026-10-01 s3.2, D1): every entity of a registry built
+            // Universal components: every entity of a registry built
             // from this Config holds them, in a slot-indexed column rather than an archetype
             // column. Retained in m_config, so it survives Clear(); Load builds the new registry
             // with the caller's Config, so Load honours it too. No NSDMI here on purpose: the
@@ -68,7 +68,7 @@ namespace Astra
             std::vector<UniversalSpec> universal;
 
             // Declares T universal. `init` (optional) runs, with `user`, for each new entity that
-            // was NOT given a T value (spec s4.2). Re-declaring T replaces init/user (last wins).
+            // was NOT given a T value. Re-declaring T replaces init/user (last wins).
             // Registers nothing itself: the Registry registers T in ITS ComponentRegistry when
             // it is constructed (UniversalSpec::registerComponent).
             template<Component T>
@@ -162,7 +162,7 @@ namespace Astra
         {
             if constexpr (sizeof...(Components) == 0)
             {
-                // The funnel runs the suspended-universal refill itself (once; final review M2).
+                // The funnel runs the suspended-universal refill itself (once).
                 return CreateEntityInternal(m_entityManager.Create());
             }
             else
@@ -172,7 +172,7 @@ namespace Astra
                 if (!entity.IsValid()) ASTRA_UNLIKELY
                     return Entity::Invalid();
 
-                // Spec s7.1: Table members choose the archetype, Sparse members go to their
+                // Table members choose the archetype, Sparse members go to their
                 // sets, and a NAMED Universal member is left to ConstructUniversals (no
                 // value was passed, so default + init).
                 PlaceDefault<Components...>(entity);
@@ -198,7 +198,7 @@ namespace Astra
                 return Entity::Invalid();
 
             // Universal members the caller supplied: moved in by PlaceWith, so they skip
-            // default + init (spec s4.2: an explicitly supplied value is never overwritten).
+            // default + init (an explicitly supplied value is never overwritten).
             ComponentID supplied[sizeof...(Components)];
             size_t suppliedCount = 0;
             PlaceWith(entity, supplied, suppliedCount, std::forward<Components>(components)...);
@@ -251,7 +251,7 @@ namespace Astra
             constexpr bool allTableTrait = ((StorageOfV<Components> == Storage::Table) && ...);
             if (allTableTrait && !AnyUniversal<Components...>()) ASTRA_LIKELY
             {
-                // Today's batched chunk-run path, unchanged (G4).
+                // Today's batched chunk-run path, unchanged.
                 m_archetypeManager->AddEntitiesWith<Components...>(made, std::forward<Generator>(generator));
                 ConstructUniversalsForBatch(made);
             }
@@ -277,7 +277,7 @@ namespace Astra
         void DestroyEntity(Entity entity)
         {
             // Single validated fetch: version + archetype checks subsume the old
-            // IsValid pre-check (same unified record slot -- W1). GetEntityRecord
+            // IsValid pre-check (same unified record slot). GetEntityRecord
             // hands back const for its read-only call sites; the record is
             // genuinely mutable memory here, so bridge constness once at this
             // consumer (same const_cast idiom used elsewhere in this file).
@@ -290,7 +290,7 @@ namespace Astra
                 m_signalManager.Emit<Events::EntityDestroyed>(entity);
             }
 
-            // Spec s7.3: storage teardown after EntityDestroyed (handlers can still read
+            // Storage teardown after EntityDestroyed (handlers can still read
             // every component) and before the archetype swap-remove. Per-component
             // ComponentRemoved is NOT emitted on destroy (today's behaviour).
             if (m_componentStorage->HasAnyStore()) ASTRA_UNLIKELY
@@ -414,7 +414,7 @@ namespace Astra
             if (!m_entityManager.IsValid(entity))
                 return false;
             if (IsUniversalT<T>()) ASTRA_UNLIKELY
-                return UniversalAddAnswer(entity, TypeID<T>::Value());   // always present: today's present-component rule, no signal (s3.3, s12.2)
+                return UniversalAddAnswer(entity, TypeID<T>::Value());   // always present: today's present-component rule, no signal
 
             if constexpr (StorageOfV<T> == Storage::Sparse)
             {
@@ -425,7 +425,7 @@ namespace Astra
                         return false;
                     const ComponentID id = TypeID<T>::Value();
                     if (const SparseSet* set = m_componentStorage->FindSparse(id); set && set->Contains(entity))
-                        return true;                       // present: no-op, no signal (Table parity, s3.3)
+                        return true;                       // present: no-op, no signal (Table parity)
                     void* element = nullptr;
                     if constexpr (std::is_empty_v<T>)
                     {
@@ -471,7 +471,7 @@ namespace Astra
                         return false;
                     const ComponentID id = TypeID<T>::Value();
                     if (const SparseSet* set = m_componentStorage->FindSparse(id); set && set->Contains(entity))
-                        return true;                       // present: no-op, no signal (Table parity, s3.3)
+                        return true;                       // present: no-op, no signal (Table parity)
                     void* element = nullptr;
                     if constexpr (std::is_empty_v<T>)
                     {
@@ -510,7 +510,7 @@ namespace Astra
                 {
                     const ComponentID id = TypeID<T>::Value();
                     const EntityRecord* rec = m_archetypeManager->GetEntityRecord(entity);
-                    SparseSet* set = m_componentStorage->FindSparse(id);   // non-creating (G2)
+                    SparseSet* set = m_componentStorage->FindSparse(id);   // non-creating
                     if (!rec || !rec->chunk || !set || !set->Contains(entity))
                         return false;                      // stale handle or absent
                     if (m_signalManager.IsSignalEnabled(Signal::ComponentRemoved)) ASTRA_UNLIKELY
@@ -715,7 +715,7 @@ namespace Astra
             return m_archetypeManager->RemoveComponents<T>(validEntities);
         }
 
-        // Non-const access counts as a write for change detection (spec §3.3):
+        // Non-const access counts as a write for change detection:
         // T's chunk column is stamped with the current tick. Use the const
         // overload (e.g. via std::as_const) for a read that must not stamp.
         template<Component T>
@@ -726,7 +726,7 @@ namespace Astra
                 return nullptr;
             if (RoutesToStore<T>()) ASTRA_UNLIKELY
             {
-                // A mutable fetch is a write (spec s3.3), as for a chunk column. A tag has
+                // A mutable fetch is a write, as for a chunk column. A tag has
                 // no value to stamp.
                 T* component = StoreGet<T>(entity);
                 if constexpr (!std::is_empty_v<T>)
@@ -761,9 +761,9 @@ namespace Astra
             return m_archetypeManager->HasComponent<T>(entity);
         }
 
-        // ---- Change detection, explicit write side (spec §3.3) ----
+        // ---- Change detection, explicit write side ----
         // For code that holds a raw T* across frames: declare the write. Stamps T's
-        // chunk column (and marks the entity for a change-tracked T -- Task 7).
+        // chunk column (and marks the entity for a change-tracked T).
         template<Component T>
         bool Modified(Entity entity)
         {
@@ -785,7 +785,7 @@ namespace Astra
             return MarkWrittenRouted(entity, id);
         }
 
-        // Per-entity change query OUTSIDE a view (spec 2026-09-11 Arcane adoption
+        // Per-entity change query OUTSIDE a view (Arcane adoption
         // s4). Tracked T: exact -- IsNewer(ticks[row].changed, since). Untracked
         // T: chunk-coarse -- IsNewer(column version, since), so every entity of a
         // stamped chunk answers true (documented, the same trade Changed<T> makes).
@@ -830,7 +830,7 @@ namespace Astra
 
         // Compare-then-store opt-in: assigns and stamps ONLY when `value != current`.
         // Returns true iff a store happened. Deliberately not the default mark path
-        // (the compare costs more than the store it skips -- spec §2.4).
+        // (the compare costs more than the store it skips).
         template<Component T>
         requires std::equality_comparable<T>
         bool SetIfNeq(Entity entity, const T& value)
@@ -846,12 +846,12 @@ namespace Astra
             return true;
         }
 
-        // ===================== Enableable components (Task 2) =====================
+        // ===================== Enableable components =====================
         // O(1) enable/disable of a component for one entity. SET bit == DISABLED;
         // components are born enabled. Has/GetComponent IGNORE these bits (existence
         // never lies) -- only IsEnabled / queries / Size observe them.
         //
-        // Scheduling contract (spec §9): SetEnabled counts as WRITE access on T
+        // Scheduling contract: SetEnabled counts as WRITE access on T
         // (owner-thread immediate mutation, identical threading rules to other
         // immediate mutations such as AddComponent); IsEnabled and query-time
         // filtering count as READ access on T.
@@ -1140,7 +1140,7 @@ namespace Astra
             // size==0 tag). This makes Get(...) != nullptr agree with Has(...).
             if (!record->archetype->GetMask().Test(componentId))
             {
-                // Not in the mask: a Sparse/Universal member lives in its store (s3.3).
+                // Not in the mask: a Sparse/Universal member lives in its store.
                 bool present = false;
                 return StoredElementByID(entity, componentId, present);
             }
@@ -1273,7 +1273,7 @@ namespace Astra
             {
                 if (!mask.Test(id))
                 {
-                    // A Sparse/Universal member lives in its store (s3.3).
+                    // A Sparse/Universal member lives in its store.
                     bool present = false;
                     void* stored = StoredElementByID(entity, id, present);
                     if (!present)
@@ -1567,7 +1567,7 @@ namespace Astra
         void Clear()
         {
             const bool hadStores = m_componentStorage->HasAnyStore();
-            m_componentStorage->Clear();   // destroy every store element first, in place; slot assignments + universal declarations survive (spec s7.3)
+            m_componentStorage->Clear();   // destroy every store element first, in place; slot assignments + universal declarations survive
             m_archetypeManager->Clear();   // in place -- keeps cached Views/Relations valid; chunks free their presence blocks
             if (hadStores) ASTRA_UNLIKELY
                 m_archetypeManager->BumpSparseStructuralCounter();
@@ -1604,18 +1604,18 @@ namespace Astra
         ASTRA_NODISCARD ArchetypeManager* GetArchetypeManager() noexcept { return m_archetypeManager.get(); }
         ASTRA_NODISCARD const ArchetypeManager* GetArchetypeManager() const noexcept { return m_archetypeManager.get(); }
 
-        // Storage policies (spec 2026-10-01 s4): component kinds, sparse slots, and the
+        // Storage policies: component kinds, sparse slots, and the
         // sparse / universal stores of THIS registry.
         ASTRA_NODISCARD ComponentStorage* GetComponentStorage() noexcept { return m_componentStorage.get(); }
         ASTRA_NODISCARD const ComponentStorage* GetComponentStorage() const noexcept { return m_componentStorage.get(); }
 
-        // Change-detection time (spec 2026-09-10 §3.1): forwarded from the owning
+        // Change-detection time: forwarded from the owning
         // ArchetypeManager so views (which hold the manager) and the registry agree.
         ASTRA_NODISCARD Tick CurrentTick() const noexcept { return m_archetypeManager->CurrentTick(); }
         Tick AdvanceTick() noexcept { return m_archetypeManager->AdvanceTick(); }
 
         /**
-         * Block source for CommandBuffer storage (Commands C1 fix): stable
+         * Block source for CommandBuffer storage: stable
          * blocks that never move until released. Command buffers bound to
          * this Registry must not outlive it. This is a real destruction-order
          * requirement, not just a don't-use-after-free caveat: because
@@ -1687,14 +1687,14 @@ namespace Astra
         // that needs DefragmentationOptions' NSDMIs before the enclosing class is complete.
         DefragmentationResult Defragment() { return Defragment(DefragmentationOptions{}); }
 
-        // Storage policies (spec s5.2): exhaustive check of
+        // Storage policies: exhaustive check of
         //   P1 presence -- chunk present bit <=> sparse-set membership, both directions;
         //   P2 counts   -- presentCount/disabledCount == popcount of their words;
         //   P3 mirror   -- chunk disabled bit <=> the store's disabled flag
         //                  (enableable Sparse and Universal);
         // plus the tail rule (no bit at a chunk slot >= count). Returns "" when all
-        // hold, else one line per violation (first 32). Every config (ledgered deviation
-        // from the spec's "Debug-only", G9). Non-creating (G2): never builds a store or
+        // hold, else one line per violation (first 32). Every config, not only Debug.
+        // Non-creating: never builds a store or
         // takes a slot. O(entities x sparse slots): tests and the invariant fuzzer only.
         ASTRA_NODISCARD std::string ValidateStorageInvariants() const
         {
@@ -2187,7 +2187,7 @@ namespace Astra
             // Serialize components
             m_entityManager.Serialize(writer);
             m_archetypeManager->Serialize(writer);
-            m_componentStorage->Serialize(writer);   // format v7 ComponentStorage block (s8.1)
+            m_componentStorage->Serialize(writer);   // format v7 ComponentStorage block
             m_relationshipGraph->Serialize(writer);
             m_resourceStorage.Serialize(writer);   // format v2 resource block
 
@@ -2224,7 +2224,7 @@ namespace Astra
             // Serialize components
             m_entityManager.Serialize(writer);
             m_archetypeManager->Serialize(writer);
-            m_componentStorage->Serialize(writer);   // format v7 ComponentStorage block (s8.1)
+            m_componentStorage->Serialize(writer);   // format v7 ComponentStorage block
             m_relationshipGraph->Serialize(writer);
             m_resourceStorage.Serialize(writer);   // format v2 resource block
 
@@ -2285,7 +2285,7 @@ namespace Astra
     private:
         friend class CommandBuffer;   // ExecuteCreateEntity/ExecuteCreateEntities -> CreateEntityInternal
 
-        // ---- Storage routing (spec 2026-10-01 s3.3) ----
+        // ---- Storage routing ----
         // A component's effective kind in THIS registry. Out-of-range ids (a refused
         // registration) are reported as Table, so the archetype path refuses them as it
         // does today.
@@ -2302,7 +2302,7 @@ namespace Astra
         // A Sparse-trait T always routes to a store: its set, or its universal column when
         // this registry declares it universal (decided at compile time). A Table-trait T
         // routes to a store only when declared universal: a bool load plus a mask test, and
-        // no descriptor read, in a registry with no universal (G4).
+        // no descriptor read, in a registry with no universal.
         template<Component T>
         ASTRA_NODISCARD bool RoutesToStore() const noexcept
         {
@@ -2312,19 +2312,19 @@ namespace Astra
                 return m_hasUniversals && m_componentStorage->IsDeclaredUniversal(TypeID<T>::Value());
         }
 
-        // D2's single exception (spec 2026-10-01 s3.3, s12.3): a universal component is
+        // The single exception: a universal component is
         // present on every entity and cannot be removed. Debug: ASTRA_ASSERT. Release:
         // false. Never a signal. Callers check the handle FIRST, so a stale handle is a
         // quiet miss, never a refusal.
         static bool RefuseUniversalRemove() noexcept
         {
-            ASTRA_ASSERT(false, "RemoveComponent on a Universal component is refused: it is present on every entity (spec 2026-10-01 s3.3)");
+            ASTRA_ASSERT(false, "RemoveComponent on a Universal component is refused: it is present on every entity");
             return false;
         }
 
         // The single-entity form for a declared Universal id. An entity that holds it is
         // refused (RefuseUniversalRemove). One whose slot is not live (the type is SUSPENDED
-        // after a module unload, spec s4.4) does not hold it: a quiet false, consistent with
+        // after a module unload) does not hold it: a quiet false, consistent with
         // HasComponent == false, nothing to refuse. A stale handle is a quiet miss too.
         bool UniversalRemoveAnswer(Entity entity, ComponentID id) const noexcept
         {
@@ -2334,7 +2334,7 @@ namespace Astra
         }
 
         // Batch form: one refusal per call if any entity holds the component, by the same
-        // test as the single form (final review M3): a batch of only stale handles, or one
+        // test as the single form: a batch of only stale handles, or one
         // made while the type is suspended, misses quietly. Returns 0, the removed count. (A
         // CommandBuffer batch remove executes per entity, so it refuses once per holder.)
         size_t RefuseUniversalRemoveBatch(std::span<Entity> entities, ComponentID id) const noexcept
@@ -2351,7 +2351,7 @@ namespace Astra
         }
 
         // A live handle whose slot of the declared Universal `id` is live (false while the
-        // type is suspended after a module unload, spec s4.4).
+        // type is suspended after a module unload).
         ASTRA_NODISCARD bool HoldsLiveUniversal(Entity entity, ComponentID id) const noexcept
         {
             return m_entityManager.IsValid(entity) && StoreLookup(entity, id) != nullptr;
@@ -2383,13 +2383,13 @@ namespace Astra
             return m_componentStorage->SparseSlotOf(id) >= 0 ? StorageKind::Sparse : StorageKind::Table;
         }
 
-        // Storage policies (spec s7.2): SetEnabled for a Sparse or Universal id. The STORE
+        // Storage policies: SetEnabled for a Sparse or Universal id. The STORE
         // flag is the truth; on a genuine change the chunk's disabled bit for the
         // component's slot is updated as the P3 mirror. An enableable Universal component
         // acquires its slot on its first disable and gets present == nullptr mirror blocks.
         // Contract = the Table body's: true iff the live entity holds an enableable
         // component, whether or not the state changed; signals fire on a genuine change
-        // only. Absent components create no set and take no slot (RULINGS G2).
+        // only. Absent components create no set and take no slot.
         bool SetEnabledInStore(Entity entity, const EntityRecord& rec, ComponentID id, StorageKind kind, bool enable)
         {
             const ComponentDescriptor* desc = m_componentRegistry->GetComponentDescriptor(id);
@@ -2459,7 +2459,7 @@ namespace Astra
                 }
                 case StorageKind::Sparse:
                 {
-                    // A write to a present Sparse element (spec s3.3): the element's `changed`
+                    // A write to a present Sparse element: the element's `changed`
                     // tick when tracked (inside MarkWritten), plus the component's coarse
                     // version. Tag, absent or stale: false.
                     SparseSet* set = m_componentStorage->FindSparse(id);
@@ -2535,7 +2535,7 @@ namespace Astra
             return Detail::StoreTagInstance<T>();   // shared with Relations' GetInStorage
         }
 
-        // Storage-aware membership and element of one component id (spec s3.3, reflection
+        // Storage-aware membership and element of one component id (reflection
         // row). Sparse/Universal members are in no archetype mask, so every reflection API
         // asks the store when the mask misses. Sets `present`; returns the data pointer, or
         // EmptyComponentSentinel() for a present tag. A Table id (or an absent/stale
@@ -2560,7 +2560,7 @@ namespace Astra
                 return static_cast<T*>(p);
         }
 
-        // ---- Storage policies: the Sparse funnel (spec s7.2) ----
+        // ---- Storage policies: the Sparse funnel ----
 
         // Effective kind of a Sparse-TRAIT type in this registry: Sparse, or Universal
         // when the Config declares it. Only called inside
@@ -2574,7 +2574,7 @@ namespace Astra
         }
 
         // The typed signal payload for a Sparse element: the element itself, or (for a
-        // tag) the shared per-type instance (spec s7.4).
+        // tag) the shared per-type instance.
         template<Component T>
         ASTRA_NODISCARD static T* SparseTypedPtr(void* element) noexcept
         {
@@ -2591,12 +2591,12 @@ namespace Astra
 
         // The ONE place a Sparse membership is created. Inserts `entity` into `id`'s set
         // (moving from `src`, or default-constructing when src == nullptr; always nullptr
-        // for a tag), sets the presence bit at the entity's chunk slot (P1) and bumps the
+        // for a tag), sets the presence bit at the entity's chunk slot and bumps the
         // sparse structural counter. Preconditions: `entity` is the LIVE handle and `rec`
         // its validated record; not yet a member. Returns the element pointer
         // (EmptyComponentSentinel() for a tag), or nullptr when the
         // ASTRA_MAX_SPARSE_COMPONENTS cap refuses the component (AcquireSparseSlot asserts
-        // in Debug; Release refuses, spec s3.2).
+        // in Debug; Release refuses).
         void* SparseAttach(Entity entity, const EntityRecord& rec, ComponentID id, void* src)
         {
             SparseSet* set = m_componentStorage->Sparse(id);   // acquires the slot on first use
@@ -2615,7 +2615,7 @@ namespace Astra
 
         // Erases `entity` from `id`'s set and clears its presence bit (which also clears
         // its disabled mirror bit). ComponentRemoved is the caller's and fires BEFORE
-        // this. Non-creating (G2). Returns false when `entity` is not a member.
+        // this. Non-creating. Returns false when `entity` is not a member.
         bool SparseDetach(Entity entity, const EntityRecord& rec, ComponentID id)
         {
             const int slot = m_componentStorage->SparseSlotOf(id);
@@ -2677,7 +2677,7 @@ namespace Astra
 
         // By-id Sparse remove: ComponentRemoved (when `emit`) BEFORE the erase, with the
         // element pointer (the sentinel for a tag); false when stale or absent.
-        // Non-creating (G2).
+        // Non-creating.
         bool SparseRemoveByID(Entity entity, ComponentID id, bool emit)
         {
             const EntityRecord* rec = m_archetypeManager->GetEntityRecord(entity);
@@ -2736,7 +2736,7 @@ namespace Astra
         // Typed batch remove, mirroring Registry::RemoveComponents for Table:
         // ComponentRemoved fires per occurrence BEFORE anything is erased (a duplicated
         // entity double-signals, the documented Table quirk); erasure runs once per
-        // de-duplicated member. Returns the number removed. Non-creating (G2).
+        // de-duplicated member. Returns the number removed. Non-creating.
         template<Component T>
         size_t SparseBatchRemove(std::span<Entity> entities)
         {
@@ -2764,7 +2764,7 @@ namespace Astra
             return removed;
         }
 
-        // ---- Creation funnel (spec 2026-10-01 s4.2, s7.1) ----
+        // ---- Creation funnel ----
         // Universal construction for a freshly placed entity (steps 1-2). `supplied` lists
         // the universal ids whose value the caller already moved in; those skip default
         // and init. Costs one branch in a registry with no universal.
@@ -2778,7 +2778,7 @@ namespace Astra
 
         // Step 3: ComponentAdded once for every universal of `entity`, after EntityCreated
         // and after the pack's own ComponentAdded. Supplied or not, a universal is "added"
-        // at create (s3.3 signals row). By-id payload: a present tag yields
+        // at create. By-id payload: a present tag yields
         // EmptyComponentSentinel().
         ASTRA_FORCEINLINE void EmitUniversalAdded(Entity entity)
         {
@@ -2837,7 +2837,7 @@ namespace Astra
         }
 
         // True if any of Ts is declared universal in this registry: the Registry-local bool,
-        // then one declaration-mask test per member, no descriptor read (final review M7).
+        // then one declaration-mask test per member, no descriptor read.
         // Table-trait members take today's typed placement only when this is false.
         template<Component... Ts>
         ASTRA_NODISCARD bool AnyUniversal() const noexcept
@@ -2851,7 +2851,7 @@ namespace Astra
         // Effective kind of a creation-pack member. A Table-trait member reads no descriptor:
         // Universal by the declaration mask, else Table, so it is placed exactly where the
         // archetype mask (PlacedInArchetype) put it. A Sparse-trait member keeps KindOf, whose
-        // LIVE descriptor decides (a rebound module registration may say Table, RULINGS Task 36).
+        // LIVE descriptor decides (a rebound module registration may say Table).
         template<Component C>
         ASTRA_NODISCARD StorageKind PackMemberKind(ComponentID id) const noexcept
         {
@@ -2869,7 +2869,7 @@ namespace Astra
             return id < MAX_COMPONENTS && !IsUniversalId(id);
         }
 
-        // Spec s7.1, a pack that names a declared universal (final review I1): the archetype
+        // A pack that names a declared universal: the archetype
         // mask of its Table-trait members minus the universal ones, so the entity is placed
         // ONCE ("GetOrCreateArchetype gets the Table subset only"). Registers every member,
         // so the archetype built from the mask finds each descriptor.
@@ -2899,7 +2899,7 @@ namespace Astra
                 return;
             // Release: a Sparse member past the 32-slot cap is dropped here (Sparse() returns
             // nullptr). Debug asserts in AcquireSparseSlot; a creator has no return channel
-            // for spec s3.2's Release refusal (ledgered deviation).
+            // to report the Release refusal.
             switch (PackMemberKind<C>(id))
             {
                 case StorageKind::Table:   // the live descriptor says Table (a rebound registration)
@@ -3034,10 +3034,10 @@ namespace Astra
                 chunk.ConstructComponentAt(index, std::forward<V>(value));
         }
 
-        // Places a value pack (spec s7.1). Table-trait members go to the archetype in ONE
+        // Places a value pack. Table-trait members go to the archetype in ONE
         // placement: today's AddEntityWith, or, when one of them is declared universal, the
         // non-universal subset's archetype with each value constructed in the new slot and
-        // the universal values moved into their columns (final review I1). Sparse-trait
+        // the universal values moved into their columns. Sparse-trait
         // members go to their sets afterwards. The forwarding tuple carries every value
         // exactly once: each member is consumed either by ConstructPlacedValue or by
         // PlaceValueMember, never by both (both test the same declaration mask).
@@ -3080,7 +3080,7 @@ namespace Astra
         }
 
         // ComponentAdded for one pack member, by its effective kind (PackMemberKind: no
-        // descriptor read for a Table-trait member, final review M7). Table: the chunk slot,
+        // descriptor read for a Table-trait member). Table: the chunk slot,
         // today's payload; Sparse: the set element, or the per-type static for a tag.
         // Universal members are skipped here because EmitUniversalAdded covers each
         // universal exactly once.
@@ -3166,13 +3166,13 @@ namespace Astra
             registry->m_entityManager = std::move(*(*managerResult.GetValue()));
 
             // INVARIANT: EntityManager restores versions into the shared record table BEFORE
-            // ArchetypeManager writes locations into the same slots (Task 5 / W1 unified record).
+            // ArchetypeManager writes locations into the same slots (unified record).
             // Create new ArchetypeManager pointing at the (now version-restored)
             // shared record table, then deserialize archetype/location into it.
             registry->m_archetypeManager = std::make_shared<ArchetypeManager>(componentRegistry, config.chunkPoolConfig, &registry->m_entityManager.GetRecordTable());
-            // Storage policies (spec 2026-10-01 s4): rebuilt fresh beside the archetype manager,
+            // Storage policies: rebuilt fresh beside the archetype manager,
             // from the CALLER's Config, so the loaded registry's universal set is the loading
-            // build's (storage-agnostic load, s8.3), never the archive's. Must stay BEFORE
+            // build's (storage-agnostic load), never the archive's. Must stay BEFORE
             // m_archetypeManager->Deserialize. Load-bearing: the stores' tick source must point
             // into the rebuilt ArchetypeManager, not the constructor's one.
             registry->m_componentStorage = std::make_shared<ComponentStorage>(componentRegistry, config.universal);
@@ -3187,7 +3187,7 @@ namespace Astra
                 return Result<std::unique_ptr<Registry>, SerializationError>::Err(SerializationError::CorruptedData);
             }
 
-            // Format v7 (s8.1): the ComponentStorage block sits between the
+            // Format v7: the ComponentStorage block sits between the
             // archetype records and the relationship graph. v5 and older have none.
             if (reader.GetVersion() >= 6)
             {
@@ -3222,7 +3222,7 @@ namespace Astra
                 return Result<std::unique_ptr<Registry>, SerializationError>::Err(*checksumResult.GetError());
             }
 
-            // s8.3 fix-ups: universal defaults + init, then the chunk presence
+            // Load fix-ups: universal defaults + init, then the chunk presence
             // mirror derived from the stores.
             if (!registry->FinishStorageLoad())
             {
@@ -3232,7 +3232,7 @@ namespace Astra
             return Result<std::unique_ptr<Registry>, SerializationError>::Ok(std::move(registry));
         }
         
-        // StorageLoadHooks for LoadInternal (s8.3). ctx is the registry being
+        // StorageLoadHooks for LoadInternal. ctx is the registry being
         // loaded; its EntityManager is already restored, so entity ids from the
         // archive are validated before any store is touched. The hooks read
         // m_componentStorage at call time, so they always reach the current store.
@@ -3253,7 +3253,7 @@ namespace Astra
         }
 
         // A typed add of a Universal id is a present-component no-op: true, no signal, no
-        // store write. It stays truthful after a module unload (spec s4.4): once the column
+        // store write. It stays truthful after a module unload: once the column
         // is dropped "always present" is SUSPENDED for the type, an entity whose slot is not
         // live does not hold it, and an add must neither lie (true) nor revive the slot, so
         // it answers false. Once the type is registered again, the next create rebuilds
@@ -3264,11 +3264,11 @@ namespace Astra
             return StoreLookup(entity, id) != nullptr;
         }
 
-        // s4.4: every Registry, including one built by Load, which goes through
+        // Every Registry, including one built by Load, which goes through
         // these constructors, subscribes once to its ComponentRegistry's
         // store-release hooks. Registry is non-copyable and non-movable, so `this`
         // stays valid for the subscription's whole life.
-        // s4.4 "until it is registered again": a Universal released at module unload is
+        // "Until it is registered again": a Universal released at module unload is
         // remembered here. At the head of every creation funnel, once such a type's
         // descriptor is registered again, ONE FillMissingUniversals() walk rebuilds the
         // column for every live entity (default + init, the same fill Load runs), so a
@@ -3308,7 +3308,7 @@ namespace Astra
             static_cast<Registry*>(ctx)->ReleaseStoredComponent(id, departing);
         }
 
-        // A module entry is departing (spec s4.4, R4). If this registry's store for
+        // A module entry is departing. If this registry's store for
         // `id` was built from that entry's descriptor, matched by its destructor
         // (the code that is about to be unmapped), then:
         //   1. destroy every element and drop the store, freeing the slot;
@@ -3348,7 +3348,7 @@ namespace Astra
                     if (chunk) chunk->ReleaseSparseBlock(static_cast<uint16_t>(slot));
         }
 
-        // Post-load storage fix-ups (spec s8.2/s8.3), run once the checksum verifies.
+        // Post-load storage fix-ups, run once the checksum verifies.
         // The staged Table-now columns land first (one batched move per (source,
         // destination) pair), so universals and presence see the final archetypes.
         bool FinishStorageLoad()
@@ -3359,7 +3359,7 @@ namespace Astra
             return DeriveStoragePresence();
         }
 
-        // s8.3 bullet 3 + s4.2 order: an entity the archive restored without a declared
+        // An entity the archive restored without a declared
         // Universal component gets default construction, then the registry's init
         // (Arcane: a fresh GUID). Explicitly archived values are never re-initialised:
         // they are passed as `supplied`, exactly like a caller-supplied value at creation,
@@ -3395,11 +3395,11 @@ namespace Astra
             }
         }
 
-        // Chunk presence blocks are never serialized (s8.2): rebuild P1 (present
+        // Chunk presence blocks are never serialized: rebuild P1 (present
         // bits) and P3 (disabled mirror) from the stores, now that every entity is
         // located. A stored entity without a location is a corrupt archive. A loaded
         // Sparse component's coarse version is stamped at the current tick (Table's
-        // loaded columns stamp their column version on load; RULINGS Task 32).
+        // loaded columns stamp their column version on load).
         bool DeriveStoragePresence()
         {
             ComponentStorage& storage = *m_componentStorage;
@@ -3433,7 +3433,7 @@ namespace Astra
                     column->ForEachLive([&](Entity e, const void*)
                     {
                         if (!ok || !column->IsDisabled(e)) return;
-                        const int slot = storage.AcquireSparseSlot(id);   // s5.1: an enableable universal mirrors through a slot
+                        const int slot = storage.AcquireSparseSlot(id);   // An enableable universal mirrors through a slot
                         const EntityRecord* rec = m_archetypeManager->GetEntityRecord(e);
                         if (slot < 0 || !rec || !rec->chunk) { ok = false; return; }
                         rec->chunk->SetSparseDisabled(static_cast<uint16_t>(slot), rec->location.GetEntityIndex(), true);
@@ -3448,7 +3448,7 @@ namespace Astra
         EntityManager m_entityManager;
         std::shared_ptr<ComponentRegistry> m_componentRegistry;
         std::shared_ptr<ArchetypeManager> m_archetypeManager;
-        // Storage policies (spec 2026-10-01 s4): built in every ctor from Config::universal,
+        // Storage policies: built in every ctor from Config::universal,
         // cleared in place by Clear(), rebuilt fresh by LoadInternal. Declared right after
         // m_archetypeManager: every ctor initializes it in that order.
         std::shared_ptr<ComponentStorage> m_componentStorage;
@@ -3460,21 +3460,21 @@ namespace Astra
         std::shared_ptr<RelationshipGraph> m_relationshipGraph;
         SignalManager m_signalManager;
         ResourceStorage m_resourceStorage;
-        // Stable block source for CommandBuffer storage (Commands C1 fix). Holds
+        // Stable block source for CommandBuffer storage. Holds
         // a std::mutex, so Registry is intentionally non-movable (documented).
         CommandBlockArena m_commandBlockArena;
         std::shared_ptr<IWorkScheduler> m_workScheduler;  // null = sequential inline fallback
         Config m_config;   // retained so Clear()/Load() preserve pool + storage policy
         inline static std::atomic<std::uint64_t> s_nextInstanceId{1};   // 0 is never assigned
-        uint64_t m_storeReleaseHook = 0;   // ComponentRegistry store-release subscription (s4.4)
-        std::vector<ComponentID> m_suspendedUniversals;   // unloaded Universal types awaiting re-registration (s4.4)
+        uint64_t m_storeReleaseHook = 0;   // ComponentRegistry store-release subscription
+        std::vector<ComponentID> m_suspendedUniversals;   // unloaded Universal types awaiting re-registration
         std::uint64_t m_instanceId;   // last member: initialized last in every ctor
     };
 
     namespace Detail
     {
-        // One stored component's payload (spec s8.2), read into whatever storage the
-        // LOADING registry assigns (s8.3). Entities are untrusted: each must be live
+        // One stored component's payload, read into whatever storage the
+        // LOADING registry assigns. Entities are untrusted: each must be live
         // in the registry being loaded, ascending and unique. The archive's flags decide
         // the stream layout, never this build's descriptor (IM-9): values the loading
         // build cannot decode (it registers a tag) are refused.
@@ -3501,7 +3501,7 @@ namespace Astra
             const bool hasDisabled = (flags & StorageFormat::FLAG_HAS_DISABLED) != 0;
             if (storage.KindOf(desc.id) == StorageKind::Table)
             {
-                // s8.3 bullet 2: archived Sparse/Universal, Table here. Stage the values
+                // Archived Sparse/Universal, Table here. Stage the values
                 // (and disabled bits); FinishStorageLoad moves them into their archetypes.
                 StagedTableColumn staged(desc, entities.size());
                 const bool ok = StorageFormat::ReadElementRun(r, entities.size(), desc, hasValues, hasDisabled,
@@ -3518,7 +3518,7 @@ namespace Astra
         }
     }
 
-    // Format v6+ block reader (spec s8.2, s8.3). Defined after Registry is complete:
+    // Format v6+ block reader. Defined after Registry is complete:
     // it validates every entity against the registry being loaded. A refused block may
     // leave partially inserted elements behind; Load discards the whole registry then.
     inline bool ComponentStorage::Deserialize(BinaryReader& r, Registry& registry, SerializationError* error)
@@ -3554,7 +3554,7 @@ namespace Astra
             if (r.HasError())
                 return corrupt();
             if (b > 0 && hash <= previousHash)
-                return corrupt();   // sorted, unique (s8.2)
+                return corrupt();   // sorted, unique
             previousHash = hash;
             if (kind != StorageFormat::KIND_SPARSE && kind != StorageFormat::KIND_UNIVERSAL)
                 return corrupt();

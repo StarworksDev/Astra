@@ -24,7 +24,7 @@
 
 namespace Astra
 {
-    // Outcome of ComponentRegistry::InstallOwned (spec 2026-09-09 §3.4).
+    // Outcome of ComponentRegistry::InstallOwned.
     enum class InstallResult : uint8_t { Refused, Installed, Overrode, Replaced };
 
     class ComponentRegistry
@@ -76,7 +76,7 @@ namespace Astra
                 // some other module drained: the content must carry this
                 // module's closures. Built here, OUTSIDE the registration lock
                 // (user reflection code), and swapped only if still top
-                // (spec 2026-09-09 §3.4). The token is the one the bind was
+                // The token is the one the bind was
                 // made under, threaded out rather than re-read.
                 TypeMeta fresh = Detail::BuildMetaThunk<T>();
                 MetaRegistry::Instance().Rebind(TypeID<T>::Hash(), rebuildAs, std::move(fresh));
@@ -120,7 +120,7 @@ namespace Astra
         // handle: that keeps Astra free of any platform module API, and the caller
         // is by definition the one that knows the range it is about to unmap.
         //
-        // Unified with the shadow owner stack (Task 7): a purge no longer just
+        // Unified with the shadow owner stack: a purge no longer just
         // blanks the live slot. For every id it first strips any SHADOWED entry
         // whose descriptor code lies in range -- probed the same way as the live
         // entry, and regardless of whether the live entry itself is in range,
@@ -148,8 +148,7 @@ namespace Astra
         // the module that installed the shared TypeContext -- and never the
         // plugin being unloaded. Each dropped entry is released against ITS
         // OWN module's binder (the token recorded at registration), so one
-        // purge that hits several modules' entries releases each correctly
-        // (spec 2026-09-09 §3.5 flow 5).
+        // purge that hits several modules' entries releases each correctly.
         //
         // Returns the number of descriptors dropped (shadowed + live).
         size_t UnregisterModuleRange(const void* base, size_t size)
@@ -180,7 +179,7 @@ namespace Astra
                        inRange(reinterpret_cast<uintptr_t>(d.visitFields));
             };
 
-            // s4.4: stores built from the departing descriptors are torn down FIRST,
+            // Stores built from the departing descriptors are torn down FIRST,
             // outside every lock, while those descriptors are installed.
             NotifyStoreRelease(CollectDeparting(
                 [&isOwned](uint32_t, const ComponentDescriptor& d) { return isOwned(d); }));
@@ -296,7 +295,7 @@ namespace Astra
                     descriptors.push_back(m_components[id]);
         }
 
-        // ==== ComponentModule plumbing (spec 2026-08-09) ====================
+        // ==== ComponentModule plumbing ====================
 
         // THE descriptor-alignment rule -- the single definition both
         // registration paths and MakeDescriptor read, so the anonymous path
@@ -366,12 +365,12 @@ namespace Astra
             desc.isChangeTracked = IsChangeTrackedV<T>;
             desc.isTransientResource = IsTransientResourceV<T>;
 
-            // Storage trait snapshot (spec 2026-10-01 s3.2). Both registration paths
+            // Storage trait snapshot. Both registration paths
             // (RegisterComponentImpl and ComponentModule::RegisterOneChecked) build
             // through here, so both pick it up.
             desc.storage = StorageOfV<T>;
 
-            // An enableable TAG is legal (spec 2026-10-01 s3.2, parity): its archetype gives
+            // An enableable TAG is legal (parity with tables): its archetype gives
             // it a BIT-ONLY column -- stride 0, a disabled-word region, no data region (see
             // Archetype::BuildColumnMeta). A non-enableable tag still gets no column at all.
 
@@ -426,7 +425,7 @@ namespace Astra
         struct ShadowEntry { uint32_t owner; ComponentDescriptor desc; ModuleToken module; };
         // Post-lock meta work ReleaseModule / UnregisterModuleRange hand back
         // to their caller: one Release per departing live-or-shadowed entry
-        // that held a meta ref (spec 2026-09-09 §3.4). The meta stack decides
+        // that held a meta ref. The meta stack decides
         // what a release means (held / rebound / erased); the registry only
         // reports the departure.
         struct MetaRelease { uint64_t hash; ModuleToken module; };
@@ -569,7 +568,7 @@ namespace Astra
         // thunk -- user reflection code).
         SmallVector<MetaRelease, 4> ReleaseModule(uint32_t owner)
         {
-            // s4.4: stores built from this owner's descriptors are torn down FIRST,
+            // Stores built from this owner's descriptors are torn down FIRST,
             // while those descriptors are installed and their code is still mapped.
             NotifyStoreRelease(CollectDeparting(
                 [owner](uint32_t entryOwner, const ComponentDescriptor&) { return entryOwner == owner; }));
@@ -601,7 +600,7 @@ namespace Astra
             return metaWork;
         }
 
-        // ==== Store-release hooks (storage policies, spec 2026-10-01 s4.4) ====
+        // ==== Store-release hooks ====
         // A Registry's ComponentStorage holds Sparse/Universal elements whose
         // destructors live in the module that registered the type. Before
         // ReleaseModule / UnregisterModuleRange change ANY slot, every hook hears
@@ -659,7 +658,7 @@ namespace Astra
         }
 
         // Only the HANDLES are snapshotted; each hook is looked up again under
-        // m_hookMutex immediately before its call (RULINGS Task 35), because a hook
+        // m_hookMutex immediately before its call, because a hook
         // may destroy another Registry whose own hook must then not run.
         void NotifyStoreRelease(const DepartingEntries& departing)
         {
@@ -694,7 +693,7 @@ namespace Astra
         // ReleaseModule (owner-scoped release) and UnregisterModuleRange
         // (address-range purge). No meta rebind happens here: the survivor's
         // module is already a binder on the meta stack, and Release rebinds
-        // to it if the departing binder was on top (spec 2026-09-09 §3.4).
+        // to it if the departing binder was on top.
         // See UnregisterModuleRange's doc comment above for the RAII-discipline
         // / double-fault contract a restored shadow entry depends on.
         void RestoreOrClearSlot(ComponentID id, SmallVector<MetaRelease, 4>& metaWork)
@@ -776,7 +775,7 @@ namespace Astra
                 // Anonymous registration binds under THIS module's identity
                 // (the template is instantiated in the caller's module, so
                 // CurrentModuleIdentity() is the caller's copy) and takes one
-                // ref for this slot (spec 2026-09-09 §3.4). No thunk runs here:
+                // ref for this slot. No thunk runs here:
                 // we are under m_registrationMutex.
                 const Detail::ModuleIdentity who = Detail::CurrentModuleIdentity();
                 const MetaBuildFn thunk = Detail::MetaFactory<T>::fn ? &Detail::BuildMetaThunk<T> : nullptr;
@@ -967,12 +966,12 @@ namespace Astra
         // each id (0 = anonymous, i.e. registered via RegisterComponent, never
         // through a module); m_metaModule records the module token the LIVE
         // entry's meta ref was acquired under, so the departing entry can be
-        // released against the right binder (spec 2026-09-09 §3.4). Both are
+        // released against the right binder. Both are
         // written only under m_registrationMutex (RegisterComponentImpl /
         // InstallOwned / RestoreOrClearSlot). NOTE: the registry destructor
         // releases NOTHING -- anonymous entries outlive their registry exactly
         // as before (registry-less GetMeta readers depend on it); over-holding
-        // is the safe direction (spec §3.6 c).
+        // is the safe direction.
         uint32_t m_owner[MAX_COMPONENTS] = {};
         ModuleToken m_metaModule[MAX_COMPONENTS] = {};
         uint32_t m_nextModuleId = 1;         // module ids; issued under m_registrationMutex

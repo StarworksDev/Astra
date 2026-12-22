@@ -13,7 +13,7 @@
 namespace Astra
 {
     /**
-     * Change-detection time (spec §3.5, plan deviation 1): advance the registry's
+     * Change-detection time advance the registry's
      * tick ONCE per parallel group, before any member is dispatched. Members of one
      * group have no read/write conflict, so they share the group's tick; a system's
      * stamps therefore always carry its own ThisRun() even while siblings run
@@ -31,13 +31,13 @@ namespace Astra
 
     /**
      * Dispatches system `systemIdx` from `context`: for a void(SystemContext&)
-     * system (Task 2 -- contextSystems[systemIdx] is non-empty), builds a
+     * system (contextSystems[systemIdx] is non-empty), builds a
      * SystemContext wrapping *context.registry, THIS call's per-worker
      * CommandBuffer, the system's scheduleOrder (its topological execution
      * rank; equals insertionOrder when no Before/After edges exist),
-     * iterationIndex 0, the owning ParallelCommandBuffer* (Phase B,
-     * Task 2 -- read only by ParallelForEach, Task 3; unused here), and the
-     * change-detection ticks (spec §3.5: lastRun = this system's previous
+     * iterationIndex 0, the owning ParallelCommandBuffer* (read only
+     * by ParallelForEach; unused here), and the
+     * change-detection ticks (lastRun = this system's previous
      * run, thisRun = the registry's CurrentTick(), i.e. the group's tick set
      * by BeginSystemGroup), then invokes it; otherwise invokes the ordinary
      * void(Registry&) delegate as before. Either way the system's
@@ -131,8 +131,8 @@ namespace Astra
                     // hoisted out) so that for a context system, GetThreadBuffer()
                     // runs on the worker thread actually executing it -- each
                     // concurrent worker records into its OWN per-thread
-                    // CommandBuffer (Task 2 scope: recording only; flush/Clear
-                    // of the resulting ParallelCommandBuffer is Task 3).
+                    // CommandBuffer (recording only; flush/Clear
+                    // of the resulting ParallelCommandBuffer happens later).
                     m_scheduler->ParallelFor(group.size(), 1, [&](size_t begin, size_t end, uint32_t /*worker*/)
                     {
                         for (size_t i = begin; i < end; ++i)

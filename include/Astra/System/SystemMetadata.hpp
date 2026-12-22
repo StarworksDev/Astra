@@ -13,8 +13,8 @@
 namespace Astra
 {
     class Registry;
-    class SystemContext;         // Task 2: void(SystemContext&) systems (pointer/ref-only use below)
-    class ParallelCommandBuffer; // Task 2: owned by SystemScheduler, threaded through to executors
+    class SystemContext;         // void(SystemContext&) systems (pointer/ref-only use below)
+    class ParallelCommandBuffer; // owned by SystemScheduler, threaded through to executors
 
     /**
      * @brief Metadata describing a system's component access patterns and scheduling hints
@@ -42,7 +42,7 @@ namespace Astra
         // True if the system declared Astra::Exclusive (runs in its own solo group).
         bool requiresExclusive = false;
 
-        // Explicit ordering edges (Phase D), resolved to the target systems'
+        // Explicit ordering edges resolved to the target systems'
         // Detail::SystemKey<T>() -- the same 64-bit key m_systemIndices uses. Filled by
         // ExtractSystemTraits; resolved to indices in BuildExecutionPlan.
         std::vector<uint64_t> beforeIds;
@@ -51,16 +51,16 @@ namespace Astra
 
         // Position of this system in the topological execution order (filled by
         // BuildExecutionPlan). Equals insertionOrder when no ordering edges
-        // exist. Primary key of the deferred-command SortKey (see Task 4).
+        // exist. Primary key of the deferred-command SortKey .
         size_t scheduleOrder = 0;
 
-        // Sync-point segment this system belongs to (Phase E): the number of
+        // Sync-point segment this system belongs to: the number of
         // AddSyncPoint() fences registered before it. Systems never reorder or
         // group across a segment boundary; deferred commands flush at each fence.
-        // 0 for every system when no SyncPoint is used (byte-identical to Phase D).
+        // 0 for every system when no SyncPoint is used (the plan is then unsegmented).
         size_t segmentIndex = 0;
 
-        // Change-detection (spec 2026-09-10 §3.5): the tick of this system's previous
+        // Change-detection: the tick of this system's previous
         // run; 0 == never ran. `mutable` because SystemExecutor::DispatchSystem writes
         // it through the const SystemExecutionContext& every ISystemExecutor receives;
         // distinct systems own distinct elements, so a parallel group never races on
@@ -101,7 +101,7 @@ namespace Astra
         std::vector<Delegate<void(Registry&)>> systems;
 
         /**
-         * Execution delegates for void(SystemContext&) systems (Task 2),
+         * Execution delegates for void(SystemContext&) systems,
          * parallel to `systems` (same indexing). An entry is non-empty
          * (truthy via Delegate::operator bool) exactly when the system at
          * that index was registered with the SystemContext& signature; that
@@ -123,7 +123,7 @@ namespace Astra
         Registry* registry = nullptr;
 
         /**
-         * SystemScheduler's owned per-worker deferred-command sink (Task 2).
+         * SystemScheduler's owned per-worker deferred-command sink.
          * Non-null whenever the scheduler has been Execute()'d at least once;
          * SystemExecutor uses ->GetThreadBuffer() to hand each context
          * system its recording CommandBuffer. Never dereferenced unless a

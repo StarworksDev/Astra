@@ -4,8 +4,7 @@
 
 namespace Astra
 {
-    // Whether the calling module's image can ever be unmapped (spec
-    // 2026-09-09 §3.1). Declared once, at SetTypeContext, before any
+    // Whether the calling module's image can ever be unmapped. Declared once, at SetTypeContext, before any
     // registration in that module. Resident => every meta binder this module
     // pushes is PINNED (never removed at zero refs), so registry-less
     // GetMeta/GetByName keep resolving after the module's last handle is

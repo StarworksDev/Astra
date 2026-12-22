@@ -95,7 +95,7 @@ namespace Astra
      *     compressionMode == None are layout-identical to v4 (inline per-element
      *     columns, uncompressed).
      * v6: ComponentStorage block between the archetype records and the
-     *     relationship graph (storage policies, spec 2026-10-01 s8): one entry
+     *     relationship graph: one entry
      *     per non-empty Sparse set / Universal column, sorted by type hash --
      *     {hash, version, kind, flags, count} then entities (ascending id),
      *     values (per-element serializeVersioned), disabled bitmap; the payload

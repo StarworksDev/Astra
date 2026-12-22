@@ -39,7 +39,7 @@ namespace Astra
         }
 
         // Where a loaded element of `desc` for `e` lives in the LOADING registry's
-        // storage (spec s8.3): the existing element, or a freshly default-constructed
+        // storage: the existing element, or a freshly default-constructed
         // one that the caller deserializes over. EmptyComponentSentinel() for a tag;
         // nullptr refuses the load (slot cap exhausted, or the kind is Table).
         inline void* AcquireLoadTarget(ComponentStorage& storage, const ComponentDescriptor& desc, Entity e)
@@ -49,7 +49,7 @@ namespace Astra
             case StorageKind::Sparse:
             {
                 if (storage.AcquireSparseSlot(desc.id) < 0)
-                    return nullptr;   // s3.2: the sparse-slot cap refuses
+                    return nullptr;   // The sparse-slot cap refuses
                 SparseSet* set = storage.Sparse(desc.id);
                 if (!set)
                     return nullptr;
@@ -85,17 +85,17 @@ namespace Astra
         }
     }
 
-    // Format v6 ComponentStorage block (spec s8.2; layout in BinaryArchive.hpp's
+    // Format v6 ComponentStorage block (layout in BinaryArchive.hpp's
     // v6 note). Deterministic: blocks sorted by hash, elements by entity id.
     // Reads stores through FindSparse/FindUniversal only, so a save never creates a
-    // store (RULINGS Task 31).
+    // store.
     inline void ComponentStorage::Serialize(BinaryWriter& w) const
     {
         std::vector<Detail::StoredComponent> stored;
 
         // Selects by the stores that EXIST, never by a live KindOf(id) descriptor read: a held
         // set whose descriptor now says Table (a module swap) must still be saved, not
-        // silently dropped (RULINGS Task 32). Each store carries its own descriptor copy.
+        // silently dropped. Each store carries its own descriptor copy.
         for (size_t raw = 0; raw < MAX_COMPONENTS; ++raw)
         {
             const auto id = static_cast<ComponentID>(raw);

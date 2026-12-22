@@ -44,10 +44,10 @@ namespace Astra
             "With<T> is not yet supported in Relations queries (it would be silently ignored). "
             "Use a plain required component, or filter after the relation query.");
 
-        // Storage policies (spec 2026-10-01 s6.5): effective kind of every named type,
+        // Storage policies: effective kind of every named type,
         // resolved once per Relations object (Universal is a per-registry fact). The
         // manager's typed HasComponent/GetComponent see Table columns only, so filters and
-        // yields dispatch on this. Store POINTERS are never cached (module unload, Task 36).
+        // yields dispatch on this. Store POINTERS are never cached (module unload).
         using PlanTypes = Detail::QueryPlanTypes<QueryArgs...>;
         static constexpr size_t NPlanSlots = std::tuple_size_v<PlanTypes> == 0 ? 1 : std::tuple_size_v<PlanTypes>;
 
@@ -84,7 +84,7 @@ namespace Astra
         // Presence of T on `entity`. `Fast` (every named type is Table-kind in this registry,
         // m_allTable, resolved once per Relations object and dispatched ONCE per traversal)
         // is the manager's direct typed test, exactly as before storage policies, with no
-        // storage, kind or flag load per entity (spec s6.4 / s11 R2). Otherwise the
+        // storage, kind or flag load per entity. Otherwise the
         // kind-dispatched test.
         template<bool Fast, typename T>
         ASTRA_FORCEINLINE bool HasT(Entity entity) const
@@ -473,8 +473,7 @@ namespace Astra
             }
         }
         
-        // The one fetch every traversal yield goes through (spec 2026-09-10 §3.3,
-        // final-review Ruling M). A required component requested non-const is handed
+        // The one fetch every traversal yield goes through. A required component requested non-const is handed
         // out as a WRITE, exactly like a view's non-const yield: it is fetched through
         // ArchetypeManager::GetComponentMut, which stamps C's column version in the
         // entity's chunk and, for a change-tracked C, marks the entity's `changed`
@@ -486,8 +485,9 @@ namespace Astra
         // stamp), so callbacks are unaffected. The parallel variant calls this from
         // workers over a dense descendant range (not chunk-partitioned), so a chunk's
         // column version can be stamped by several workers: GetInStorage stamps it with
-        // the Par=true relaxed shared store (same value from every worker, RULINGS
-        // Task 28; the parallel callers pass Par, the serial ones stamp plainly), while the per-entity `changed` tick has one owner and stays plain.
+        // the Par=true relaxed shared store (same value from every worker; the parallel
+        // callers pass Par, the serial ones stamp plainly), while the per-entity `changed`
+        // tick has one owner and stays plain.
         template<bool Fast, bool Par, typename C>
         ASTRA_FORCEINLINE C* FetchYield(Entity entity) const
         {
@@ -501,9 +501,9 @@ namespace Astra
             }
             else
             {
-                // Any kind (spec 2026-10-01 s6.5): Table via the manager, Sparse/Universal via
+                // Any kind: Table via the manager, Sparse/Universal via
                 // their stores. A non-const request is still a write for every kind. `Par`
-                // (the parallel traversals, RULINGS Task 28) selects the relaxed atomic_ref
+                // (the parallel traversals) selects the relaxed atomic_ref
                 // stamps; the serial traversals take the plain ones.
                 return Detail::GetInStorage<C, Par>(*m_archetypeManager, entity, KindOfT<C>());
             }

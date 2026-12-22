@@ -16,7 +16,7 @@
 namespace Astra
 {
     /**
-     * Sparse-component storage (spec 2026-10-01 s4.1). There is one per Sparse
+     * Sparse-component storage. There is one per Sparse
      * component per registry.
      *
      * Sparse half: pages of PAGE_ENTRIES uint32_t dense positions, indexed by
@@ -181,7 +181,7 @@ namespace Astra
 
         // Destroys every element and releases every page and the data buffer. The set,
         // with its descriptor and tick source, stays usable (Registry::Clear keeps its
-        // sparse-slot assignment, spec s7.3).
+        // sparse-slot assignment).
         void Clear()
         {
             if (m_desc.size > 0 && !m_desc.is_trivially_destructible)

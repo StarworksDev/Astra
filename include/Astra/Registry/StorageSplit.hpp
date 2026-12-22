@@ -9,8 +9,7 @@
 
 namespace Astra::Detail
 {
-    // Compile-time partition of a component pack by its declared storage TRAIT (spec
-    // 2026-10-01 s7.1). This is pure type-level recursion: no constexpr arrays, so an
+    // Compile-time partition of a component pack by its declared storage TRAIT. This is pure type-level recursion: no constexpr arrays, so an
     // empty partition needs no zero-length array. Universal is a per-registry runtime
     // fact, and the Registry resolves it per member.
 

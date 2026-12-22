@@ -32,7 +32,7 @@ namespace Astra
         {
             // Deliberately FATAL, not ASTRA_ENSURE: "recovering" here drops a bit from an
             // archetype mask, so queries for that component silently return nothing. A wrong
-            // answer with no crash is worse than halting. See the seam spec's amendments.
+            // answer with no crash is worse than halting.
             ASTRA_ASSERT(index < Bits, "Bitmap index out of range (component ID space overflow?)");
             if (index < Bits) ASTRA_LIKELY
             {
@@ -46,7 +46,7 @@ namespace Astra
         {
             // Deliberately FATAL, not ASTRA_ENSURE: "recovering" here drops a bit from an
             // archetype mask, so queries for that component silently return nothing. A wrong
-            // answer with no crash is worse than halting. See the seam spec's amendments.
+            // answer with no crash is worse than halting.
             ASTRA_ASSERT(index < Bits, "Bitmap index out of range (component ID space overflow?)");
             if (index < Bits) ASTRA_LIKELY
             {

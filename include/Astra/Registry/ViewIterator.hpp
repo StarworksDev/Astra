@@ -22,7 +22,7 @@ namespace Astra
     struct ViewSentinel {};
 
     /**
-     * Storage-policy hooks for range-for (spec 2026-10-01 s6.5). A View naming a Sparse
+     * Storage-policy hooks for range-for. A View naming a Sparse
      * type, or whose registry declares one of its types Universal, hands the iterator
      * these. Per chunk they give the match mask (presence / disabled-mirror / group words);
      * per entity, the element pointers of the yielded components. A pure-Table view
@@ -66,9 +66,9 @@ namespace Astra
             // chunk this iterator enters (View::begin() supplies it). Deliberately
             // NO default: the stamp is an unconditional store, so a defaulted `1`
             // would REWIND a column already stamped at a later tick -- a silent
-            // change-detection false negative (final review). The empty iterator
+            // change-detection false negative. The empty iterator
             // (no archetypes, enters no chunk) is the default constructor.
-            // noexcept like the pre-storage iterator (final review M8): Astra builds exception-free
+            // noexcept like the pre-storage iterator: Astra builds exception-free
             // (premake: exceptionhandling "off"), so the hook path's allocation of its match words
             // cannot throw; an allocation failure terminates, as everywhere else in Astra. With
             // hooks, the iterator holds a pointer into the View, so the View must outlive and not
@@ -207,7 +207,7 @@ namespace Astra
                 return true;
             }
 
-            // Coarse change-detection stamp (spec s3.3 row 1): every non-const component
+            // Coarse change-detection stamp every non-const component
             // column present in this chunk. A Sparse or Universal yield has no column here.
             // Its store stamp happens in the view's resolve hook. All-const iteration
             // compiles to nothing.
@@ -301,7 +301,7 @@ namespace Astra
             // read at exactly ptr, and the shifted pointer is never touched otherwise). The
             // rebased value is formed through uintptr_t and points into no object, so the
             // indexing relies on MSVC's flat pointer model (formally it is outside any object).
-            // Kept deliberately (final review M8): storing the element pointer instead
+            // Kept deliberately: storing the element pointer instead
             // (m_entities at the entity's slot, index 0) made MSVC spill a column base of the
             // PURE-TABLE range-for loop, one extra stack load per entity in
             // RangeForTwoComponents and RangeForTwoComponentsHalf (final-fix-report.md, disassembly).

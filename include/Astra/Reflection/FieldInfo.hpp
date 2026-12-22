@@ -57,7 +57,7 @@ namespace Astra
         // Setter accepting AnyValue for dynamic (type-erased, RTTI-free) handling
         std::function<bool(void* instance, const AnyValue& value)> setterAny;
 
-        // ---- std::vector element access (2026-09-11) --------------------------
+        // ---- std::vector element access --------------------------
         // Populated ONLY when isVector (and the element type is default-
         // constructible and not bool -- vector<bool> has no addressable
         // elements). Every accessor takes the CONTAINING instance, the same

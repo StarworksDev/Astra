@@ -17,7 +17,7 @@ namespace Astra
         // store-forwards instead of stalling on two 4-byte stores. With the user-
         // provided constructors the type was not returned in RAX, and that reload
         // sat on the critical path of AddComponent/RemoveComponent (measured ~4.7 ns
-        // per AddComponent, 2026-09-11 change-detection perf triage, Ruling O).
+        // per AddComponent).
         // Layout (2 x uint32_t), sentinel, accessors and comparisons are unchanged;
         // nothing serialises this type.
         uint32_t chunkIndex  = std::numeric_limits<uint32_t>::max();

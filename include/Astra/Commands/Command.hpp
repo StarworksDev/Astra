@@ -39,7 +39,7 @@ namespace Astra
         RemoveResource,
         ClearResources,
 
-        // Enableable-component commands (spec 2026-07-25 §7). Appended, not
+        // Enableable-component commands. Appended, not
         // inserted -- CommandType values are not serialized.
         SetEnabled
     };
@@ -59,11 +59,11 @@ namespace Astra
     static_assert(offsetof(CommandHeader, flags) == 2, "CommandHeader::flags offset");
     static_assert(offsetof(CommandHeader, totalSize) == 4, "CommandHeader::totalSize offset");
 
-    // Composite key that makes deferred-command flush order deterministic (spec §6/§14).
+    // Composite key that makes deferred-command flush order deterministic.
     struct SortKey
     {
-        uint32_t insertionOrder = 0;  // recording system's plan order (high bits)
-        uint32_t iterationIndex = 0;  // 0 for ordinary deferral; chunk index under ParallelForEach (Phase B)
+        uint32_t insertionOrder = 0;  // recording system's schedule order (high bits)
+        uint32_t iterationIndex = 0;  // 0 for ordinary deferral; chunk index under ParallelForEach
         uint32_t recordSequence = 0;  // per-(system,iterationIndex) monotonic tiebreak = exact record order
         friend bool operator<(const SortKey& a, const SortKey& b) noexcept
         {
@@ -74,7 +74,7 @@ namespace Astra
     };
 
     /**
-     * Theme B2 Task 4: attributes a deferred-command failure to the system
+     * attributes a deferred-command failure to the system
      * that recorded (or explicitly reported) it, via SortKey::insertionOrder.
      *
      * `ApplyCommandAt()` returning false is ALWAYS a LOGICAL failure -- the
@@ -188,7 +188,7 @@ namespace Astra
     };
 
     /**
-     * Payload for SetEnabled command (enableable components, spec 2026-07-25 §7).
+     * Payload for SetEnabled command (enableable components).
      */
     struct SetEnabledPayload
     {

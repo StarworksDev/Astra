@@ -38,7 +38,7 @@ namespace Astra
         using OptionalTypes = typename Detail::QueryClassifier<QueryArgs...>::OptionalComponents;
         using QueryBuilder = Astra::QueryBuilder<QueryArgs...>;  // qualified to avoid -Wchanges-meaning
 
-        // ================= Enableable-components query filtering (spec §5) =================
+        // ================= Enableable-components query filtering =================
         //
         // EnabledRequiredFilter: bare required enableable components (IncludeDisabled
         // opts out) -- drives run extraction + chunk skipping. EnabledOptionalFilter:
@@ -54,7 +54,7 @@ namespace Astra
         static constexpr bool HasOptionalFilter = std::tuple_size_v<EnabledOptionalFilter> > 0;
         static constexpr bool HasEnabledFilter  = HasRequiredFilter || HasOptionalFilter;
 
-        // ================= Change-detection filters (spec 2026-09-10 §3.4) =================
+        // ================= Change-detection filters =================
         //
         // Changed<T>/Added<T> are match-only terms (T required, never yielded, zero
         // ViewAccess footprint) that reject whole chunks whose T column version is not
@@ -71,7 +71,7 @@ namespace Astra
     private:
         // Any Changed<T>/Added<T> term over a change-TRACKED T: inside a chunk that
         // passed the version reject, that term is evaluated per entity from the tick
-        // column (spec §3.4 step 3). False for every untracked change filter, which
+        // column. False for every untracked change filter, which
         // stays chunk-granular and instantiates none of the per-entity mask code.
         template<typename Tuple> struct AnyTracked;
         template<typename... Ts> struct AnyTracked<std::tuple<Ts...>> : std::bool_constant<(IsChangeTrackedV<Ts> || ...)> {};
@@ -85,7 +85,7 @@ namespace Astra
             : std::bool_constant<((Detail::IsMutableYield<Ts> && IsChangeTrackedV<Ts>) || ...)> {};
         static constexpr bool HasTrackedYield = AnyTrackedYield<RequiredTypes>::value || AnyTrackedYield<OptionalTypes>::value;
 
-        // ================= Storage policies (spec 2026-10-01 s6) =================
+        // ================= Storage policies =================
         //
         // PlanTypes: every component the query names (through any modifier), const
         // stripped, deduplicated. m_kinds[PlanIndex<T>] is T's effective StorageKind in
@@ -102,11 +102,11 @@ namespace Astra
         static constexpr size_t PlanIndex = Detail::TupleIndexOf<std::remove_const_t<T>, PlanTypes>::value;
     public:
         // Compile-time half of the plan: a Sparse-trait type anywhere in the query routes
-        // every iteration surface through the storage path (spec s6.3, s6.5).
+        // every iteration surface through the storage path.
         static constexpr bool HasSparseArg = Detail::AnySparseTrait<PlanTypes>::value;
     private:
         // Any per-chunk filter at all: routes iteration through VisitChunkFiltered. A
-        // Sparse argument always filters (presence words), so it joins the gate (s6.3).
+        // Sparse argument always filters (presence words), so it joins the gate.
         static constexpr bool HasChunkFilter = HasEnabledFilter || HasChangeFilter || HasSparseArg;
 
         // Sparse-trait members of the required (+ IncludeDisabled) and With<> sets --
@@ -117,7 +117,7 @@ namespace Astra
 
         // Every required (+ IncludeDisabled) and With<> type, whatever its trait: a type of
         // ANY trait can be declared Universal by the registry's Config, which is known only
-        // at run time. A suspended Universal (spec s4.4) must fail these terms.
+        // at run time. A suspended Universal must fail these terms.
         using NamedRequiredTypes = decltype(std::tuple_cat(
             std::declval<RequiredTypes>(), std::declval<WithTypes>()));
 
@@ -184,7 +184,7 @@ namespace Astra
          * entirely in Release/Dist builds, so this contract carries zero Release
          * cost.
          *
-         * Change detection (spec §3.4): a view with a Changed<T>/Added<T> filter
+         * Change detection: a view with a Changed<T>/Added<T> filter
          * needs a "since" tick and refuses this overload at compile time -- call
          * ForEach(ctx, fn) from a SystemContext system, or Since(tick).ForEach(fn).
          */
@@ -257,7 +257,7 @@ namespace Astra
             auto adapted = MakeEntityOptionalAdapter(func);
             if constexpr (HasSparseArg)
             {
-                // s6.2/s6.5: no Table-kind required argument and a required Sparse one =>
+                // No Table-kind required argument and a required Sparse one =>
                 // the smallest required set drives; an empty required set matches nothing.
                 const SparseDriver d = PickSparseDriver();
                 if (d.empty)
@@ -326,7 +326,7 @@ namespace Astra
     public:
         /**
          * Like ParallelForEach, but threads a per-chunk sub-context to the body
-         * (Theme B2 Phase B, Task 3 -- the machinery behind
+         * (the machinery behind
          * SystemContext::ParallelForEach). For each unit of chunk work at FLAT
          * chunkWork index `w`, builds `auto sub = factory(w);` and invokes
          * `body(entity, components..., sub)` for every entity in that chunk. The
@@ -369,7 +369,7 @@ namespace Astra
          * deferred-command SortKeys globally unique across sequential calls.
          * Callers that ignore the return value are unaffected (additive).
          *
-         * Change detection (spec §3.4): a change-filtered view needs a "since"
+         * Change detection: a change-filtered view needs a "since"
          * tick -- SystemContext::ParallelForEach calls the Tick-taking overload
          * below; this one is compile-time refused on such a view.
          */
@@ -498,7 +498,7 @@ namespace Astra
                 // No required enableable filter: entity count is unaffected by
                 // disabled bits (optional filtering never removes entities), so
                 // this is the pre-existing sum (invariant 1). A view naming a Universal
-                // type is on the storage path: a suspended Universal (spec s4.4) holds
+                // type is on the storage path: a suspended Universal holds
                 // for no entity, so the plain entity count would overcount.
                 for (Archetype* archetype : m_archetypes)
                 {
@@ -544,7 +544,7 @@ namespace Astra
         ASTRA_FORCEINLINE Iterator begin()
         {
             static_assert(!HasChangeFilter, "Changed<T>/Added<T> views are iteration-only this stage: Size/Empty/Contains/Get/Single/range-for need a tick; use ForEach(ctx, fn) or Since(tick).ForEach(fn)");
-            // Ruling I: ViewIterator yields plain T&, which cannot mark a change-
+            // ViewIterator yields plain T&, which cannot mark a change-
             // tracked entity's `changed` tick -- every write through range-for would
             // be an exact-tier false negative. Refuse at compile time (same precedent
             // as the enableable filter below); teaching the iterator to yield Mut<T>
@@ -589,7 +589,7 @@ namespace Astra
         ASTRA_FORCEINLINE ViewSentinel end() const noexcept
         {
             static_assert(!HasChangeFilter, "Changed<T>/Added<T> views are iteration-only this stage: Size/Empty/Contains/Get/Single/range-for need a tick; use ForEach(ctx, fn) or Since(tick).ForEach(fn)");
-            // See begin() (Ruling I): the iterator cannot mark a tracked entity.
+            // See begin(): the iterator cannot mark a tracked entity.
             static_assert(!HasTrackedYield,
                 "range-for over a change-tracked component requested non-const is not supported: the iterator yields T& "
                 "and cannot mark the entity's changed tick. Use ForEach(fn) (yields Mut<T>), or request `const T` for a read-only walk.");
@@ -649,7 +649,7 @@ namespace Astra
             }
             if constexpr (Detail::IsMutableYield<O> && IsChangeTrackedV<O>)
             {
-                // Plan deviation 5: a present non-const tracked optional is a raw O*,
+                // A present non-const tracked optional is a raw O*,
                 // so it marks the entity unconditionally (see MarkTrackedOptional).
                 const int col = rec->archetype->GetColumnMeta().idToColumn[TypeID<Bare>::Value()];
                 rec->chunk->GetTicks(col)[rec->location.GetEntityIndex()].changed = m_archetypeManager->CurrentTick();
@@ -710,7 +710,7 @@ namespace Astra
             const EntityRecord* rec = VisibleRecord(e);
             if (!rec) ASTRA_UNLIKELY
                 return Result<AccessTuple, QueryError>::Err(QueryError::NotMatched);
-            // Coarse change-detection stamp (spec §3.3): a non-const request is a
+            // Coarse change-detection stamp: a non-const request is a
             // write, so stamp the entity's chunk for every non-const yielded column
             // that is present. All-const request: compiles to nothing.
             StampForGet(rec, std::make_index_sequence<std::tuple_size_v<OptionalTypes>>{});
@@ -726,7 +726,7 @@ namespace Astra
          * otherwise Ok(Get(the one match)). Non-const because it reuses the
          * ForEach walk (which calls EnsureArchetypes()).
          *
-         * Change detection (spec §3.3 row 2, Ruling E): a non-const requested
+         * Change detection: a non-const requested
          * component stamps the returned entity's chunk (and a change-tracked one
          * comes back as Mut<T>, marking on use) -- exactly Get()'s behaviour, because
          * the one match is materialised through Get(). Only the RETURNED entity's
@@ -826,7 +826,7 @@ namespace Astra
         }
 
         // Archetype-level match against the plan's runtime masks: QueryBuilder::Matches
-        // with the Sparse/Universal members taken out (spec s6.1).
+        // with the Sparse/Universal members taken out.
         ASTRA_NODISCARD bool MatchesArchetype(const ComponentMask& mask) const
         {
             if (!mask.HasAll(m_matchRequired))
@@ -838,7 +838,7 @@ namespace Astra
 
         // One resolved store per plan type (the storage path, below, resolves them). Refreshed
         // on the walking thread before any chunk is visited and before any parallel dispatch:
-        // slots are acquired lazily (s3.2), so a sparse set may appear after the view was
+        // slots are acquired lazily, so a sparse set may appear after the view was
         // built. Workers only read.
         struct StoreRef
         {
@@ -848,15 +848,15 @@ namespace Astra
         };
         using StoreArray = std::array<StoreRef, NPlanSlots>;
 
-        // Verdict of one Any/OneOf group (spec s6.3): how many members are KNOWN to be held --
+        // Verdict of one Any/OneOf group: how many members are KNOWN to be held --
         // Table members in the archetype mask, plus, at chunk level, every Universal member
         // whose column is live (a live column holds every entity; a suspended one, after a
-        // module unload, none: spec s4.4) -- and whether Sparse members leave the rest to a
+        // module unload, none) -- and whether Sparse members leave the rest to a
         // per-entity test. For a pure-Table group this is exactly QueryBuilder's mask test.
         // At archetype level (`st == nullptr`) the Universal members are only COUNTED as
         // undecided (`universal`): the cached archetype list must not depend on a column's
         // state, which a module unload or a refill changes without an archetype event, so it
-        // keeps every archetype that could match and the chunk filter decides (final review M3).
+        // keeps every archetype that could match and the chunk filter decides.
         struct GroupVerdict { uint32_t known = 0; uint32_t universal = 0; bool hasSparse = false; };
 
         template<typename T>
@@ -1030,7 +1030,7 @@ namespace Astra
 
         // The one archetype walk behind ForEach (Stamp=true) and the internal
         // unstamped pass (Stamp=false: Single()'s count/locate, which is not a
-        // write -- Ruling E / spec §3.3 row 2). Mirrors Archetype::ForEachBody so the
+        // write). Mirrors Archetype::ForEachBody so the
         // stamped and unstamped walks cannot drift; with Stamp=false no stamp code
         // is instantiated anywhere below. `since` is the change-filter tick
         // (Changed<T>/Added<T> chunk reject); ignored by a view without one.
@@ -1050,7 +1050,7 @@ namespace Astra
             const uint32_t debugStartStructuralChangeCounter =
                 m_archetypeManager->m_structuralChangeCounter.load(std::memory_order_acquire);
             // Sparse adds/removes never touch the archetype set, so they have their own
-            // counter (Task 16); a sparse change inside the walk is reported like a table one.
+            // counter; a sparse change inside the walk is reported like a table one.
             const uint32_t debugStartSparseCounter = m_archetypeManager->GetSparseStructuralCounter();
 #endif
 
@@ -1061,7 +1061,7 @@ namespace Astra
             bool walked = false;
             if constexpr (HasSparseArg)
             {
-                // s6.2: no Table-kind required argument and a required Sparse one => the
+                // No Table-kind required argument and a required Sparse one => the
                 // smallest required set drives; an empty required set matches nothing.
                 const SparseDriver d = PickSparseDriver();
                 if (d.empty)
@@ -1296,7 +1296,7 @@ namespace Astra
             }
         }
 
-        // ============ Change-tracked yield (spec §3.3, instantiated only when HasTrackedYield) ============
+        // ============ Change-tracked yield (instantiated only when HasTrackedYield) ============
         // Everything below the untracked branch of the two invoke helpers exists ONLY
         // for a view that yields a non-const change-tracked component; every other
         // view instantiates the pre-existing loop body byte for byte.
@@ -1319,7 +1319,7 @@ namespace Astra
                 return RequiredElement(std::get<K>(reqPtrs), i);
         }
 
-        // Plan deviation 5: a PRESENT non-const change-tracked optional is yielded as
+        // A PRESENT non-const change-tracked optional is yielded as
         // a raw O* (no conversion hook to mark through), so it marks the entity
         // unconditionally. `opt` holds the pointers about to be handed out for entity
         // i -- the chunk base pointers on the unfiltered path, the per-entity pointers
@@ -1360,8 +1360,7 @@ namespace Astra
         }
 
         // `Stamp` mirrors the chunk loops' parameter: with Stamp=false (Single()'s
-        // count/locate pass -- Ruling E, extended to the exact tier) the deviation-5
-        // optional mark is not instantiated either; a Mut<T> handed to the counting
+        // count/locate pass) the optional mark is not instantiated either; a Mut<T> handed to the counting
         // lambda is never touched, so required yields need no gate.
         template<bool Stamp, typename EntitiesVec, typename ReqTuple, typename OptTuple, typename Func, size_t... ReqIs, size_t... OptIs>
         ASTRA_FORCEINLINE void InvokeEntityCallback(const EntitiesVec& entities, const ReqTuple& reqPtrs, const OptTuple& optPtrs,
@@ -1392,7 +1391,7 @@ namespace Astra
             }
         }
 
-        // ============ Enableable-components filtered iteration (spec §5) ============
+        // ============ Enableable-components filtered iteration ============
         // Everything below is instantiated ONLY when HasEnabledFilter is true (the
         // callers gate it with `if constexpr`); an unfiltered view never sees it.
 
@@ -1454,7 +1453,7 @@ namespace Astra
             return base ? &base[i] : static_cast<OptT*>(nullptr);
         }
 
-        // Same `Stamp` gate as InvokeEntityCallback (Ruling E, extended).
+        // Same `Stamp` gate as InvokeEntityCallback (see Single()).
         template<bool Stamp, typename EntitiesVec, typename ReqTuple, typename OptTuple, typename Func, size_t... ReqIs, size_t... OptIs>
         ASTRA_FORCEINLINE void InvokeEntityCallbackFiltered(const EntitiesVec& entities, const ReqTuple& reqPtrs, const OptTuple& optPtrs,
                                                             size_t begin, size_t end, ArchetypeChunk* chunk, const ArchetypeColumnMeta& cm,
@@ -1485,7 +1484,7 @@ namespace Astra
             }
         }
 
-        // ============ Change-detection chunk reject (spec §3.4, instantiated only when HasChangeFilter) ============
+        // ============ Change-detection chunk reject (instantiated only when HasChangeFilter) ============
 
         // True iff every T in the tuple has a column version newer than `since` in
         // this chunk. Empty tuple => true (the fold's identity), which is why the
@@ -1502,9 +1501,9 @@ namespace Astra
                 && AllNewer(chunk, cm, since, static_cast<AddedTypes*>(nullptr));
         }
 
-        // ============ Change-detection per-entity tier (spec §3.4 step 3, instantiated only when HasTrackedChangeTerm) ============
+        // ============ Change-detection per-entity tier (instantiated only when HasTrackedChangeTerm) ============
 
-        // Per-entity tier (spec §3.4 step 3): for one tracked term, set the bit of
+        // Per-entity tier: for one tracked term, set the bit of
         // every entity whose tick is NOT newer than `since`. Branchless per slot; the
         // resulting word set is unioned with the enabled-filter sets so the callback
         // is invoked in maximal runs of (enabled AND changed) entities.
@@ -1568,7 +1567,7 @@ namespace Astra
 
             if constexpr (HasChangeFilter)
             {
-                // Chunk reject first, always (spec §2.2): a chunk whose T column is not
+                // Chunk reject first, always: a chunk whose T column is not
                 // newer than `since` for ANY Changed/Added term has nothing for us.
                 // Sits BEFORE the enabled whole-chunk reject and BEFORE the coarse
                 // stamp: a rejected chunk is not "visited" and must not be stamped.
@@ -1602,13 +1601,13 @@ namespace Astra
                 return;   // Tier 2: a required column is fully disabled -> skip whole chunk
             size_t setCount = NReq;
 
-            // Per-entity change tier (spec §3.4 step 3): for every change-TRACKED
+            // Per-entity change tier: for every change-TRACKED
             // Changed<T>/Added<T> term, scan the tick column of this (version-passing)
             // chunk into an "excluded" word set (SET bit == entity fails the term) and
             // union it with the enabled sets below. Untracked terms were fully decided
             // by the chunk reject above. Deliberately AFTER the whole-chunk enabled
             // reject (an all-disabled chunk never pays the tick scan) and BEFORE the
-            // Tier-1/Tier-3 split. Not a reject: the chunk is still "visited" (Ruling B).
+            // Tier-1/Tier-3 split. Not a reject: the chunk is still "visited".
             [[maybe_unused]] SmallVector<uint64_t, 64> excluded;   // 64 inline words = 4096 slots before a heap step
             if constexpr (HasTrackedChangeTerm)
             {
@@ -1624,7 +1623,7 @@ namespace Astra
             }
 
             // Tick columns for Mut<T> / optional marks (tracked yields only); after
-            // both whole-chunk rejects, like the stamp below (Ruling B).
+            // both whole-chunk rejects, like the stamp below.
             [[maybe_unused]] EntityTicks* reqTicks[sizeof...(ReqIs) == 0 ? 1 : sizeof...(ReqIs)] = {};
             [[maybe_unused]] EntityTicks* optTicks[sizeof...(OptIs) == 0 ? 1 : sizeof...(OptIs)] = {};
             if constexpr (HasTrackedYield)
@@ -1659,7 +1658,7 @@ namespace Astra
                 });
         }
 
-        // ================= Storage path (spec 2026-10-01 s6.3, s6.4) =================
+        // ================= Storage path =================
         // Taken by every view naming a Sparse type, and by any view whose registry
         // declares one of its types Universal (UsesStoragePath). A pure-Table view in a
         // Universal-free registry instantiates it (the dispatcher names it) but never
@@ -1690,7 +1689,7 @@ namespace Astra
             const ComponentID id = TypeID<T>::Value();
             switch (m_kinds[PlanIndex<T>])
             {
-            // Reads never create a store (RULINGS G2): a set or column that does not exist
+            // Reads never create a store: a set or column that does not exist
             // yet means no entity holds / has been given the component.
             case StorageKind::Sparse:
                 s.slot = storage->SparseSlotOf(id);
@@ -1738,7 +1737,7 @@ namespace Astra
             const uint64_t* require[MaxWordSets];
             size_t nExclude = 0;
             size_t nRequire = 0;
-            // Owned words for Any/OneOf groups whose verdict is per entity (Task 26).
+            // Owned words for Any/OneOf groups whose verdict is per entity.
             struct GroupScratch
             {
                 std::array<SmallVector<uint64_t, 16>, NGroups == 0 ? 1 : NGroups> words;
@@ -1746,7 +1745,7 @@ namespace Astra
             };
             struct NoGroupScratch {};
             [[no_unique_address]] std::conditional_t<(NGroups > 0), GroupScratch, NoGroupScratch> groups;
-            // Per-entity change tier (Task 27): SET bit == the entity fails a Changed/Added term.
+            // Per-entity change tier: SET bit == the entity fails a Changed/Added term.
             struct NoChangeScratch {};
             [[no_unique_address]] std::conditional_t<HasChangeFilter, SmallVector<uint64_t, 64>, NoChangeScratch> changeExcluded;
         };
@@ -1757,7 +1756,7 @@ namespace Astra
         bool RequirePresent(ArchetypeChunk* chunk, size_t count, ChunkFilter& f) const
         {
             if (m_kinds[PlanIndex<T>] == StorageKind::Universal)
-                return m_stores[PlanIndex<T>].universal != nullptr;   // no column == suspended (spec s4.4): no entity holds it
+                return m_stores[PlanIndex<T>].universal != nullptr;   // no column == suspended: no entity holds it
             const StoreRef& s = m_stores[PlanIndex<T>];
             if (s.slot < 0)
                 return false;
@@ -1893,7 +1892,7 @@ namespace Astra
             switch (m_kinds[PlanIndex<T>])
             {
             case StorageKind::Table:     return rec->archetype->GetMask().Test(TypeID<std::remove_const_t<T>>::Value());
-            case StorageKind::Universal: return st[PlanIndex<T>].universal && st[PlanIndex<T>].universal->Get(e);   // live slot (suspended after a module unload, spec s4.4)
+            case StorageKind::Universal: return st[PlanIndex<T>].universal && st[PlanIndex<T>].universal->Get(e);   // live slot (suspended after a module unload)
             case StorageKind::Sparse:
             {
                 const StoreRef& s = st[PlanIndex<T>];
@@ -1948,8 +1947,8 @@ namespace Astra
         }
 
         // One Changed/Added term for one entity: the chunk tier and the per-entity tier
-        // of VisitChunkStorage folded together (Task 27's table of sources). `Par`: the
-        // shared version locations are read with relaxed atomic loads (RULINGS Task 28).
+        // of VisitChunkStorage folded together (a table of sources). `Par`: the
+        // shared version locations are read with relaxed atomic loads.
         template<bool UseAdded, bool Par, typename T>
         ASTRA_NODISCARD bool EntityChangeTermPasses(const EntityRecord* rec, Entity e, const StoreArray& st, Tick since) const
         {
@@ -1987,9 +1986,9 @@ namespace Astra
             return true;
         }
 
-        // Every per-entity constraint (spec s6.2). The caller has already checked the
+        // Every per-entity constraint. The caller has already checked the
         // record's archetype with MatchesArchetype. Used by the sparse-driven walk and by
-        // Get()/Contains() (Task 29).
+        // Get()/Contains().
         template<bool Par = false>
         ASTRA_NODISCARD bool EntityPasses(const EntityRecord* rec, Entity e, const StoreArray& st, [[maybe_unused]] Tick since) const
         {
@@ -1997,7 +1996,7 @@ namespace Astra
             if (m_anyUniversal) ASTRA_UNLIKELY
             {
                 // A Universal term holds only for an entity whose column slot is live
-                // (a suspended Universal after a module unload holds for none, spec s4.4).
+                // (a suspended Universal after a module unload holds for none).
                 [&]<typename... Ts>(std::tuple<Ts...>*)
                 {
                     ((ok = ok && (m_kinds[PlanIndex<std::remove_const_t<Ts>>] != StorageKind::Universal
@@ -2033,8 +2032,8 @@ namespace Astra
             return ok;
         }
 
-        // ---- Sparse-driven walk (spec s6.2) ----
-        static constexpr size_t SPARSE_WORK_ITEM = 1024;   // dense entries per parallel work item (s6.5)
+        // ---- Sparse-driven walk ----
+        static constexpr size_t SPARSE_WORK_ITEM = 1024;   // dense entries per parallel work item
 
         // The required Sparse set with the fewest members, when no Table-kind argument is
         // required. `empty`: a required Sparse type has no member at all (nothing matches).
@@ -2098,7 +2097,7 @@ namespace Astra
 
         // Dense range [lo, hi) of the driving set. Index-based, re-reading Size() and
         // Entities() every step: a sparse add/remove made inside the callback (refused by
-        // the Debug guard, s4.3) may swap-and-pop or reallocate the dense arrays, and this
+        // the Debug guard) may swap-and-pop or reallocate the dense arrays, and this
         // walk never holds a pointer across a call.
         template<bool Stamp, bool Par = false, typename Func>
         void VisitSparseRange(SparseSet* set, size_t lo, size_t hi, Func& func, Tick now, Tick since)
@@ -2112,7 +2111,7 @@ namespace Astra
         // Sparse-driven ParallelForEach: fixed SPARSE_WORK_ITEM dense ranges. Each entity
         // owns its own slot in every store, so workers write disjoint elements; the
         // locations several workers share (chunk column versions, the coarse version slot,
-        // Universal page versions) use relaxed atomic_ref stores (Par, RULINGS Task 28).
+        // Universal page versions) use relaxed atomic_ref stores (Par).
         template<typename Func>
         void ParallelSparseDriven(SparseSet* set, Func& adapted, Tick since)
         {
@@ -2172,7 +2171,7 @@ namespace Astra
 
         // Enabled-only filter of one required enableable T (IncludeDisabled opts out
         // upstream): the column's disabled words for Table, the chunk's disabled MIRROR
-        // (P3) for Sparse/Universal. False when every entity of the chunk is disabled.
+        // for Sparse/Universal. False when every entity of the chunk is disabled.
         template<typename T>
         bool ExcludeDisabled(ArchetypeChunk* chunk, const ArchetypeColumnMeta& cm, size_t count, ChunkFilter& f) const
         {
@@ -2206,7 +2205,7 @@ namespace Astra
         }
 
         // Not<U> on a Universal U: while U's column exists every live entity holds it (the
-        // column is always filled for all of them, s4.4), so nothing matches. With no column
+        // column is always filled for all of them), so nothing matches. With no column
         // (U suspended after a module unload) no entity holds U, so Not<U> matches all,
         // consistent with HasComponent == false. Decided per walk from the resolved stores,
         // never cached with the archetype list.
@@ -2268,7 +2267,7 @@ namespace Astra
             return pass;
         }
 
-        // ---- Changed<T> / Added<T> on the storage path (spec s6.3) ----
+        // ---- Changed<T> / Added<T> on the storage path ----
         // Chunk tier of one term: a Table term rejects on its column version, an
         // untracked Sparse term on the per-component coarse version (the source
         // Registry::IsChanged reads). Tracked Sparse and Universal terms are decided per
@@ -2357,13 +2356,13 @@ namespace Astra
             (ExcludeNotNewerStorage<UseAdded, Par, Ts>(chunk, cm, count, since, excluded, anyExcluded), ...);
         }
 
-        // ---- Fetching (spec s6.4) ----
+        // ---- Fetching ----
         // Per-chunk element source of one yielded type; At() is the per-entity fetch.
         // The Table-vs-Sparse choice is made at COMPILE TIME from the trait (a Table
         // type reads base[i], a Sparse type the set's dense element by entity), so
         // neither pays a per-entity kind test. Universal is a per-chunk flag: a type
         // declared Universal in this registry reads its slot-indexed page element
-        // through a page cursor (RULINGS Task 24: one loop-invariant branch accepted).
+        // through a page cursor (one loop-invariant branch accepted).
         template<typename T>
         struct Fetch
         {
@@ -2399,7 +2398,7 @@ namespace Astra
 
             // Optional yield: null when absent, or disabled under an enableable T. An
             // Optional TAG yields null, the pre-existing ForEach behaviour for Table tags
-            // (their column base is null), kept for parity (D2).
+            // (their column base is null), kept for parity.
             ASTRA_FORCEINLINE Bare* OptionalAt([[maybe_unused]] Entity e, [[maybe_unused]] size_t i) noexcept
             {
                 if constexpr (std::is_empty_v<Bare>)
@@ -2462,7 +2461,7 @@ namespace Astra
         }
 
         // Coarse stamp of the non-const TABLE-kind yields present on this archetype.
-        // Sparse/Universal elements have no chunk column; Task 25 stamps their stores.
+        // Sparse/Universal elements have no chunk column; their stores are stamped separately.
         template<typename T, bool Par>
         ASTRA_FORCEINLINE void StampTableYield([[maybe_unused]] ArchetypeChunk* chunk, [[maybe_unused]] const ArchetypeColumnMeta& cm,
                                                [[maybe_unused]] Tick now) const
@@ -2485,13 +2484,13 @@ namespace Astra
             (StampTableYield<std::tuple_element_t<OptIs, OptionalTypes>, Par>(chunk, cm, now), ...);
         }
 
-        // ---- Write stamps for Sparse/Universal yields (spec s6.4) ----
+        // ---- Write stamps for Sparse/Universal yields ----
         // Mut<T> marks the element's own ticks (TicksFor). The helpers below stamp the
         // sources Registry::IsChanged reads for the NON-tracked and raw-pointer yields.
 
         // Coarse write stamp of a non-const UNTRACKED Sparse yield: the per-component
-        // version IsChanged reads for untracked Sparse (Task 20), once per visited chunk
-        // -- the Table column stamp's twin. SHARED LOCATION (Task 28 atomic_ref pass):
+        // version IsChanged reads for untracked Sparse, once per visited chunk
+        // -- the Table column stamp's twin. SHARED LOCATION (atomic_ref access):
         // ComponentStorage's coarse slot for this component.
         // `Gated` (Optional yields): stamp only when this chunk holds the type -- Table
         // parity, where an Optional absent from the archetype has no column to stamp.
@@ -2522,7 +2521,7 @@ namespace Astra
 
         // The "stamp a visit" helper: everything a visited (not whole-chunk-rejected)
         // chunk stamps once -- the Table column versions and the untracked-Sparse coarse
-        // versions. Tasks 28 and 29 call this instead of repeating the folds.
+        // versions. Callers use this instead of repeating the folds.
         template<bool Par = false, size_t... ReqIs, size_t... OptIs>
         ASTRA_FORCEINLINE void StampVisit(ArchetypeChunk* chunk, const ArchetypeColumnMeta& cm, Tick now,
                                           std::index_sequence<ReqIs...> reqSeq, std::index_sequence<OptIs...> optSeq) const
@@ -2535,7 +2534,7 @@ namespace Astra
 
         // Per-entity write stamp of a non-const UNTRACKED Universal required yield: its
         // page version, the per-entity twin of the column stamp. A tracked one is handed
-        // out as Mut<T>, which marks on use. SHARED LOCATION (Task 28 atomic_ref pass):
+        // out as Mut<T>, which marks on use. SHARED LOCATION (atomic_ref access):
         // the Universal page version.
         template<typename T, bool Par, typename F>
         ASTRA_FORCEINLINE void StampRequiredStore([[maybe_unused]] F& f, [[maybe_unused]] Entity e, [[maybe_unused]] Tick now) const noexcept
@@ -2547,9 +2546,9 @@ namespace Astra
             }
         }
 
-        // A PRESENT non-const Optional (plan deviation 5: a tracked one is yielded as a
+        // A PRESENT non-const Optional (a tracked one is yielded as a
         // raw pointer, so it marks unconditionally, for every kind); an untracked
-        // Universal one bumps its page (SHARED LOCATION, Task 28). Untracked Sparse:
+        // Universal one bumps its page (SHARED LOCATION). Untracked Sparse:
         // StampSparseCoarse; untracked Table: the chunk column stamp. `present` is the
         // pointer about to be handed out (null when absent or disabled).
         template<typename T, bool Par, typename F>
@@ -2620,13 +2619,13 @@ namespace Astra
         template<typename Tup> struct ElementPtrsOf;
         template<typename... Ts> struct ElementPtrsOf<std::tuple<Ts...>> { using type = std::tuple<std::remove_const_t<Ts>*...>; };
 
-        // The per-entity fetch + stamp sequence, written ONCE (G3): At -> removed-element skip
+        // The per-entity fetch + stamp sequence, written ONCE: At -> removed-element skip
         // -> OptionalAt -> required stamps -> optional stamps. A required element missing HERE
-        // was removed by a structural change made inside this walk (the Debug guard reports it,
-        // s4.3, Task 25): the entity is skipped, never dereferenced, and false is returned. The
-        // order is load-bearing (Ruling B stamps, Task 25 skip, Task 28 Par stamps). It takes no
+        // was removed by a structural change made inside this walk (the Debug guard reports it):
+        // the entity is skipped, never dereferenced, and false is returned. The
+        // order is load-bearing (stamps, then skip, then Par stamps). It takes no
         // functor on purpose: force-inlining a helper that receives the user's lambda is what
-        // blew MSVC's inlining budget (Task 42 fix 2), so each caller keeps its own yield + call.
+        // blew MSVC's inlining budget, so each caller keeps its own yield + call.
         template<bool Stamp, bool Par, typename ReqTuple, typename OptTuple, typename ReqPtrs, typename OptPtrs, size_t... ReqIs, size_t... OptIs>
         ASTRA_FORCEINLINE bool FetchAndStampEntity(Entity e, size_t i, ReqTuple& req, OptTuple& opt, [[maybe_unused]] Tick now,
                                                    ReqPtrs& rp, OptPtrs& op,
@@ -2666,7 +2665,7 @@ namespace Astra
         // Split so that NO out-of-line function ever receives the user's functor. A pure-Table
         // view instantiates this as its cold `m_anyUniversal` branch; if a callee took the
         // user's lambda, the lambda's by-reference captures would escape for the WHOLE caller
-        // and stay in memory in the hot Table loop too (Task 42 fix 2: a `[&counter]` ForEach
+        // and stay in memory in the hot Table loop too (a `[&counter]` ForEach
         // lambda paid +13..17 % for exactly that, BM_IterateTwoComponentsHalf). So the
         // per-chunk setup and the per-entity fetch + stamp are out of line and see only the
         // walk state, and the inlined part is just the loop that yields and calls `func` --
@@ -2721,7 +2720,7 @@ namespace Astra
             if constexpr (HasChangeFilter)
             {
                 // Per-entity change tier, unioned into the exclude sets (not a reject: the
-                // chunk is still visited, Ruling B).
+                // chunk is still visited).
                 f.changeExcluded.assign((count + 63) >> 6, 0ull);
                 bool anyExcluded = false;
                 BuildChangeExcludedStorage<false, Par>(chunk, cm, count, since, f.changeExcluded.data(), anyExcluded, static_cast<ChangedTypes*>(nullptr));
@@ -2733,7 +2732,7 @@ namespace Astra
                 }
             }
 
-            // Coarse stamp after every whole-chunk reject (Ruling B: a skipped chunk is
+            // Coarse stamp after every whole-chunk reject (a skipped chunk is
             // not "visited" and must not be stamped).
             if constexpr (Stamp)
                 StampVisit<Par>(chunk, cm, now, reqSeq, optSeq);
@@ -2789,7 +2788,7 @@ namespace Astra
             }
         }
 
-        // The storage-path chunk visit of a view with a Sparse argument (Task 42 fix 4). Such a
+        // The storage-path chunk visit of a view with a Sparse argument. Such a
         // view never instantiates the Table loop, so there is no hot Table loop for an escaping
         // capture to poison, and this visit IS its hot path: the per-entity fetch + stamp runs
         // inline (InvokeStorageEntity -> FetchAndStampEntity, the sequence the split visit's
@@ -2813,7 +2812,7 @@ namespace Astra
             }
         }
 
-        // ---- Random access (spec s6.5): Get / Single / Contains ----
+        // ---- Random access: Get / Single / Contains ----
 
         // The record iff `e` is alive, matches at archetype level, and passes every
         // per-entity constraint. `st` receives the stores the caller then fetches through.
@@ -2869,7 +2868,7 @@ namespace Astra
         }
 
         // Get() on the storage path: visibility per entity, the same write stamps a
-        // ForEach visit applies (a non-const request is a write, spec s3.3), Mut<T> for
+        // ForEach visit applies (a non-const request is a write), Mut<T> for
         // tracked elements.
         template<size_t... ReqIs, size_t... OptIs>
         Result<AccessTuple, QueryError> GetStorageImpl(Entity e, std::index_sequence<ReqIs...> reqSeq, std::index_sequence<OptIs...> optSeq) const
@@ -2883,7 +2882,7 @@ namespace Astra
             const size_t i = rec->location.GetEntityIndex();
             const Tick now = m_archetypeManager->CurrentTick();
 
-            StampVisit<false>(chunk, cm, now, reqSeq, optSeq);   // Task 25's shared stamp block
+            StampVisit<false>(chunk, cm, now, reqSeq, optSeq);   // the shared stamp block
             std::tuple<Fetch<std::tuple_element_t<ReqIs, RequiredTypes>>...> req{
                 MakeFetch<std::tuple_element_t<ReqIs, RequiredTypes>>(chunk, cm, st)... };
             std::tuple<Fetch<std::tuple_element_t<OptIs, OptionalTypes>>...> opt{
@@ -2898,7 +2897,7 @@ namespace Astra
                 static_cast<std::tuple_element_t<OptIs, OptionalTypes>*>(std::get<OptIs>(op))... });
         }
 
-        // ---- Range-for hooks (spec s6.5) ----
+        // ---- Range-for hooks ----
 
         // Step one entity at a time when a non-empty yielded component lives in a store.
         ASTRA_NODISCARD bool IterPerEntity() const noexcept
@@ -3022,7 +3021,7 @@ namespace Astra
         uint32_t m_lastGeneration = 0;
         uint32_t m_lastRemovalCounter = 0;
 
-        // Storage plan (spec 2026-10-01 s6.1), built once by BuildStoragePlan().
+        // Storage plan, built once by BuildStoragePlan().
         std::array<StorageKind, NPlanSlots> m_kinds{};
         ComponentMask m_matchRequired{};   // Table-kind required | With | Changed | Added
         ComponentMask m_matchExcluded{};   // Table-kind Not<>

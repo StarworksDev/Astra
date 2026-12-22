@@ -212,8 +212,7 @@ namespace Astra
     // module's first TypeID<T>::Value() / Registry use. Passing nullptr
     // uninstalls (reverts to DefaultTypeContext) and performs no drain.
     // `residency` is stamped on this module's identity FIRST, so the drained
-    // baselines are pinned iff this module never unmaps (spec 2026-09-09
-    // §3.1). Declare it once, before any registration in this module.
+    // baselines are pinned iff this module never unmaps. Declare it once, before any registration in this module.
     // Not noexcept: drained registration callbacks may allocate.
     inline void SetTypeContext(TypeContext* ctx, ModuleResidency residency = ModuleResidency::Transient)
     {

@@ -97,7 +97,7 @@ namespace Astra
     template<typename T>
     inline constexpr bool HasSystemTraits_v = HasSystemTraits<T>::value;
     
-    // NOTE (Task 2): a void(SystemContext&) callable has an operator() and is
+    // NOTE: a void(SystemContext&) callable has an operator() and is
     // NOT invocable with Registry&, so without the trailing !ContextSystem<T>
     // clause it would satisfy LambdaLike and be misrouted into the
     // view-lambda ExtractAndExecute path below (which expects

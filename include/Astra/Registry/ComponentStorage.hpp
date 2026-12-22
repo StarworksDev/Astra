@@ -27,17 +27,17 @@ namespace Astra
     class BinaryReader;
     class Registry;
 
-    // ============ Storage policies: the per-registry owner (spec 2026-10-01 s4) ============
+    // ============ Storage policies: the per-registry owner ============
     //
     // ComponentStorage sits beside ArchetypeManager inside a Registry. It answers "where does
     // component `id` live in THIS registry" (KindOf), owns the per-registry sparse-slot table
-    // (s3.2: a Sparse component -- or an enableable Universal one, s5.1 -- gets a dense slot in
+    // (a Sparse component -- or an enableable Universal one -- gets a dense slot in
     // [0, MAX_SPARSE_COMPONENTS) the first time this registry stores it; slot spaces are per
     // registry, so a shared ComponentRegistry couples nothing), and keeps the registry's
     // universal declarations. The sparse sets and universal columns are added on top of this
     // class (Registry/SparseSet.hpp, Registry/UniversalColumn.hpp).
 
-    // Universal-component initializer (spec s3.2, s4.2): runs once per entity AFTER its slot
+    // Universal-component initializer: runs once per entity AFTER its slot
     // was default-constructed, and ONLY when the creator supplied no value.
     using UniversalInitFn = void (*)(Entity entity, void* component, void* user);
 
@@ -100,9 +100,9 @@ namespace Astra
         }
 
         // Assigns `id` the LOWEST free slot on first use; idempotent afterwards. Callers pass a
-        // Sparse component, or an enableable Universal one (its disabled mirror, spec s5.1) --
+        // Sparse component, or an enableable Universal one (its disabled mirror) --
         // the kind is deliberately not checked here. Exhausting the cap is a registration-time
-        // assert + refusal (spec s3.2): Debug asserts, every config returns -1 and the caller's
+        // assert + refusal: Debug asserts, every config returns -1 and the caller's
         // add then fails.
         int AcquireSparseSlot(ComponentID id)
         {
@@ -113,7 +113,7 @@ namespace Astra
             if (m_usedSlots >= MAX_SPARSE_COMPONENTS) ASTRA_UNLIKELY
             {
                 ASTRA_ASSERT(m_usedSlots < MAX_SPARSE_COMPONENTS,
-                    "Sparse slot cap exhausted: raise ASTRA_MAX_SPARSE_COMPONENTS (spec 2026-10-01 s3.2)");
+                    "Sparse slot cap exhausted: raise ASTRA_MAX_SPARSE_COMPONENTS");
                 ASTRA_LOG_ERROR("Astra: Sparse component slot cap exhausted -- this Sparse component is refused and will not be stored; raise ASTRA_MAX_SPARSE_COMPONENTS.");
                 return -1;
             }
@@ -147,7 +147,7 @@ namespace Astra
 
         ASTRA_NODISCARD const std::vector<UniversalSpec>& UniversalSpecs() const noexcept { return m_universal; }
 
-        // ================= Universal columns (spec 2026-10-01 s4.2) =================
+        // ================= Universal columns =================
 
         // Every store stamps change ticks from the owning ArchetypeManager's counter.
         // The Registry sets this at construction and again in LoadInternal (a Load
@@ -165,7 +165,7 @@ namespace Astra
         ASTRA_NODISCARD bool HasUniversals() const noexcept { return !m_universal.empty(); }
 
         // Mask-only: is `id` declared universal in this registry. Reads no descriptor, so a
-        // Table-trait Get/Has can decide its routing without touching the registry (G4).
+        // Table-trait Get/Has can decide its routing without touching the registry.
         ASTRA_NODISCARD bool IsDeclaredUniversal(ComponentID id) const noexcept
         {
             return id < MAX_COMPONENTS && m_universalMask.Test(id);
@@ -176,7 +176,7 @@ namespace Astra
         // one predictable branch).
         ASTRA_NODISCARD bool HasAnyStore() const noexcept { return m_storeCount != 0; }
 
-        // Format v6 block (spec s8.2). Serialize is defined in ComponentStorageSerialization.hpp;
+        // Format v6 block. Serialize is defined in ComponentStorageSerialization.hpp;
         // Deserialize out of line after class Registry (its body needs the complete Registry).
         // On refusal it returns false and, when `error` is given, says why: UnknownComponent
         // for an unregistered hash, CorruptedData (or the reader's own error) for malformed data.
@@ -209,7 +209,7 @@ namespace Astra
             return owned.get();
         }
 
-        // Spec s4.2. Construction order for one freshly placed entity:
+        // Construction order for one freshly placed entity:
         //   (1) every universal the caller did NOT supply is default-constructed;
         //   (2) the registry's init runs for exactly those, never over a supplied value.
         // A supplied value was already move-constructed by the caller (ConstructMove)
@@ -241,16 +241,16 @@ namespace Astra
             }
         }
 
-        // ================= Sparse sets (spec 2026-10-01 s4.1) =================
+        // ================= Sparse sets =================
 
-        // Lookup without creation. Every read path uses this (RULINGS G2).
+        // Lookup without creation. Every read path uses this.
         ASTRA_NODISCARD SparseSet* FindSparse(ComponentID id) const noexcept
         {
             return id < MAX_COMPONENTS ? m_sparseSets[id].get() : nullptr;
         }
 
         // The set for a Sparse-kind id. It is created on first use, which acquires the
-        // id's sparse slot (spec s3.2). Returns nullptr for any other kind, for an
+        // id's sparse slot. Returns nullptr for any other kind, for an
         // unregistered id, and once ASTRA_MAX_SPARSE_COMPONENTS slots are taken
         // (AcquireSparseSlot asserts in Debug). The caller then refuses the component,
         // so Release never silently writes it elsewhere. Insert-path only.
@@ -274,14 +274,14 @@ namespace Astra
             return owned.get();
         }
 
-        // Destroy walk (spec s7.3). Called after EntityDestroyed and BEFORE the archetype
+        // Destroy walk. Called after EntityDestroyed and BEFORE the archetype
         // swap-remove (whose SwapRemoveSparseBits fixes the chunk bits). The chunk's
-        // presence blocks name exactly the sparse sets holding `e` (P1), so destroy costs
+        // presence blocks name exactly the sparse sets holding `e`, so destroy costs
         // O(blocks in the chunk), not O(sparse components). Then e's slot is destructed
         // in every universal column. Non-creating lookups: a destroy never builds a store,
         // and a slot/column released by a module unload is skipped. No ComponentRemoved.
         // Returns true when at least one SPARSE membership was erased: the caller bumps
-        // the sparse structural counter on that, never for a bystander (spec s4.3 parity).
+        // the sparse structural counter on that, never for a bystander.
         bool OnEntityDestroyed(Entity e, ArchetypeChunk& chunk, size_t index)
         {
             bool erasedSparse = false;
@@ -298,7 +298,7 @@ namespace Astra
             return erasedSparse;
         }
 
-        // Registry::Clear (spec s7.3): destroys every element IN PLACE (cached Views stay
+        // Registry::Clear: destroys every element IN PLACE (cached Views stay
         // valid). The columns, their descriptors and the specs survive, and so do the
         // sparse-slot assignments.
         void Clear()
@@ -307,10 +307,10 @@ namespace Astra
                 if (UniversalColumn* column = FindUniversal(spec.id))
                     column->Clear();
             for (ComponentID id : m_sparseIds)
-                m_sparseSets[id]->Clear();   // the set and its slot survive (spec s7.3)
+                m_sparseSets[id]->Clear();   // the set and its slot survive
         }
 
-        // Module unload (spec s4.4): destroy every element of `id` while the
+        // Module unload: destroy every element of `id` while the
         // departing module's code is still mapped, drop the SparseSet /
         // UniversalColumn (their by-value descriptors point into that module) and
         // free its sparse slot for reuse. The chunk presence blocks for the slot
@@ -345,13 +345,13 @@ namespace Astra
             }
         }
 
-        // Coarse change version per UNTRACKED Sparse component (spec s3.3): the analogue
+        // Coarse change version per UNTRACKED Sparse component: the analogue
         // of a Table chunk-column version, stamped on every add, mutable Get, Modified
         // and storing SetIfNeq of the component; read by IsChanged / IsAdded for an
         // untracked Sparse element. 0 == never. Survives Clear() (a version is a time,
         // not a value). SparseSet keeps no coarse tick of its own.
         // `Par`: accessed from a parallel view driver where every worker shares this slot
-        // (relaxed atomic_ref, RULINGS Task 28).
+        // (relaxed atomic_ref).
         template<bool Par = false>
         ASTRA_NODISCARD Tick CoarseVersion(ComponentID id) const noexcept
         {
@@ -374,7 +374,7 @@ namespace Astra
             }
         }
 
-        // s8.3: Table-now values read from a v6 block, applied after archetype load.
+        // Table-now values read from a v6 block, applied after archetype load.
         ASTRA_NODISCARD std::vector<StagedTableColumn>& PendingTableMigrations() noexcept { return m_pendingTable; }
 
     private:
@@ -396,6 +396,6 @@ namespace Astra
         const Tick* m_tickSource = nullptr;
         Tick m_coarseVersion[MAX_COMPONENTS]{};   // untracked-Sparse coarse change version, by id
         std::uint32_t m_storeCount = 0;   // columns + sparse sets created so far (HasAnyStore)
-        std::vector<StagedTableColumn> m_pendingTable;   // s8.3 staged Table-now values (load only)
+        std::vector<StagedTableColumn> m_pendingTable;   // staged Table-now values (load only)
     };
 }

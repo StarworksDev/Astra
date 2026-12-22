@@ -129,7 +129,7 @@ namespace Astra
         // Record-completing variant: the caller (Registry::DestroyEntity) already
         // holds the entity's VALIDATED record, so the IsValid/GetVersion re-walks
         // are skipped. The version write stays HERE -- EntityManager alone owns
-        // EntityRecord::version (W1).
+        // EntityRecord::version.
         bool Destroy(Entity entity, EntityRecord* rec) noexcept
         {
             ASTRA_ASSERT(rec == m_table.GetRecord(entity.GetID()), "record/entity mismatch");
