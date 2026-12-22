@@ -619,7 +619,7 @@ namespace Astra
             {
                 // Handing out the Mut does not mark; its first mutable use does, with
                 // the tick current at this call.
-                const int col = rec->archetype->GetColumnMeta().idToColumn[TypeID<Bare>::Value()];
+                const int col = rec->archetype->GetColumnMeta().ColumnOf(TypeID<Bare>::Value());
                 return Mut<R>(rec->archetype->template GetComponent<Bare>(rec->location),
                               rec->chunk->GetTicks(col) + rec->location.GetEntityIndex(),
                               m_archetypeManager->CurrentTick());
@@ -638,14 +638,14 @@ namespace Astra
             if constexpr (IsEnableableV<Bare>)
             {
                 const ArchetypeColumnMeta& cm = rec->archetype->GetColumnMeta();
-                if (rec->chunk->IsDisabled(cm.idToColumn[TypeID<Bare>::Value()], rec->location.GetEntityIndex()))
+                if (rec->chunk->IsDisabled(cm.ColumnOf(TypeID<Bare>::Value()), rec->location.GetEntityIndex()))
                     return nullptr;
             }
             if constexpr (Detail::IsMutableYield<O> && IsChangeTrackedV<O>)
             {
                 // Plan deviation 5: a present non-const tracked optional is a raw O*,
                 // so it marks the entity unconditionally (see MarkTrackedOptional).
-                const int col = rec->archetype->GetColumnMeta().idToColumn[TypeID<Bare>::Value()];
+                const int col = rec->archetype->GetColumnMeta().ColumnOf(TypeID<Bare>::Value());
                 rec->chunk->GetTicks(col)[rec->location.GetEntityIndex()].changed = m_archetypeManager->CurrentTick();
             }
             return rec->archetype->template GetComponent<Bare>(rec->location);
@@ -777,7 +777,7 @@ namespace Astra
             const ArchetypeColumnMeta& cm = rec->archetype->GetColumnMeta();
             const size_t idx = rec->location.GetEntityIndex();
             bool disabled = false;
-            ((disabled = disabled || rec->chunk->IsDisabled(cm.idToColumn[TypeID<Fs>::Value()], idx)), ...);
+            ((disabled = disabled || rec->chunk->IsDisabled(cm.ColumnOf(TypeID<Fs>::Value()), idx)), ...);
             return !disabled;
         }
 
@@ -1014,10 +1014,10 @@ namespace Astra
             if constexpr (AnyMutable)
             {
                 ((Detail::IsMutableYield<std::tuple_element_t<ReqIs, RequiredTypes>>
-                    ? chunk->StampColumn(cm.idToColumn[TypeID<std::remove_const_t<std::tuple_element_t<ReqIs, RequiredTypes>>>::Value()], now)
+                    ? chunk->StampColumn(cm.ColumnOf(TypeID<std::remove_const_t<std::tuple_element_t<ReqIs, RequiredTypes>>>::Value()), now)
                     : void()), ...);
                 (((Detail::IsMutableYield<std::tuple_element_t<OptIs, OptionalTypes>> && hasOptional[OptIs])
-                    ? chunk->StampColumn(cm.idToColumn[TypeID<std::remove_const_t<std::tuple_element_t<OptIs, OptionalTypes>>>::Value()], now)
+                    ? chunk->StampColumn(cm.ColumnOf(TypeID<std::remove_const_t<std::tuple_element_t<OptIs, OptionalTypes>>>::Value()), now)
                     : void()), ...);
             }
         }
@@ -1348,9 +1348,9 @@ namespace Astra
                                                           std::index_sequence<ReqIs...>, std::index_sequence<OptIs...>) noexcept
         {
             ((reqTicks[ReqIs] = (Detail::IsMutableYield<std::tuple_element_t<ReqIs, RequiredTypes>> && IsChangeTrackedV<std::tuple_element_t<ReqIs, RequiredTypes>>)
-                ? chunk->GetTicks(cm.idToColumn[TypeID<std::remove_const_t<std::tuple_element_t<ReqIs, RequiredTypes>>>::Value()]) : nullptr), ...);
+                ? chunk->GetTicks(cm.ColumnOf(TypeID<std::remove_const_t<std::tuple_element_t<ReqIs, RequiredTypes>>>::Value())) : nullptr), ...);
             ((optTicks[OptIs] = (hasOptional[OptIs] && Detail::IsMutableYield<std::tuple_element_t<OptIs, OptionalTypes>> && IsChangeTrackedV<std::tuple_element_t<OptIs, OptionalTypes>>)
-                ? chunk->GetTicks(cm.idToColumn[TypeID<std::remove_const_t<std::tuple_element_t<OptIs, OptionalTypes>>>::Value()]) : nullptr), ...);
+                ? chunk->GetTicks(cm.ColumnOf(TypeID<std::remove_const_t<std::tuple_element_t<OptIs, OptionalTypes>>>::Value())) : nullptr), ...);
         }
 
         // `Stamp` mirrors the chunk loops' parameter: with Stamp=false (Single()'s
@@ -1397,7 +1397,7 @@ namespace Astra
                                                   const uint64_t** reqWords, bool& allZero, bool& anyFull)
         {
             using T = std::tuple_element_t<F, EnabledRequiredFilter>;
-            const int col = cm.idToColumn[TypeID<T>::Value()];  // required => present, enableable => has words
+            const int col = cm.ColumnOf(TypeID<T>::Value());  // required => present, enableable => has words
             reqWords[F] = chunk->GetDisabledWords(col);
             const uint32_t dc = chunk->GetDisabledCount(col);
             if (dc == static_cast<uint32_t>(count)) anyFull = true;   // fully disabled => empty intersection
@@ -1425,7 +1425,7 @@ namespace Astra
             using OptT = std::tuple_element_t<K, OptionalTypes>;
             if constexpr (IsEnableableV<OptT>)
             {
-                if (std::get<K>(optPtrs) && chunk->GetDisabledCount(cm.idToColumn[TypeID<OptT>::Value()]) != 0)
+                if (std::get<K>(optPtrs) && chunk->GetDisabledCount(cm.ColumnOf(TypeID<OptT>::Value())) != 0)
                     allZero = false;
             }
         }
@@ -1442,7 +1442,7 @@ namespace Astra
             OptT* base = std::get<K>(optPtrs);
             if constexpr (IsEnableableV<OptT>)
             {
-                if (base && chunk->IsDisabled(cm.idToColumn[TypeID<OptT>::Value()], i))
+                if (base && chunk->IsDisabled(cm.ColumnOf(TypeID<OptT>::Value()), i))
                     return static_cast<OptT*>(nullptr);
             }
             return base ? &base[i] : static_cast<OptT*>(nullptr);
@@ -1488,7 +1488,7 @@ namespace Astra
         ASTRA_FORCEINLINE static bool AllNewer([[maybe_unused]] ArchetypeChunk* chunk, [[maybe_unused]] const ArchetypeColumnMeta& cm,
                                                [[maybe_unused]] Tick since, std::tuple<Ts...>*) noexcept
         {
-            return (IsNewer(chunk->GetColumnVersion(cm.idToColumn[TypeID<std::remove_const_t<Ts>>::Value()]), since) && ...);
+            return (IsNewer(chunk->GetColumnVersion(cm.ColumnOf(TypeID<std::remove_const_t<Ts>>::Value())), since) && ...);
         }
         ASTRA_FORCEINLINE static bool ChangeChunkPasses(ArchetypeChunk* chunk, const ArchetypeColumnMeta& cm, Tick since) noexcept
         {
@@ -1523,7 +1523,7 @@ namespace Astra
                                                     [[maybe_unused]] uint64_t* excluded, [[maybe_unused]] bool& anyExcluded, std::tuple<Ts...>*) noexcept
         {
             ((IsChangeTrackedV<Ts>
-                ? ExcludeNotNewer<UseAdded>(chunk->GetTicks(cm.idToColumn[TypeID<std::remove_const_t<Ts>>::Value()]), count, since, excluded, anyExcluded)
+                ? ExcludeNotNewer<UseAdded>(chunk->GetTicks(cm.ColumnOf(TypeID<std::remove_const_t<Ts>>::Value())), count, since, excluded, anyExcluded)
                 : void()), ...);
         }
 
@@ -1933,7 +1933,7 @@ namespace Astra
             switch (m_kinds[PlanIndex<Bare>])
             {
             case StorageKind::Table:
-                return !rec->chunk->IsDisabled(rec->archetype->GetColumnMeta().idToColumn[TypeID<Bare>::Value()],
+                return !rec->chunk->IsDisabled(rec->archetype->GetColumnMeta().ColumnOf(TypeID<Bare>::Value()),
                                                rec->location.GetEntityIndex());
             case StorageKind::Sparse:    return !(s.sparse && s.sparse->IsDisabled(e));
             case StorageKind::Universal: return !(s.universal && s.universal->IsDisabled(e));
@@ -1953,7 +1953,7 @@ namespace Astra
             {
             case StorageKind::Table:
             {
-                const int col = rec->archetype->GetColumnMeta().idToColumn[TypeID<Bare>::Value()];
+                const int col = rec->archetype->GetColumnMeta().ColumnOf(TypeID<Bare>::Value());
                 if (!IsNewer(rec->chunk->template GetColumnVersion<Par>(col), since))
                     return false;
                 if constexpr (IsChangeTrackedV<Bare>)
@@ -2175,7 +2175,7 @@ namespace Astra
             uint32_t dc = 0;
             if (m_kinds[PlanIndex<Bare>] == StorageKind::Table)
             {
-                const int col = cm.idToColumn[TypeID<Bare>::Value()];   // required => present
+                const int col = cm.ColumnOf(TypeID<Bare>::Value());   // required => present
                 dc = chunk->GetDisabledCount(col);
                 words = chunk->GetDisabledWords(col);
             }
@@ -2274,7 +2274,7 @@ namespace Astra
             switch (m_kinds[PlanIndex<Bare>])
             {
             case StorageKind::Table:
-                return IsNewer(chunk->template GetColumnVersion<Par>(cm.idToColumn[TypeID<Bare>::Value()]), since);
+                return IsNewer(chunk->template GetColumnVersion<Par>(cm.ColumnOf(TypeID<Bare>::Value())), since);
             case StorageKind::Sparse:
                 if constexpr (IsChangeTrackedV<Bare>)
                     return true;
@@ -2314,7 +2314,7 @@ namespace Astra
             {
             case StorageKind::Table:
                 if constexpr (IsChangeTrackedV<Bare>)
-                    ExcludeNotNewer<UseAdded>(chunk->GetTicks(cm.idToColumn[TypeID<Bare>::Value()]), count, since, excluded, anyExcluded);
+                    ExcludeNotNewer<UseAdded>(chunk->GetTicks(cm.ColumnOf(TypeID<Bare>::Value())), count, since, excluded, anyExcluded);
                 break;
             case StorageKind::Sparse:
                 if constexpr (IsChangeTrackedV<Bare>)
@@ -2441,7 +2441,7 @@ namespace Astra
             else
             {
                 f.chunk = chunk;
-                f.col = cm.idToColumn[TypeID<Bare>::Value()];
+                f.col = cm.ColumnOf(TypeID<Bare>::Value());
                 if constexpr (!std::is_empty_v<Bare>)
                 {
                     if (f.col >= 0)
@@ -2466,7 +2466,7 @@ namespace Astra
                 using Bare = std::remove_const_t<T>;
                 if (m_kinds[PlanIndex<Bare>] != StorageKind::Table)
                     return;
-                const int col = cm.idToColumn[TypeID<Bare>::Value()];
+                const int col = cm.ColumnOf(TypeID<Bare>::Value());
                 if (col >= 0)                                   // an Optional absent here has none
                     chunk->template StampColumn<Par>(col, now);
             }

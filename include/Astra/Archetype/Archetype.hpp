@@ -98,44 +98,7 @@ namespace Astra
         // after m_componentDescriptors is set.
         void BuildColumnMeta()
         {
-            m_columnMeta = ArchetypeColumnMeta{};   // resets idToColumn to -1, columnCount/isComplex to 0/false
-            for (const ComponentDescriptor& desc : m_componentDescriptors)
-            {
-                // A non-enableable tag has no column (idToColumn stays -1). An ENABLEABLE tag
-                // gets a BIT-ONLY column (spec 2026-10-01 s3.2): stride 0, no data region, a
-                // disabled-word region like any enableable column -- so SetEnabledByID, every
-                // view filter and every bit carry work unchanged through idToColumn.
-                if (desc.size == 0 && !desc.isEnableable) continue;
-                const uint16_t col = m_columnMeta.columnCount++;
-                m_columnMeta.columns[col] = { desc.id, static_cast<uint32_t>(desc.size), &desc };
-                if (!desc.is_trivially_copyable) m_columnMeta.isComplex = true;
-            }
-            // Guarantee ascending-by-id column order (merge-join requirement in W3). If
-            // m_componentDescriptors is already id-ascending this is a no-op; sort defensively.
-            std::sort(m_columnMeta.columns, m_columnMeta.columns + m_columnMeta.columnCount,
-                      [](const ArchetypeColumnMeta::ColumnDesc& a, const ArchetypeColumnMeta::ColumnDesc& b)
-                      { return a.id < b.id; });
-            for (uint16_t c = 0; c < m_columnMeta.columnCount; ++c)
-                m_columnMeta.idToColumn[m_columnMeta.columns[c].id] = static_cast<int16_t>(c);
-
-            // Record which columns opted into ASTRA_ENABLEABLE, in final (post-sort)
-            // ordinal order. enableableColumnCount == 0 is the zero-cost early-out the
-            // chunk carve + every preservation site takes for non-enableable archetypes.
-            m_columnMeta.enableableColumnCount = 0;
-            for (uint16_t c = 0; c < m_columnMeta.columnCount; ++c)
-            {
-                if (m_columnMeta.columns[c].descriptor->isEnableable)
-                    m_columnMeta.enableableColumns[m_columnMeta.enableableColumnCount++] = c;
-            }
-
-            // Same for AstraChangeTracked columns (Task 6): final ordinal order, so the
-            // chunk carve and every tick init/copy site share one early-out.
-            m_columnMeta.trackedColumnCount = 0;
-            for (uint16_t c = 0; c < m_columnMeta.columnCount; ++c)
-            {
-                if (m_columnMeta.columns[c].descriptor->isChangeTracked)
-                    m_columnMeta.trackedColumns[m_columnMeta.trackedColumnCount++] = c;
-            }
+            m_columnMeta = ArchetypeColumnMeta::FromDescriptors(m_componentDescriptors);
         }
 
         // Exact (non-pow2) capacity for a chunk of chunkBytes, under the same
@@ -555,7 +518,7 @@ namespace Astra
             // Chunk-run loop: claim a contiguous run of slots in the current non-full
             // chunk, hoist that chunk's typed column bases ONCE for the run, then
             // move-construct each entity's components directly through those typed
-            // pointers (no idToColumn resolution, no per-element fn-ptr indirection).
+            // pointers (no ColumnOf resolution, no per-element fn-ptr indirection).
             size_t produced = 0;
             while (produced < count)
             {
@@ -1017,7 +980,7 @@ namespace Astra
                 // column and writes nothing -- byte-identical to the earlier format.
                 for (const auto& desc : m_componentDescriptors)
                 {
-                    if (m_columnMeta.idToColumn[desc.id] < 0) continue;
+                    if (m_columnMeta.ColumnOf(desc.id) < 0) continue;
 
                     // Format v7: every column payload is prefixed with a u64 byte
                     // length (the whole WriteCompressedBlock frame in LZ4 mode) so a
@@ -1719,7 +1682,7 @@ namespace Astra
         // Extracted verbatim from Serialize()'s per-column loop body (Task 2 of
         // the LZ4 per-column compression plan, NO behavior change) so Task 3's
         // compressed-column path can reuse it. Caller guarantees desc has a column
-        // here (idToColumn >= 0): a data column, or an enableable tag's bit-only
+        // here (ColumnOf >= 0): a data column, or an enableable tag's bit-only
         // column, which writes ZERO data bytes and then its disabled section.
         void SerializeColumn(BinaryWriter& w, ArchetypeChunk* chunk, const ComponentDescriptor& desc, size_t chunkEntityCount) const
         {
@@ -1770,8 +1733,8 @@ namespace Astra
             if (desc.isEnableable)
             {
                 // An enableable tag reaches here through its bit-only column
-                // (zero data bytes above); every admitted desc has idToColumn >= 0.
-                const int col = m_columnMeta.idToColumn[desc.id];
+                // (zero data bytes above); every admitted desc has ColumnOf >= 0.
+                const int col = m_columnMeta.ColumnOf(desc.id);
                 w(chunk->GetDisabledCount(col));
 
                 const uint64_t* words = chunk->GetDisabledWords(col);
@@ -1931,7 +1894,7 @@ namespace Astra
                 {
                     // This build still stores per-entity disabled bits for the
                     // type -- apply the validated section to the live chunk.
-                    const int col = archetype->m_columnMeta.idToColumn[desc.id];
+                    const int col = archetype->m_columnMeta.ColumnOf(desc.id);
                     uint64_t* liveWords = chunk->GetDisabledWords(col);
                     std::memcpy(liveWords, diskWords.data(), wordCount * sizeof(uint64_t));
                     chunk->m_columns[col].disabledCount = diskDisabledCount;
@@ -2183,7 +2146,7 @@ namespace Astra
         {
             size_t i = 0;
             ((cols[i++] = Detail::IsMutableYield<Components>
-                ? m_columnMeta.idToColumn[TypeID<std::remove_const_t<Components>>::Value()]
+                ? m_columnMeta.ColumnOf(TypeID<std::remove_const_t<Components>>::Value())
                 : -1), ...);
         }
 

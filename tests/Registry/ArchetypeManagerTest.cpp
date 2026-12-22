@@ -1009,7 +1009,7 @@ TEST_F(ArchetypeManagerTest, WithIDFormsMatchTheTypedForms)
     EXPECT_EQ(p, manager->GetComponent<Position>(e));
     const Astra::EntityRecord* rec = manager->GetEntityRecord(e);
     ASSERT_NE(rec, nullptr);
-    const int col = rec->archetype->GetColumnMeta().idToColumn[posId];
+    const int col = rec->archetype->GetColumnMeta().ColumnOf(posId);
     ASSERT_GE(col, 0);
     EXPECT_EQ(rec->chunk->GetColumnVersion(col), now);
 
@@ -1022,7 +1022,7 @@ TEST_F(ArchetypeManagerTest, WithIDFormsMatchTheTypedForms)
     ASSERT_NE(tp, nullptr);
     EXPECT_EQ(tp->x, 4.f);
     rec = manager->GetEntityRecord(e);
-    const int tcol = rec->archetype->GetColumnMeta().idToColumn[trackedId];
+    const int tcol = rec->archetype->GetColumnMeta().ColumnOf(trackedId);
     ASSERT_GE(tcol, 0);
     ASSERT_NE(rec->chunk->GetTicks(tcol), nullptr);
     EXPECT_EQ(rec->chunk->GetTicks(tcol)[rec->location.GetEntityIndex()].changed, trackedNow);
@@ -1036,7 +1036,7 @@ TEST_F(ArchetypeManagerTest, WithIDFormsMatchTheTypedForms)
     manager->AddComponent<Player>(e);
     manager->AddComponent<EnTag>(e);
     rec = manager->GetEntityRecord(e);
-    const int enCol = rec->archetype->GetColumnMeta().idToColumn[enTagId];
+    const int enCol = rec->archetype->GetColumnMeta().ColumnOf(enTagId);
     ASSERT_GE(enCol, 0);   // the enableable tag's bit-only column
     const Astra::Tick enBefore = rec->chunk->GetColumnVersion(enCol);
     manager->AdvanceTick();

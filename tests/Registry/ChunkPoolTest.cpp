@@ -25,11 +25,7 @@ namespace
             d.is_trivially_destructible = true;
             return d;
         }();
-        Astra::ArchetypeColumnMeta meta;
-        meta.columnCount = 1;
-        meta.columns[0] = {desc.id, 16u, &desc};
-        meta.idToColumn[0] = 0;
-        return meta;
+        return Astra::ArchetypeColumnMeta::FromDescriptors(std::span<const Astra::ComponentDescriptor>(&desc, 1));
     }
 }
 

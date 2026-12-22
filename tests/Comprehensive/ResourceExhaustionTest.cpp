@@ -142,14 +142,7 @@ TEST_F(ResourceExhaustionTest, ArchetypeChunkPoolExhaustion)
     // Chunks now consume shared per-archetype column metadata instead of a
     // descriptors vector. Build it from `descriptors` (must outlive the chunks;
     // its column descriptor pointers reference `descriptors`).
-    ArchetypeColumnMeta meta;
-    for (const auto& d : descriptors)
-    {
-        if (d.size == 0) continue;
-        const uint16_t col = meta.columnCount++;
-        meta.columns[col] = { d.id, static_cast<uint32_t>(d.size), &d };
-        meta.idToColumn[d.id] = static_cast<int16_t>(col);
-    }
+    ArchetypeColumnMeta meta = ArchetypeColumnMeta::FromDescriptors(descriptors);
 
     std::vector<std::unique_ptr<ArchetypeChunk, ArchetypeChunkPool::ChunkDeleter>> allocations;
     

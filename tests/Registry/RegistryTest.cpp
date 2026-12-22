@@ -900,7 +900,7 @@ TEST_F(RegistryTest, GetComponentAbsentAndStale)
     using namespace Astra::Test;
     auto e = registry->CreateEntity();
     registry->EmplaceComponent<Position>(e, 1.f, 2.f, 3.f);
-    EXPECT_EQ(registry->GetComponent<Velocity>(e), nullptr);   // in-range absent (idToColumn < 0 path)
+    EXPECT_EQ(registry->GetComponent<Velocity>(e), nullptr);   // in-range absent (ColumnOf < 0 path)
     auto dead = registry->CreateEntity();
     registry->EmplaceComponent<Position>(dead, 9.f, 9.f, 9.f);
     registry->DestroyEntity(dead);

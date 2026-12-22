@@ -568,7 +568,7 @@ namespace Astra
             // Load-bearing guard, not decoration: the old path's safety for
             // over-ceiling/collision-refused ids (INVALID_COMPONENT, Theme E) came
             // from Bitmap::Test's internal range check, which this fast path skips.
-            // Without it, idToColumn[id] is an OOB read in Release. Register-only
+            // Without it, ColumnOf(id) is an OOB read in Release. Register-only
             // compare -- zero memory traffic. Spec sec 4.4/4.5.
             if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY
                 return nullptr;
@@ -603,7 +603,7 @@ namespace Astra
                 EntityRecord* rec = m_records->GetRecord(entity.GetID());
                 if (!rec || rec->version != entity.GetVersion() || !rec->archetype) ASTRA_UNLIKELY
                     return nullptr;
-                // Tags have no storage column (idToColumn == -1 whether present or not),
+                // Tags have no storage column (ColumnOf == -1 whether present or not),
                 // so presence MUST come from the archetype mask.
                 return rec->archetype->GetComponent<T>(rec->location);
             }
@@ -642,7 +642,7 @@ namespace Astra
                 EntityRecord* rec = ColumnRecord(entity, id);
                 if (!rec) ASTRA_UNLIKELY
                     return nullptr;
-                const int col = rec->archetype->GetColumnMeta().idToColumn[id];
+                const int col = rec->archetype->GetColumnMeta().ColumnOf(id);
                 if (col < 0) ASTRA_UNLIKELY
                     return nullptr;   // absent
                 const size_t index = rec->location.GetEntityIndex();
@@ -663,7 +663,7 @@ namespace Astra
             if (!rec || !rec->chunk || id >= MAX_COMPONENTS) ASTRA_UNLIKELY
                 return false;
             const ArchetypeColumnMeta& cm = rec->archetype->GetColumnMeta();
-            const int col = cm.idToColumn[id];
+            const int col = cm.ColumnOf(id);
             if (col < 0 || cm.columns[col].stride == 0) ASTRA_UNLIKELY
                 return false;   // absent, or a tag (an enableable tag's bit-only column holds no value)
             rec->chunk->StampColumn(col, m_tick);
@@ -1299,7 +1299,7 @@ namespace Astra
                                 const ComponentDescriptor& desc = column.Descriptor();
                                 if (desc.size > 0)
                                     column.MoveOut(items[k].element, chunk->GetComponentPointer(desc.id, index));
-                                const int c = meta.idToColumn[desc.id];
+                                const int c = meta.ColumnOf(desc.id);
                                 if (c >= 0 && column.IsDisabled(items[k].element))
                                     chunk->SetDisabled(c, index, true);
                             }
@@ -1564,7 +1564,7 @@ namespace Astra
                 }
                 else
                 {
-                    const int sc = sm.idToColumn[id];
+                    const int sc = sm.ColumnOf(id);
                     if (sc >= 0) ASTRA_LIKELY
                     {
                         // Carried-over (shared) column: move src -> dst. The per-column
@@ -1830,7 +1830,7 @@ namespace Astra
                 }
                 else
                 {
-                    const int sc = sm.idToColumn[id];
+                    const int sc = sm.ColumnOf(id);
                     if (sc >= 0) ASTRA_LIKELY
                     {
                         // Carried-over (shared) column: move src -> dst. The per-column

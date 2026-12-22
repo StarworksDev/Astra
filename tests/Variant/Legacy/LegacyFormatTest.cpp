@@ -377,7 +377,7 @@ TEST(EnableableTagSerialization, ArchiveFromAPlainTagWriterLoadsAllEnabled)
     ASSERT_TRUE(result.IsOk()) << "flag 0 => no EnTag block in the stream; the reader must not expect one";
     auto archetype = std::move(*result.GetValue());
 
-    const int col = archetype->GetColumnMeta().idToColumn[tag->id];
+    const int col = archetype->GetColumnMeta().ColumnOf(tag->id);
     ASSERT_GE(col, 0);                                            // THIS build stores EnTag as a bit-only column
     Astra::ArchetypeChunk& chunk = *archetype->GetChunks()[0];
     EXPECT_EQ(chunk.GetDisabledCount(col), 0u);
@@ -408,7 +408,7 @@ TEST(EnableableTagSerialization, BitOnlySectionAppliesWhenThisBuildHasTheColumn)
     ASSERT_TRUE(result.IsOk());
     auto archetype = std::move(*result.GetValue());
 
-    const int col = archetype->GetColumnMeta().idToColumn[tag->id];
+    const int col = archetype->GetColumnMeta().ColumnOf(tag->id);
     ASSERT_GE(col, 0);
     Astra::ArchetypeChunk& chunk = *archetype->GetChunks()[0];
     EXPECT_EQ(chunk.GetDisabledCount(col), 2u);
@@ -445,7 +445,7 @@ TEST(EnableableTagSerialization, BitOnlySectionIsConsumedWhenThisBuildHasNoColum
     ASSERT_TRUE(result.IsOk()) << "flag 1 => the section must be consumed even with no local column";
     auto archetype = std::move(*result.GetValue());
 
-    EXPECT_EQ(archetype->GetColumnMeta().idToColumn[tag->id], -1);   // plain tag here: no column
+    EXPECT_EQ(archetype->GetColumnMeta().ColumnOf(tag->id), -1);   // plain tag here: no column
     Astra::ArchetypeChunk& chunk = *archetype->GetChunks()[0];
     for (uint32_t i = 0; i < kTagArchiveCount; ++i)
         EXPECT_EQ(chunk.GetComponent<Position>(i)->x, static_cast<float>(i)) << "stream desync at " << i;

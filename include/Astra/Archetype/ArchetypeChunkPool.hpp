@@ -41,26 +41,95 @@ namespace Astra
 
         uint16_t  columnCount{0};                        // N: storage-bearing components + enableable-tag bit-only columns
         bool      isComplex{false};                      // any column not trivially copyable
-        ColumnDesc columns[MAX_COMPONENTS]{};            // [0, columnCount) valid, ascending id
-        int16_t   idToColumn[MAX_COMPONENTS];            // id -> column index, or -1 (absent OR non-enableable tag)
+        uint16_t  firstColdColumn{0};                    // columns[firstColdColumn, columnCount) have id >= kHotComponentThreshold
+        // [0, columnCount), ascending id. Sorted by id, this is also the compact id -> column
+        // table: a cold id's column is found by binary search of the cold suffix.
+        std::vector<ColumnDesc> columns;
+        // Hot id -> column ordinal, or -1 (absent OR a non-enableable tag). A hot column's
+        // ordinal is at most its id (ids are distinct and sorted), so int16_t holds it.
+        int16_t   hotIdToColumn[kHotComponentThreshold];
 
         // Enableable-components (spec §3/§4): the column ordinals (into `columns`)
         // whose component opted into ASTRA_ENABLEABLE. Only these carve per-chunk
         // disabled-bit words + do bit bookkeeping on relocation; enableableColumnCount
         // == 0 is the zero-cost early-out every non-enableable archetype takes. Built
-        // once by Archetype::BuildColumnMeta after the ascending-id sort (so the
-        // ordinals are final). Shared per-archetype, not per-chunk.
-        uint16_t  enableableColumns[MAX_COMPONENTS]{};   // [0, enableableColumnCount) valid, ascending ordinal
+        // once by FromDescriptors after the ascending-id sort (so the ordinals are
+        // final). Shared per-archetype, not per-chunk.
+        std::vector<uint16_t> enableableColumns;         // [0, enableableColumnCount), ascending ordinal
         uint16_t  enableableColumnCount{0};
 
         // Change-tracked columns (spec 2026-09-10 §3.2): ordinals whose component opted
         // into AstraChangeTracked. Only these carve per-chunk {added, changed} tick
         // columns and copy ticks on relocation; trackedColumnCount == 0 is the zero-cost
-        // early-out every untracked archetype takes. Built by Archetype::BuildColumnMeta.
-        uint16_t  trackedColumns[MAX_COMPONENTS]{};
+        // early-out every untracked archetype takes. Built by FromDescriptors.
+        std::vector<uint16_t> trackedColumns;            // [0, trackedColumnCount)
         uint16_t  trackedColumnCount{0};
 
-        ArchetypeColumnMeta() { for (auto& c : idToColumn) c = -1; }
+        ArchetypeColumnMeta() { std::fill(std::begin(hotIdToColumn), std::end(hotIdToColumn), int16_t{-1}); }
+
+        // Column ordinal of `id`, or -1. One load for a hot id; a binary search of the
+        // cold suffix otherwise.
+        ASTRA_NODISCARD ASTRA_FORCEINLINE int ColumnOf(ComponentID id) const noexcept
+        {
+            if (id < kHotComponentThreshold) ASTRA_LIKELY
+                return hotIdToColumn[id];
+            return ColdColumnOf(id);
+        }
+
+        ASTRA_NODISCARD ASTRA_NOINLINE int ColdColumnOf(ComponentID id) const noexcept
+        {
+            const auto first = columns.begin() + firstColdColumn;
+            const auto last = columns.begin() + columnCount;
+            const auto it = std::lower_bound(first, last, id,
+                [](const ColumnDesc& c, ComponentID value) { return c.id < value; });
+            return (it != last && it->id == id) ? static_cast<int>(it - columns.begin()) : -1;
+        }
+
+        // Builds the metadata from an archetype's descriptors. `descriptors` must outlive
+        // the result: every ColumnDesc points into it.
+        static ArchetypeColumnMeta FromDescriptors(std::span<const ComponentDescriptor> descriptors)
+        {
+            ArchetypeColumnMeta meta;
+            meta.columns.reserve(descriptors.size());
+            for (const ComponentDescriptor& desc : descriptors)
+            {
+                // A non-enableable tag has no column (ColumnOf stays -1). An ENABLEABLE tag
+                // gets a BIT-ONLY column (spec 2026-10-01 s3.2): stride 0, no data region, a
+                // disabled-word region like any enableable column -- so SetEnabledByID, every
+                // view filter and every bit carry work unchanged through ColumnOf.
+                if (desc.size == 0 && !desc.isEnableable) continue;
+                meta.columns.push_back({ desc.id, static_cast<uint32_t>(desc.size), &desc });
+                if (!desc.is_trivially_copyable) meta.isComplex = true;
+            }
+            // Ascending-by-id column order: the merge-join relocation paths and the cold
+            // binary search both depend on it.
+            std::sort(meta.columns.begin(), meta.columns.end(),
+                      [](const ColumnDesc& a, const ColumnDesc& b) { return a.id < b.id; });
+            meta.columnCount = static_cast<uint16_t>(meta.columns.size());
+            meta.firstColdColumn = meta.columnCount;
+            for (uint16_t c = 0; c < meta.columnCount; ++c)
+            {
+                if (meta.columns[c].id >= kHotComponentThreshold)
+                {
+                    meta.firstColdColumn = c;
+                    break;
+                }
+                meta.hotIdToColumn[meta.columns[c].id] = static_cast<int16_t>(c);
+            }
+
+            // Enableable and change-tracked columns, in final (post-sort) ordinal order,
+            // so the chunk carve and every preservation site share one early-out each.
+            for (uint16_t c = 0; c < meta.columnCount; ++c)
+            {
+                if (meta.columns[c].descriptor->isEnableable)
+                    meta.enableableColumns.push_back(c);
+                if (meta.columns[c].descriptor->isChangeTracked)
+                    meta.trackedColumns.push_back(c);
+            }
+            meta.enableableColumnCount = static_cast<uint16_t>(meta.enableableColumns.size());
+            meta.trackedColumnCount = static_cast<uint16_t>(meta.trackedColumns.size());
+            return meta;
+        }
     };
 
     class ArchetypeChunkPool;
@@ -224,7 +293,7 @@ namespace Astra
                 return;   // a tag carries no value (and an enableable Table tag's column is bit-only)
             }
             ComponentID id = TypeID<std::decay_t<T>>::Value();
-            const int col = m_meta->idToColumn[id];
+            const int col = m_meta->ColumnOf(id);
 
             if (col < 0) ASTRA_UNLIKELY
             {
@@ -334,7 +403,7 @@ namespace Astra
                 const ComponentID id = m_meta->columns[c].id;
                 if (!componentsToMove.Test(id)) continue;
 
-                const int sc = srcChunk.m_meta->idToColumn[id];
+                const int sc = srcChunk.m_meta->ColumnOf(id);
                 if (sc < 0) continue;  // source lacks this component's storage
 
                 void* dstBase = m_columns[c].base;
@@ -413,7 +482,7 @@ namespace Astra
                 return;
 
             ComponentID id = TypeID<T>::Value();
-            const int col = m_meta->idToColumn[id];
+            const int col = m_meta->ColumnOf(id);
 
             // A column index < 0 means this component is absent from the archetype
             // OR is an empty (tag) component with no storage; either way there is
@@ -616,13 +685,13 @@ namespace Astra
 
         void* GetComponentArrayByID(ComponentID id) const
         {
-            const int col = m_meta->idToColumn[id];
+            const int col = m_meta->ColumnOf(id);
             return col < 0 ? nullptr : m_columns[col].base;
         }
         
         // ===================== Enableable-components (Task 2) =====================
         // SET bit == DISABLED. `column` is a storage-column ordinal (m_meta->columns
-        // index), NOT a ComponentID -- callers resolve id -> column via idToColumn.
+        // index), NOT a ComponentID -- callers resolve id -> column via ColumnOf.
         // A non-enableable column has no word region: GetDisabledWords returns nullptr,
         // IsDisabled returns false, SetDisabled is a no-op returning false.
 
@@ -967,10 +1036,9 @@ namespace Astra
 
         void* GetComponentPointer(ComponentID id, size_t index) const
         {
-            ASTRA_ASSERT(id < MAX_COMPONENTS, "ComponentID out of bounds");
             ASTRA_ASSERT(index < m_count, "Index out of bounds");
 
-            const int col = m_meta->idToColumn[id];
+            const int col = m_meta->ColumnOf(id);
             if (col < 0) ASTRA_UNLIKELY
                 return nullptr;  // absent or tag: no storage
 
@@ -1006,6 +1074,8 @@ namespace Astra
         // tags carry no column; an enableable tag's column is BIT-ONLY (stride 0).
         void InitializeColumns()
         {
+            ASTRA_ASSERT(m_meta->columns.size() == m_meta->columnCount,
+                         "ArchetypeColumnMeta: columns does not hold columnCount entries (build it with FromDescriptors)");
             size_t offset = 0;
             for (uint16_t c = 0; c < m_meta->columnCount; ++c)
             {
@@ -1119,7 +1189,7 @@ namespace Astra
         // Ordinal-direct column addressing for merge-join callers that already
         // hold the column index (chunk columns are packed in m_meta's
         // ascending-id order -- Phase C invariant, single creation path).
-        // Skips the idToColumn resolution GetComponentPointer performs.
+        // Skips the ColumnOf resolution GetComponentPointer performs.
         ASTRA_NODISCARD ASTRA_FORCEINLINE void* GetColumnPointer(uint16_t column, size_t index) const
         {
             ASTRA_ASSERT(column < m_meta->columnCount, "Column ordinal out of bounds");

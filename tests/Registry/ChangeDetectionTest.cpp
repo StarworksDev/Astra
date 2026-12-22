@@ -62,7 +62,7 @@ namespace
     {
         const auto* rec = reg.GetArchetypeManager()->GetEntityRecord(e);
         if (!rec || !rec->chunk) { ADD_FAILURE() << "entity not located"; return 0; }
-        const int col = rec->archetype->GetColumnMeta().idToColumn[Astra::TypeID<T>::Value()];
+        const int col = rec->archetype->GetColumnMeta().ColumnOf(Astra::TypeID<T>::Value());
         if (col < 0) { ADD_FAILURE() << "T has no storage column"; return 0; }
         return rec->chunk->GetColumnVersion(col);
     }
@@ -229,8 +229,8 @@ TEST(ChangeDetectionStamp, NonConstViewStampsEveryVisitedChunkConstViewStampsNon
     for (auto& chunk : arch->GetChunks())
     {
         const auto& cm = arch->GetColumnMeta();
-        EXPECT_EQ(chunk->GetColumnVersion(cm.idToColumn[Astra::TypeID<Position>::Value()]), 2u);   // untouched
-        EXPECT_EQ(chunk->GetColumnVersion(cm.idToColumn[Astra::TypeID<Velocity>::Value()]), 2u);
+        EXPECT_EQ(chunk->GetColumnVersion(cm.ColumnOf(Astra::TypeID<Position>::Value())), 2u);   // untouched
+        EXPECT_EQ(chunk->GetColumnVersion(cm.ColumnOf(Astra::TypeID<Velocity>::Value())), 2u);
     }
 
     AdvanceTo(reg, 4);
@@ -238,19 +238,19 @@ TEST(ChangeDetectionStamp, NonConstViewStampsEveryVisitedChunkConstViewStampsNon
     for (auto& chunk : arch->GetChunks())
     {
         const auto& cm = arch->GetColumnMeta();
-        EXPECT_EQ(chunk->GetColumnVersion(cm.idToColumn[Astra::TypeID<Position>::Value()]), 4u);   // stamped by access, not by writing
-        EXPECT_EQ(chunk->GetColumnVersion(cm.idToColumn[Astra::TypeID<Velocity>::Value()]), 2u);   // const: untouched
+        EXPECT_EQ(chunk->GetColumnVersion(cm.ColumnOf(Astra::TypeID<Position>::Value())), 4u);   // stamped by access, not by writing
+        EXPECT_EQ(chunk->GetColumnVersion(cm.ColumnOf(Astra::TypeID<Velocity>::Value())), 2u);   // const: untouched
     }
 
     AdvanceTo(reg, 5);
     reg.CreateView<const Position, Velocity>().ParallelForEach([](const Position&, Velocity&) {});
     for (auto& chunk : arch->GetChunks())
-        EXPECT_EQ(chunk->GetColumnVersion(arch->GetColumnMeta().idToColumn[Astra::TypeID<Velocity>::Value()]), 5u);
+        EXPECT_EQ(chunk->GetColumnVersion(arch->GetColumnMeta().ColumnOf(Astra::TypeID<Velocity>::Value())), 5u);
 
     AdvanceTo(reg, 6);
     for (auto [e, p] : reg.CreateView<Position>()) { (void)e; (void)p; }   // range-for stamps too
     for (auto& chunk : arch->GetChunks())
-        EXPECT_EQ(chunk->GetColumnVersion(arch->GetColumnMeta().idToColumn[Astra::TypeID<Position>::Value()]), 6u);
+        EXPECT_EQ(chunk->GetColumnVersion(arch->GetColumnMeta().ColumnOf(Astra::TypeID<Position>::Value())), 6u);
 }
 
 TEST(ChangeDetectionStamp, OptionalAndEnabledFilteredPathsStampMutableColumns)
@@ -416,7 +416,7 @@ TEST(ChangeDetectionStamp, SingleStampsOnlyTheReturnedChunkAndNothingOnFailurePa
     ASSERT_EQ((reg.CreateEntities<Position, Velocity>(2000, std::span{ents})), 2000u);
     auto* pv = reg.GetArchetypeManager()->GetEntityRecord(ents[0])->archetype;
     ASSERT_GT(pv->GetChunks().size(), 1u);
-    const int pvPosCol = pv->GetColumnMeta().idToColumn[Astra::TypeID<Position>::Value()];
+    const int pvPosCol = pv->GetColumnMeta().ColumnOf(Astra::TypeID<Position>::Value());
 
     AdvanceTo(reg, 3);
     auto multi = reg.CreateView<Position, const Velocity>().Single();
@@ -581,7 +581,7 @@ namespace
     {
         const auto* rec = reg.GetArchetypeManager()->GetEntityRecord(e);
         if (!rec || !rec->chunk) { ADD_FAILURE() << "entity not located"; return {}; }
-        const int col = rec->archetype->GetColumnMeta().idToColumn[Astra::TypeID<T>::Value()];
+        const int col = rec->archetype->GetColumnMeta().ColumnOf(Astra::TypeID<T>::Value());
         auto* ticks = rec->chunk->GetTicks(col);
         if (!ticks) { ADD_FAILURE() << "T is not tracked"; return {}; }
         return ticks[rec->location.GetEntityIndex()];
@@ -618,10 +618,10 @@ TEST(ChangeDetectionTracked, UntrackedColumnsCarveNoTicksTrackedOnesDo)
     const auto* rec = reg.GetArchetypeManager()->GetEntityRecord(e);
     const auto& cm = rec->archetype->GetColumnMeta();
     EXPECT_EQ(cm.trackedColumnCount, 1u);
-    EXPECT_FALSE(rec->chunk->IsTracked(cm.idToColumn[Astra::TypeID<Position>::Value()]));
-    EXPECT_EQ(rec->chunk->GetTicks(cm.idToColumn[Astra::TypeID<Position>::Value()]), nullptr);
-    EXPECT_TRUE(rec->chunk->IsTracked(cm.idToColumn[Astra::TypeID<TrackedPos>::Value()]));
-    EXPECT_EQ(rec->chunk->GetTicksOffset(static_cast<uint16_t>(cm.idToColumn[Astra::TypeID<TrackedPos>::Value()])) % 8, 0u);
+    EXPECT_FALSE(rec->chunk->IsTracked(cm.ColumnOf(Astra::TypeID<Position>::Value())));
+    EXPECT_EQ(rec->chunk->GetTicks(cm.ColumnOf(Astra::TypeID<Position>::Value())), nullptr);
+    EXPECT_TRUE(rec->chunk->IsTracked(cm.ColumnOf(Astra::TypeID<TrackedPos>::Value())));
+    EXPECT_EQ(rec->chunk->GetTicksOffset(static_cast<uint16_t>(cm.ColumnOf(Astra::TypeID<TrackedPos>::Value()))) % 8, 0u);
 
     // A plain archetype has zero tracked columns: the zero-cost early-out.
     auto p = reg.CreateEntity<Position, Velocity>();
@@ -1181,8 +1181,8 @@ TEST(ChangeDetectionMut, ParallelForEachOnRealSchedulerMarksTrackedEntities)
     auto* arch = reg.GetArchetypeManager()->GetEntityRecord(ents[0])->archetype;
     ASSERT_GE(arch->GetChunks().size(), 8u);
     const auto& cm = arch->GetColumnMeta();
-    const int trackedCol = cm.idToColumn[Astra::TypeID<TrackedPos>::Value()];
-    const int posCol     = cm.idToColumn[Astra::TypeID<Position>::Value()];
+    const int trackedCol = cm.ColumnOf(Astra::TypeID<TrackedPos>::Value());
+    const int posCol     = cm.ColumnOf(Astra::TypeID<Position>::Value());
 
     AdvanceTo(reg, 7);
     const int callsBefore = sched->calls.load();
@@ -1224,7 +1224,7 @@ TEST(ChangeDetectionMut, ParallelForEachOnRealSchedulerMarksTrackedEntities)
     }
     EXPECT_EQ(oddMarked, M / 2);
     EXPECT_EQ(evenUntouched, M / 2);
-    const int velCol = velArch->GetColumnMeta().idToColumn[Astra::TypeID<TrackedVel>::Value()];
+    const int velCol = velArch->GetColumnMeta().ColumnOf(Astra::TypeID<TrackedVel>::Value());
     for (auto& chunk : velArch->GetChunks())
         EXPECT_EQ(chunk->GetColumnVersion(velCol), 8u);       // every visited chunk stamped (Ruling F)
 }
@@ -1242,7 +1242,7 @@ TEST(ChangeDetectionFilter, ChangeRejectedChunkIsNotStampedByANonConstYield)
     auto* arch = reg.GetArchetypeManager()->GetEntityRecord(ents[0])->archetype;
     const auto& chunks = arch->GetChunks();
     ASSERT_GT(chunks.size(), 1u);
-    const int posCol = arch->GetColumnMeta().idToColumn[Astra::TypeID<Position>::Value()];
+    const int posCol = arch->GetColumnMeta().ColumnOf(Astra::TypeID<Position>::Value());
 
     AdvanceTo(reg, 3);
     ASSERT_EQ(reg.GetArchetypeManager()->GetEntityRecord(ents[0])->location.GetChunkIndex(), 0u);

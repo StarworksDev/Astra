@@ -217,7 +217,7 @@ namespace Astra
                 {
                     const ArchetypeColumnMeta& cm = archetype->GetColumnMeta();
                     ((Detail::IsMutableYield<Components>
-                        ? StampColumnIfPresent(chunk, cm.idToColumn[TypeID<std::remove_const_t<Components>>::Value()])
+                        ? StampColumnIfPresent(chunk, cm.ColumnOf(TypeID<std::remove_const_t<Components>>::Value()))
                         : void()), ...);
                 }
             }

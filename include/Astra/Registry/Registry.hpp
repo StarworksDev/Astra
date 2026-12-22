@@ -801,7 +801,7 @@ namespace Astra
             if (!rec || !rec->chunk) return false;
             const ComponentID id = TypeID<T>::Value();
             if (id >= MAX_COMPONENTS) return false;
-            const int col = rec->archetype->GetColumnMeta().idToColumn[id];
+            const int col = rec->archetype->GetColumnMeta().ColumnOf(id);
             if (col < 0 || rec->archetype->GetColumnMeta().columns[col].stride == 0) return false;   // absent, or a tag (no value)
             if (const EntityTicks* t = rec->chunk->GetTicks(col))
                 return IsNewer(t[rec->location.GetEntityIndex()].changed, since);
@@ -821,7 +821,7 @@ namespace Astra
             if (!rec || !rec->chunk) return false;
             const ComponentID id = TypeID<T>::Value();
             if (id >= MAX_COMPONENTS) return false;
-            const int col = rec->archetype->GetColumnMeta().idToColumn[id];
+            const int col = rec->archetype->GetColumnMeta().ColumnOf(id);
             if (col < 0 || rec->archetype->GetColumnMeta().columns[col].stride == 0) return false;   // absent, or a tag (no value)
             if (const EntityTicks* t = rec->chunk->GetTicks(col))
                 return IsNewer(t[rec->location.GetEntityIndex()].added, since);
@@ -896,7 +896,7 @@ namespace Astra
             }
             if (!rec->archetype->GetMask().Test(componentId)) ASTRA_UNLIKELY
                 return false;   // component absent
-            const int col = rec->archetype->GetColumnMeta().idToColumn[componentId];
+            const int col = rec->archetype->GetColumnMeta().ColumnOf(componentId);
             if (col < 0) ASTRA_UNLIKELY
                 return false;   // present tag: no storage column to carry a bit
             ArchetypeChunk* chunk = rec->chunk;
@@ -947,7 +947,7 @@ namespace Astra
             }
             if (!rec->archetype->GetMask().Test(componentId)) ASTRA_UNLIKELY
                 return false;   // absent => not enabled (behavior table)
-            const int col = rec->archetype->GetColumnMeta().idToColumn[componentId];
+            const int col = rec->archetype->GetColumnMeta().ColumnOf(componentId);
             if (col < 0) ASTRA_UNLIKELY
                 return true;    // present tag (no storage): always enabled
             if (!rec->chunk->GetDisabledWords(col)) ASTRA_UNLIKELY

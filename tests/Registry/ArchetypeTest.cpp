@@ -1163,15 +1163,15 @@ TEST(ArchetypeColumnMeta, BuiltOnceExcludesTagsAndMapsIds)
     ASSERT_EQ(m.columnCount, 2u);
     // Columns ascending by id:
     EXPECT_LT(m.columns[0].id, m.columns[1].id);
-    // idToColumn round-trips for present components:
-    EXPECT_EQ(m.idToColumn[m.columns[0].id], 0);
-    EXPECT_EQ(m.idToColumn[m.columns[1].id], 1);
+    // ColumnOf round-trips for present components:
+    EXPECT_EQ(m.ColumnOf(m.columns[0].id), 0);
+    EXPECT_EQ(m.ColumnOf(m.columns[1].id), 1);
     // stride == descriptor size; descriptor pointer non-null and points at the right id:
     EXPECT_EQ(m.columns[0].stride, static_cast<uint32_t>(m.columns[0].descriptor->size));
     EXPECT_EQ(m.columns[0].descriptor->id, m.columns[0].id);
     // An id NOT in the archetype maps to -1:
     ComponentID absent = TypeID<Health>::Value();
-    EXPECT_EQ(m.idToColumn[absent], -1);
+    EXPECT_EQ(m.ColumnOf(absent), -1);
     // Trivially-copyable set => not complex:
     EXPECT_FALSE(m.isComplex);
 }
@@ -1212,11 +1212,11 @@ TEST(ArchetypeColumnMeta, TagExcludedAndComplexFlag)
     ComponentID tagId = TypeID<Player>::Value();
     ComponentID trackedId = TypeID<Tracked>::Value();
 
-    // Tag excluded: no column, idToColumn stays -1.
-    EXPECT_EQ(m.idToColumn[tagId], -1);
+    // Tag excluded: no column, ColumnOf stays -1.
+    EXPECT_EQ(m.ColumnOf(tagId), -1);
     ASSERT_EQ(m.columnCount, 1u);
     EXPECT_EQ(m.columns[0].id, trackedId);
-    EXPECT_EQ(m.idToColumn[trackedId], 0);
+    EXPECT_EQ(m.ColumnOf(trackedId), 0);
 
     // Tracked is not trivially copyable => archetype is complex.
     EXPECT_TRUE(m.isComplex);
@@ -1227,7 +1227,7 @@ TEST(ArchetypeColumnMeta, TagExcludedAndComplexFlag)
 // depends on both archetypes' column lists being ascending; the other ArchetypeColumnMeta tests
 // feed ascending descriptors (GetDescriptors iterates ids 0..MAX_COMPONENTS), so they'd still
 // pass if the std::sort were dropped. Feed REVERSED-id-order descriptors and assert the meta
-// comes out ascending with idToColumn round-tripping -- this exercises the sort itself.
+// comes out ascending with ColumnOf round-tripping -- this exercises the sort itself.
 TEST(ArchetypeColumnMeta, ColumnsSortedAscendingRegardlessOfInitializeOrder)
 {
     using namespace Astra;
@@ -1266,10 +1266,10 @@ TEST(ArchetypeColumnMeta, ColumnsSortedAscendingRegardlessOfInitializeOrder)
     // Columns strictly ascending by id despite the reversed Initialize order:
     EXPECT_LT(m.columns[0].id, m.columns[1].id);
     EXPECT_LT(m.columns[1].id, m.columns[2].id);
-    // idToColumn round-trips for every present component after the sort:
-    EXPECT_EQ(m.idToColumn[m.columns[0].id], 0);
-    EXPECT_EQ(m.idToColumn[m.columns[1].id], 1);
-    EXPECT_EQ(m.idToColumn[m.columns[2].id], 2);
+    // ColumnOf round-trips for every present component after the sort:
+    EXPECT_EQ(m.ColumnOf(m.columns[0].id), 0);
+    EXPECT_EQ(m.ColumnOf(m.columns[1].id), 1);
+    EXPECT_EQ(m.ColumnOf(m.columns[2].id), 2);
 }
 
 // ---------------------------------------------------------------------------
