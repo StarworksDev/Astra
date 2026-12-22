@@ -12,8 +12,9 @@
 //
 // Accessors: a Table read validates its handle once, against the entity record the
 // archetype path already fetches; Sparse and Universal reads validate it before the
-// store, which is keyed by id alone. Every handle that does not name a live entity
-// must miss on every kind.
+// store. The sparse set also compares the full handle (version included), so the
+// IsValid on the Sparse const read is a backstop. Every handle that does not name a
+// live entity must miss on every kind.
 //
 // Carries: a structural move skips the disabled-bit, tick and sparse-presence carry
 // work when neither the archetype nor the chunk holds any such state, and must still
@@ -398,6 +399,13 @@ TEST(FastPathCarry, SparseMembershipCarriesInAnArchetypeWithNoStateColumns)
 
     ASSERT_TRUE(reg.RemoveComponent<Velocity>(mover));
     EXPECT_TRUE(PresentBit<PosS>(reg, mover));
+
+    // The type-erased add takes its own move path (MoveAndAddByID) with the same gate.
+    const Velocity v{};
+    ASSERT_TRUE(reg.AddComponentByID(mover, Astra::TypeID<Velocity>::Value(), &v, sizeof(v)));
+    EXPECT_TRUE(PresentBit<PosS>(reg, mover));
+    EXPECT_EQ(reg.GetComponent<PosS>(mover)->x, 3.0f);
+    EXPECT_FALSE(PresentBit<PosS>(reg, tail));
     Astra::Test::SparseC::ExpectInvariants(reg);
 }
 

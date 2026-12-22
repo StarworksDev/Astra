@@ -860,7 +860,7 @@ namespace Astra
                     m_columns[c].ticks[index] = m_columns[c].ticks[lastIndex];
                 }
 
-            // Sparse presence (storage policies, spec s5.3): the tail's bits fill the
+            // Sparse presence: the tail's bits fill the
             // vacated slot, then the tail is cleared. With index == lastIndex this only
             // clears the removed entity's own bits.
             if (m_hasSparse)
