@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -102,8 +103,8 @@ namespace Astra
         // Assigns `id` the LOWEST free slot on first use; idempotent afterwards. Callers pass a
         // Sparse component, or an enableable Universal one (its disabled mirror) --
         // the kind is deliberately not checked here. Exhausting the cap is a registration-time
-        // assert + refusal: Debug asserts, every config returns -1 and the caller's
-        // add then fails.
+        // assert + refusal: Debug asserts, every config returns -1 and logs one error per
+        // refused id, and the caller's add then fails.
         int AcquireSparseSlot(ComponentID id)
         {
             if (!ASTRA_ENSURE(id < MAX_COMPONENTS, "AcquireSparseSlot: invalid ComponentID")) ASTRA_UNLIKELY
@@ -114,7 +115,13 @@ namespace Astra
             {
                 ASTRA_ASSERT(m_usedSlots < MAX_SPARSE_COMPONENTS,
                     "Sparse slot cap exhausted: raise ASTRA_MAX_SPARSE_COMPONENTS");
-                ASTRA_LOG_ERROR("Astra: Sparse component slot cap exhausted -- this Sparse component is refused and will not be stored; raise ASTRA_MAX_SPARSE_COMPONENTS.");
+                // A refused id never gets a slot, so every later call lands here again:
+                // log once per id so an add loop cannot flood the sink.
+                if (!m_refusalLogged.test(id))
+                {
+                    m_refusalLogged.set(id);
+                    ASTRA_LOG_ERROR("Astra: Sparse component slot cap exhausted -- this Sparse component is refused and will not be stored; raise ASTRA_MAX_SPARSE_COMPONENTS.");
+                }
                 return -1;
             }
             for (size_t s = 0; s < MAX_SPARSE_COMPONENTS; ++s)
@@ -172,7 +179,7 @@ namespace Astra
         }
 
         // True once any universal column or sparse set exists. The Registry's destroy paths
-        // skip the storage walk entirely while this is false (G4: Table-only registries pay
+        // skip the storage walk entirely while this is false (Table-only registries pay
         // one predictable branch).
         ASTRA_NODISCARD bool HasAnyStore() const noexcept { return m_storeCount != 0; }
 
@@ -387,6 +394,7 @@ namespace Astra
         std::shared_ptr<ComponentRegistry> m_registry;
         std::vector<UniversalSpec> m_universal;                              // deduplicated by id, declaration order
         ComponentMask m_universalMask{};                                     // id -> declared universal here
+        std::bitset<MAX_COMPONENTS> m_refusalLogged;                         // ids whose slot refusal was already logged
         std::array<int16_t, MAX_COMPONENTS> m_slotOf{};                      // id -> sparse slot, -1 = none
         std::array<ComponentID, MAX_SPARSE_COMPONENTS> m_componentOfSlot{};  // slot -> id, INVALID_COMPONENT = free
         size_t m_usedSlots = 0;
