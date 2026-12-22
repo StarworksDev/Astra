@@ -1232,17 +1232,9 @@ namespace Astra
                 if (!rec || rec->version == 0 || rec->version != entity.GetVersion())
                     return false;
 
-                // The map must match the chunks one to one: a row names the entity its
-                // slot holds, each entity is named once, and (checked after the loop)
-                // there are as many rows as occupied slots. Otherwise a slot is left
-                // that no record points at, and the next move or destroy of its entity
-                // follows a null record or underflows the chunk's count. Every record
-                // starts unlocated here (EntityManager::Deserialize just rebuilt the
-                // table), so a record that already has an archetype was named by an
-                // earlier row.
+                // A row names the entity its slot holds (the map is checked against
+                // the chunks as a whole after the loop).
                 if (arch->GetChunks()[chunkIndex]->GetEntities()[entityIndex] != entity)
-                    return false;
-                if (rec->archetype != nullptr)
                     return false;
                 SetRecordLocation(rec, arch, EntityLocation::Create(chunkIndex, entityIndex));
             }
@@ -1250,11 +1242,34 @@ namespace Astra
             if (reader.HasError())
                 return false;
 
+            // The map must match the archive's chunk slots one to one: as many rows as
+            // occupied slots, and every slot's entity located at that slot. Two rows on
+            // one slot leave another slot unnamed, and an entity stored in two slots
+            // can be located at only one; either way a slot is left that no record
+            // points at, and the next move or destroy of its entity follows a null
+            // record or underflows the chunk's count. A v2 archive has no root record:
+            // the surviving root is not part of it.
             uint64_t occupiedSlots = 0;
-            for (const auto& entry : m_archetypes)
-                occupiedSlots += entry.archetype->GetEntityCount();
+            for (size_t a = firstArchetypeIndex; a < m_archetypes.size(); ++a)
+                occupiedSlots += m_archetypes[a].archetype->GetEntityCount();
             if (occupiedSlots != entityCount)
                 return false;
+            for (size_t a = firstArchetypeIndex; a < m_archetypes.size(); ++a)
+            {
+                const Archetype* arch = m_archetypes[a].archetype.get();
+                const auto& chunks = arch->GetChunks();
+                for (size_t c = 0; c < chunks.size(); ++c)
+                {
+                    const auto& entities = chunks[c]->GetEntities();
+                    for (size_t slot = 0; slot < chunks[c]->GetCount(); ++slot)
+                    {
+                        const EntityRecord* rec = m_records->GetRecord(entities[slot].GetID());
+                        if (!rec || rec->version != entities[slot].GetVersion() || rec->archetype != arch ||
+                            rec->location.chunkIndex != c || rec->location.entityIndex != slot)
+                            return false;
+                    }
+                }
+            }
             return duplicates.empty() || MergeDuplicateArchetypes(duplicates);
         }
 

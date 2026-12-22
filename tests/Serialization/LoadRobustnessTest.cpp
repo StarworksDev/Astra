@@ -1302,6 +1302,33 @@ TEST(LoadRobustness, EntityMapMissingASlottedEntityIsRefused)
     ExpectRefusedAsCorrupt(w.Archive());
 }
 
+// One entity stored in two slots of the root's chunk, each slot named by a row for
+// it: every row names the entity its slot holds and the counts agree, but the record
+// can be located at only one of the slots.
+TEST(LoadRobustness, EntityStoredInTwoSlotsIsRefused)
+{
+    Astra::Registry reg{PositionOnlyRegistry()};
+    const Astra::Entity a = reg.CreateEntity();
+
+    Astra::ArchetypeChunkPool pool;
+    Astra::Archetype root(Astra::ComponentMask{});
+    root.SetComponentPool(&pool);
+    root.Initialize({});
+    const Astra::EntityLocation first = root.AddEntity(a);
+    const Astra::EntityLocation second = root.AddEntity(a);
+    ASSERT_TRUE(first.IsValid() && second.IsValid());
+
+    Astra::Archetype* records[] = {&root};
+    const EntityMapRow rows[] = {
+        {a, 0, first.chunkIndex, first.entityIndex},
+        {a, 0, second.chunkIndex, second.entityIndex},
+    };
+    ExpectRefusedAsCorrupt(Astra::TestSupport::RewriteArchive(reg, [&](Astra::BinaryWriter& w)
+    {
+        Astra::TestSupport::WriteManagerBlock(w, records, rows);
+    }));
+}
+
 // Records whose masks are equal are merged into the first one on load. An archive
 // can carry many: here every entity sits alone in its own zero-component record,
 // so all of them merge into the root. Each must come out located, iterable and
