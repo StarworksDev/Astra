@@ -4,6 +4,7 @@
 #include <numeric>
 #include <random>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 #include "../TestComponents.hpp"
 #include "Astra/Component/ComponentRegistry.hpp"
@@ -1458,4 +1459,83 @@ TEST_F(ArchetypeTest, TotalCapacityDecreasesWhenTrailingChunkDrops)
         summed += chunk->GetCapacity();
     }
     EXPECT_EQ(archetype.GetTotalCapacity(), summed);
+}
+
+// Hot ids keep one dense array per direction; nothing is spent on cold ids.
+TEST(ArchetypeEdges, HotOnlyAllocatesNoColdEdges)
+{
+    using namespace Astra;
+    Archetype a(ComponentMask{});
+    Archetype b(ComponentMask{});
+    EXPECT_EQ(a.EdgeBytes(), 0u);
+
+    a.SetAddEdge(3, &b);
+    a.SetRemoveEdge(static_cast<ComponentID>(kHotComponentThreshold - 1), &b);
+    EXPECT_EQ(a.GetAddEdge(3), &b);
+    EXPECT_EQ(a.GetRemoveEdge(static_cast<ComponentID>(kHotComponentThreshold - 1)), &b);
+    EXPECT_EQ(a.GetAddEdge(kHotComponentThreshold), nullptr);
+    EXPECT_EQ(a.EdgeBytes(), 2u * kHotComponentThreshold * sizeof(Archetype*));
+
+    a.SetAddEdge(3, nullptr);
+    EXPECT_EQ(a.GetAddEdge(3), nullptr);
+    EXPECT_EQ(a.EdgeBytes(), 2u * kHotComponentThreshold * sizeof(Archetype*));
+}
+
+// Cold ids cost one sorted entry each, and no hot array is allocated for them.
+TEST(ArchetypeEdges, ColdEdgesCompact)
+{
+    using namespace Astra;
+    using ColdEdge = std::pair<ComponentID, Archetype*>;
+    Archetype a(ComponentMask{});
+    Archetype b(ComponentMask{});
+    Archetype c(ComponentMask{});
+
+    a.SetAddEdge(300, &b);
+    a.SetAddEdge(5000, &c);
+    a.SetAddEdge(kHotComponentThreshold, &b);
+    a.SetAddEdge(static_cast<ComponentID>(INVALID_COMPONENT - 1), &c);
+    EXPECT_EQ(a.GetAddEdge(5000), &c);
+    EXPECT_EQ(a.GetAddEdge(300), &b);
+    EXPECT_EQ(a.GetAddEdge(kHotComponentThreshold), &b);
+    EXPECT_EQ(a.GetAddEdge(static_cast<ComponentID>(INVALID_COMPONENT - 1)), &c);
+    EXPECT_EQ(a.GetAddEdge(301), nullptr);
+    EXPECT_EQ(a.GetAddEdge(3), nullptr);
+    EXPECT_EQ(a.GetRemoveEdge(300), nullptr);
+    EXPECT_GE(a.EdgeBytes(), 4u * sizeof(ColdEdge));
+    EXPECT_LT(a.EdgeBytes(), kHotComponentThreshold * sizeof(Archetype*));
+
+    // Overwriting an id keeps one entry; clearing it removes the entry.
+    a.SetAddEdge(300, &c);
+    EXPECT_EQ(a.GetAddEdge(300), &c);
+    a.SetAddEdge(300, nullptr);
+    EXPECT_EQ(a.GetAddEdge(300), nullptr);
+    EXPECT_EQ(a.GetAddEdge(5000), &c);
+    EXPECT_EQ(a.GetAddEdge(kHotComponentThreshold), &b);
+
+    a.ClearAllEdges();
+    EXPECT_EQ(a.EdgeBytes(), 0u);
+    EXPECT_EQ(a.GetAddEdge(5000), nullptr);
+}
+
+TEST(ArchetypeEdges, ClearEdgesToHotAndCold)
+{
+    using namespace Astra;
+    Archetype a(ComponentMask{});
+    Archetype target(ComponentMask{});
+    Archetype other(ComponentMask{});
+
+    a.SetAddEdge(3, &target);
+    a.SetAddEdge(300, &target);
+    a.SetRemoveEdge(301, &target);
+    a.SetRemoveEdge(7, &target);
+    a.SetAddEdge(4, &other);
+    a.SetAddEdge(400, &other);
+
+    a.ClearEdgesTo(&target);
+    EXPECT_EQ(a.GetAddEdge(3), nullptr);
+    EXPECT_EQ(a.GetAddEdge(300), nullptr);
+    EXPECT_EQ(a.GetRemoveEdge(301), nullptr);
+    EXPECT_EQ(a.GetRemoveEdge(7), nullptr);
+    EXPECT_EQ(a.GetAddEdge(4), &other);
+    EXPECT_EQ(a.GetAddEdge(400), &other);
 }

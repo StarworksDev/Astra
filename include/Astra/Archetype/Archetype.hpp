@@ -502,8 +502,7 @@ namespace Astra
             // so this is normally empty -- computed ONCE (not per entity) and kept as a
             // defensive guard so a column the tuple misses is still default-constructed
             // rather than left as raw (zeroed) bytes.
-            uint16_t uncovered[MAX_COMPONENTS];
-            uint16_t uncoveredCount = 0;
+            SmallVector<uint16_t, 16> uncovered;
             [&]<std::size_t... Is>(std::index_sequence<Is...>)
             {
                 for (uint16_t c = 0; c < cm.columnCount; ++c)
@@ -511,7 +510,7 @@ namespace Astra
                     const ComponentID id = cm.columns[c].id;
                     const bool covered = ((TypeID<std::decay_t<std::tuple_element_t<Is, TupleType>>>::Value() == id) || ...);
                     if (!covered) ASTRA_UNLIKELY
-                        uncovered[uncoveredCount++] = c;
+                        uncovered.push_back(c);
                 }
             }(std::make_index_sequence<tupleSize>{});
 
@@ -580,9 +579,8 @@ namespace Astra
                     }(std::make_index_sequence<tupleSize>{});
 
                     // Defensive: default-construct any column the tuple did not cover.
-                    for (uint16_t u = 0; u < uncoveredCount; ++u)
+                    for (const uint16_t c : uncovered)
                     {
-                        const uint16_t c = uncovered[u];
                         cm.columns[c].descriptor->DefaultConstruct(chunk->GetColumnPointer(c, slot));
                     }
 
@@ -1639,32 +1637,45 @@ namespace Astra
         void SetTickSource(const Tick* source) noexcept { m_tickSource = source; }
         ASTRA_NODISCARD Tick Now() const noexcept { return m_tickSource ? *m_tickSource : Tick{1}; }
 
-        ASTRA_NODISCARD Archetype* GetAddEdge(ComponentID id) const noexcept
+        // Transition edges. A hot id reads one slot of a dense per-direction array; a cold id
+        // binary-searches a sorted per-direction list, out of line.
+        ASTRA_NODISCARD ASTRA_FORCEINLINE Archetype* GetAddEdge(ComponentID id) const noexcept
         {
-            ASTRA_ASSERT(id < MAX_COMPONENTS, "component id out of range");
-            return m_addEdges ? m_addEdges[id] : nullptr;
+            if (id < kHotComponentThreshold) ASTRA_LIKELY
+                return m_addEdges ? m_addEdges[id] : nullptr;
+            return FindColdEdge(m_coldAddEdges, id);
         }
-        ASTRA_NODISCARD Archetype* GetRemoveEdge(ComponentID id) const noexcept
+        ASTRA_NODISCARD ASTRA_FORCEINLINE Archetype* GetRemoveEdge(ComponentID id) const noexcept
         {
-            ASTRA_ASSERT(id < MAX_COMPONENTS, "component id out of range");
-            return m_removeEdges ? m_removeEdges[id] : nullptr;
+            if (id < kHotComponentThreshold) ASTRA_LIKELY
+                return m_removeEdges ? m_removeEdges[id] : nullptr;
+            return FindColdEdge(m_coldRemoveEdges, id);
         }
         void SetAddEdge(ComponentID id, Archetype* to)
         {
-            ASTRA_ASSERT(id < MAX_COMPONENTS, "component id out of range");
-            if (!m_addEdges) m_addEdges = std::make_unique<Archetype*[]>(MAX_COMPONENTS);  // value-inits to nullptr
-            m_addEdges[id] = to;
+            SetEdge(m_addEdges, m_coldAddEdges, id, to);
         }
         void SetRemoveEdge(ComponentID id, Archetype* to)
         {
-            ASTRA_ASSERT(id < MAX_COMPONENTS, "component id out of range");
-            if (!m_removeEdges) m_removeEdges = std::make_unique<Archetype*[]>(MAX_COMPONENTS);
-            m_removeEdges[id] = to;
+            SetEdge(m_removeEdges, m_coldRemoveEdges, id, to);
         }
         void ClearEdgesTo(Archetype* target) noexcept
         {
-            if (m_addEdges)    for (ComponentID i = 0; i < MAX_COMPONENTS; ++i) if (m_addEdges[i]    == target) m_addEdges[i]    = nullptr;
-            if (m_removeEdges) for (ComponentID i = 0; i < MAX_COMPONENTS; ++i) if (m_removeEdges[i] == target) m_removeEdges[i] = nullptr;
+            for (std::unique_ptr<Archetype*[]>* hot : {&m_addEdges, &m_removeEdges})
+                if (*hot)
+                    for (ComponentID i = 0; i < kHotComponentThreshold; ++i)
+                        if ((*hot)[i] == target) (*hot)[i] = nullptr;
+            const auto pointsAtTarget = [target](const ColdEdge& e) noexcept { return e.second == target; };
+            std::erase_if(m_coldAddEdges, pointsAtTarget);
+            std::erase_if(m_coldRemoveEdges, pointsAtTarget);
+        }
+        // Bytes the edge storage holds: the dense hot arrays that exist plus the cold lists'
+        // capacity.
+        ASTRA_NODISCARD std::size_t EdgeBytes() const noexcept
+        {
+            const std::size_t hot = (m_addEdges ? 1u : 0u) + (m_removeEdges ? 1u : 0u);
+            return hot * kHotComponentThreshold * sizeof(Archetype*) +
+                   (m_coldAddEdges.capacity() + m_coldRemoveEdges.capacity()) * sizeof(ColdEdge);
         }
         // Drop ALL cached transition edges (both directions). Used when every edge
         // target has been freed en masse (e.g. Deserialize replaces the archetype set)
@@ -1673,6 +1684,8 @@ namespace Astra
         {
             m_addEdges.reset();
             m_removeEdges.reset();
+            std::vector<ColdEdge>().swap(m_coldAddEdges);
+            std::vector<ColdEdge>().swap(m_coldRemoveEdges);
         }
 
     private:
@@ -1897,7 +1910,7 @@ namespace Astra
                     const int col = archetype->m_columnMeta.ColumnOf(desc.id);
                     uint64_t* liveWords = chunk->GetDisabledWords(col);
                     std::memcpy(liveWords, diskWords.data(), wordCount * sizeof(uint64_t));
-                    chunk->m_columns[col].disabledCount = diskDisabledCount;
+                    chunk->Columns()[col].disabledCount = diskDisabledCount;
                 }
                 // else: the archive carried disabled bits, but THIS build no
                 // longer marks the component ASTRA_ENABLEABLE. The bytes are
@@ -2321,10 +2334,49 @@ namespace Astra
         // archetype (tests), which then stamps with 1 -- "stamped at least once".
         const Tick* m_tickSource = nullptr;
 
-        // Add/remove transition edges, indexed by ComponentID (< MAX_COMPONENTS).
-        // Lazily allocated on first edge; nullptr slot = no cached edge; freed with the archetype.
+        // Add/remove transition edges. Hot ids (< kHotComponentThreshold) index a dense array
+        // per direction, allocated on the first hot edge; nullptr slot = no cached edge. Cold
+        // ids live in a list per direction sorted by id, holding only the edges that exist.
+        using ColdEdge = std::pair<ComponentID, Archetype*>;
         std::unique_ptr<Archetype*[]> m_addEdges;
         std::unique_ptr<Archetype*[]> m_removeEdges;
+        std::vector<ColdEdge> m_coldAddEdges;
+        std::vector<ColdEdge> m_coldRemoveEdges;
+
+        ASTRA_NOINLINE static Archetype* FindColdEdge(const std::vector<ColdEdge>& edges, ComponentID id) noexcept
+        {
+            const auto it = std::lower_bound(edges.begin(), edges.end(), id,
+                                             [](const ColdEdge& e, ComponentID key) noexcept { return e.first < key; });
+            return it != edges.end() && it->first == id ? it->second : nullptr;
+        }
+
+        // A null target clears the edge; on the cold side the entry is erased, so the list
+        // holds only live edges.
+        static void SetEdge(std::unique_ptr<Archetype*[]>& hot, std::vector<ColdEdge>& cold, ComponentID id, Archetype* to)
+        {
+            ASTRA_ASSERT(id != INVALID_COMPONENT, "an edge needs a real component id");
+            if (id < kHotComponentThreshold) ASTRA_LIKELY
+            {
+                if (!hot)
+                {
+                    if (!to) return;
+                    hot = std::make_unique<Archetype*[]>(kHotComponentThreshold);  // value-inits to nullptr
+                }
+                hot[id] = to;
+                return;
+            }
+            const auto it = std::lower_bound(cold.begin(), cold.end(), id,
+                                             [](const ColdEdge& e, ComponentID key) noexcept { return e.first < key; });
+            if (it != cold.end() && it->first == id)
+            {
+                if (to) it->second = to;
+                else cold.erase(it);
+            }
+            else if (to)
+            {
+                cold.insert(it, ColdEdge{id, to});
+            }
+        }
 
         friend class ArchetypeManager;
         friend class Registry;

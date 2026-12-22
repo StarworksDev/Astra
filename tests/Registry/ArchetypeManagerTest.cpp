@@ -1052,3 +1052,25 @@ TEST_F(ArchetypeManagerTest, WithIDFormsMatchTheTypedForms)
     EXPECT_EQ(manager->GetComponentMutWithID<Position>(e, posId), nullptr);
     EXPECT_FALSE(manager->HasComponentWithID(e, posId));
 }
+
+// The per-archetype overhead counted is the archetype object plus the edge storage it holds.
+TEST_F(ArchetypeManagerTest, MemoryUsageCountsEdgeBytes)
+{
+    using namespace Astra::Test;
+    Astra::Entity e = testEntities[0];
+    manager->AddEntity(e);
+    manager->AddComponent<Position>(e, 1.f, 2.f, 3.f);   // root -> {Position}: one add edge each way
+    manager->AddComponent<Velocity>(e);
+
+    std::size_t expected = 0;
+    std::size_t edgeBytes = 0;
+    for (Astra::Archetype* archetype : manager->GetArchetypes())
+    {
+        for (const auto& chunk : archetype->GetChunks())
+            if (chunk) expected += chunk->GetChunkBytes();
+        expected += sizeof(Astra::Archetype) + archetype->EdgeBytes();
+        edgeBytes += archetype->EdgeBytes();
+    }
+    EXPECT_GT(edgeBytes, 0u);
+    EXPECT_EQ(manager->GetArchetypeMemoryUsage(), expected);
+}

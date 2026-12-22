@@ -726,7 +726,7 @@ namespace Astra
                     if (chunk) ASTRA_LIKELY
                         total += chunk->GetChunkBytes();
                 }
-                total += sizeof(Archetype) + sizeof(size_t) * MAX_COMPONENTS * 2;
+                total += sizeof(Archetype) + entry.archetype->EdgeBytes();
             }
             return total;
         }

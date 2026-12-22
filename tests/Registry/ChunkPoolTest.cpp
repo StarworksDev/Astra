@@ -1,5 +1,11 @@
 #include <gtest/gtest.h>
 
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <span>
+#include <type_traits>
+
 #include <Astra/Archetype/ArchetypeChunkPool.hpp>
 
 namespace
@@ -182,4 +188,97 @@ TEST(ChunkPoolTest, FreshChunkColumnsStartAtNeverAndAddEntityStamps)
     EXPECT_EQ(c->GetColumnVersionOffset() % 8, 0u);
     EXPECT_GE(c->GetColumnVersionOffset(), c->GetColumnOffset(0) + 16u * 64u);
     EXPECT_LT(c->GetColumnVersionOffset(), c->GetChunkBytes());
+}
+
+namespace
+{
+    // Twenty 8-byte trivial columns with ids 0..19. Static descriptors register no ComponentID.
+    Astra::ArchetypeColumnMeta MakeWideMeta()
+    {
+        static const std::array<Astra::ComponentDescriptor, 20> descs = []
+        {
+            std::array<Astra::ComponentDescriptor, 20> out{};
+            for (std::size_t i = 0; i < out.size(); ++i)
+            {
+                Astra::ComponentDescriptor& d = out[i];
+                d.id = static_cast<Astra::ComponentID>(i);
+                d.size = 8;
+                d.alignment = 8;
+                d.is_trivially_copyable = true;
+                d.is_trivially_default_constructible = true;
+                d.is_trivially_destructible = true;
+            }
+            return out;
+        }();
+        return Astra::ArchetypeColumnMeta::FromDescriptors(std::span<const Astra::ComponentDescriptor>(descs));
+    }
+
+    // Fills every slot of every column with a value unique to (column, slot) and reads them all
+    // back. Two columns that overlap, or a table entry that points at the wrong column, shows
+    // up as a mismatch; a table entry outside the chunk object's block shows up under ASan.
+    void ExpectColumnsHoldTheirOwnData(Astra::ArchetypeChunk& chunk, const Astra::ArchetypeColumnMeta& meta)
+    {
+        const std::size_t cap = chunk.GetCapacity();
+        for (std::size_t i = 0; i < cap; ++i)
+            chunk.AddEntity(Astra::Entity{}, Astra::Tick{1});
+
+        for (uint16_t c = 0; c < meta.columnCount; ++c)
+        {
+            const Astra::ComponentID id = meta.columns[c].id;
+            for (std::size_t i = 0; i < cap; ++i)
+            {
+                const uint64_t v = (uint64_t{c} << 32) | i;
+                std::memcpy(chunk.GetComponentPointer(id, i), &v, sizeof(v));
+            }
+        }
+        for (uint16_t c = 0; c < meta.columnCount; ++c)
+        {
+            const Astra::ComponentID id = meta.columns[c].id;
+            for (std::size_t i = 0; i < cap; ++i)
+            {
+                uint64_t v = 0;
+                std::memcpy(&v, chunk.GetComponentPointer(id, i), sizeof(v));
+                ASSERT_EQ(v, (uint64_t{c} << 32) | i) << "column " << c << " slot " << i;
+            }
+        }
+    }
+}
+
+// The column table is sized to the archetype and trails the chunk object in the same block.
+TEST(ChunkPoolTest, ChunkObjectSizedToColumns)
+{
+    using Chunk = Astra::ArchetypeChunk;
+    static_assert(sizeof(Chunk) < 512, "the chunk object carries no fixed-size column table");
+    static_assert(Chunk::ColumnTableOffset() >= sizeof(Chunk), "the table starts after the object");
+    static_assert(Chunk::ColumnTableOffset() % 32 == 0, "a 32-byte table entry never straddles a cache line");
+    static_assert(Chunk::ColumnTableOffset() < sizeof(Chunk) + 32, "no more padding than the entry alignment needs");
+    static_assert(!std::is_move_constructible_v<Chunk>, "a chunk cannot carry its trailing table along");
+
+    Astra::ArchetypeChunkPool pool;
+    const Astra::ArchetypeColumnMeta one = MakeSingleColumnMeta();
+    const Astra::ArchetypeColumnMeta wide = MakeWideMeta();
+    ASSERT_EQ(wide.columnCount, 20u);
+
+    for (const Astra::ArchetypeColumnMeta* meta : {&one, &wide})
+    {
+        auto c = pool.CreateChunk(32, pool.GetChunkSize(), meta);
+        ASSERT_NE(c, nullptr);
+        EXPECT_EQ(reinterpret_cast<std::uintptr_t>(c.get()) % Chunk::kObjectAlignment, 0u);
+
+        // Fresh chunk: every column version is zero and each column has its own 64-aligned run.
+        for (uint16_t k = 0; k < meta->columnCount; ++k)
+        {
+            EXPECT_EQ(c->GetColumnVersion(k), 0u);
+            EXPECT_EQ(c->GetColumnOffset(k) % 64, 0u);
+            const std::size_t end = c->GetColumnOffset(k) + meta->columns[k].stride * c->GetCapacity();
+            const std::size_t next = k + 1 < meta->columnCount
+                                         ? c->GetColumnOffset(static_cast<uint16_t>(k + 1))
+                                         : c->GetColumnVersionOffset();
+            EXPECT_LE(end, next);
+        }
+        EXPECT_LT(c->GetColumnVersionOffset(), c->GetChunkBytes());
+
+        ExpectColumnsHoldTheirOwnData(*c, *meta);
+        if (HasFatalFailure()) return;
+    }
 }
