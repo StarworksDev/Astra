@@ -65,7 +65,7 @@ namespace Astra
 
             ASTRA_NODISCARD constexpr explicit operator bool() const noexcept { return IsValid(); }
 
-            ASTRA_NODISCARD constexpr operator StorageType() const noexcept { return m_entity; }
+            ASTRA_NODISCARD constexpr explicit operator StorageType() const noexcept { return m_entity; }
 
             ASTRA_NODISCARD constexpr bool operator==(const BasicEntity& other) const noexcept = default;
             ASTRA_NODISCARD constexpr bool operator==(StorageType value) const noexcept { return m_entity == value; }
