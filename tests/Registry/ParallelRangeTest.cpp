@@ -389,10 +389,9 @@ namespace
     // than anything populate wrote. `serial` and `parallel` run the walk and collect the
     // visited entities. Compares the visited sets, every chunk's column versions, and
     // IsChanged/IsAdded of every probed type Ts for every entity at the walk tick.
-    // `expectDispatch` false: the shape must run serially (no ParallelFor call).
     template<typename... Ts, typename Populate, typename Serial, typename Parallel>
     void ExpectSerialParallelParity(Populate populate, Serial serial, Parallel parallel, uint32_t workers,
-                                    const Astra::Registry::Config& base = {}, bool expectDispatch = true)
+                                    const Astra::Registry::Config& base = {})
     {
         Astra::Registry::Config serialConfig = base;
         serialConfig.workScheduler = nullptr;
@@ -412,10 +411,7 @@ namespace
         std::vector<Astra::Entity> va, vb;
         serial(a, since, va);
         parallel(b, since, vb);
-        if (expectDispatch)
-            EXPECT_GE(rec->DispatchCount(), 1u) << "the parallel walk did not dispatch";
-        else
-            EXPECT_EQ(rec->DispatchCount(), 0u) << "the walk must run serially";
+        EXPECT_GE(rec->DispatchCount(), 1u) << "the parallel walk did not dispatch";
         EXPECT_FALSE(va.empty());
 
         std::sort(va.begin(), va.end());
@@ -794,7 +790,7 @@ namespace
             [](Astra::Registry& r) { return PopulateHealthWritten(r, kParityEntities); },
             SerialWalk<Position, Health, Astra::Changed<Health>>([](Position& p, Health& h) { p.x += 1.0f; h.current += 1; }),
             ParallelWalk<Position, Health, Astra::Changed<Health>>([](Position& p, Health& h) { p.x += 1.0f; h.current += 1; }), 8,
-            UniversalHealth(), /*expectDispatch=*/false);
+            UniversalHealth());
     }
 
     // ---- Aperiodic worlds ----
@@ -936,27 +932,63 @@ namespace
         }
     }
 
-    TEST(ParallelRange, UniversalChangedMutableShapeRunsSerially)
+    // An untracked Universal type in a Changed<> term and yielded non-const: the walk raises
+    // page versions that other ranges of the same page read. On a real pool the visited set
+    // and the change answers still match the serial walk of a twin registry.
+    TEST(ParallelRange, RealPoolUniversalChangedMutableMatchesSerial)
+    {
+        Astra::Registry twin(UniversalHealth());
+        const Astra::Tick twinSince = PopulateAperiodicStorage(twin, 100000);
+        std::vector<Astra::Entity> serial;
+        twin.CreateView<Position, Health, Astra::Changed<Health>>().Since(twinSince).ForEach(
+            [&](Astra::Entity e, Position& p, Health& h) { p.x += 1.0f; h.current += 1; serial.push_back(e); });
+
+        Astra::Registry::Config cfg = UniversalHealth();
+        cfg.workScheduler = std::make_shared<TestWorkerPool>(4);
+        Astra::Registry reg(cfg);
+        const Astra::Tick since = PopulateAperiodicStorage(reg, 100000);
+        ASSERT_EQ(since, twinSince);
+        std::mutex mutex;
+        std::vector<Astra::Entity> parallel;
+        reg.CreateView<Position, Health, Astra::Changed<Health>>().Since(since).ParallelForEach(
+            [&](Astra::Entity e, Position& p, Health& h)
+            {
+                p.x += 1.0f;
+                h.current += 1;
+                std::lock_guard lock(mutex);
+                parallel.push_back(e);
+            });
+
+        std::sort(serial.begin(), serial.end());
+        std::sort(parallel.begin(), parallel.end());
+        EXPECT_FALSE(serial.empty());
+        EXPECT_TRUE(serial == parallel);
+        const Astra::Tick walk = reg.CurrentTick();
+        ASSERT_EQ(twin.CurrentTick(), walk);
+        for (const Astra::Entity e : AllEntities(reg))
+        {
+            ASSERT_EQ(reg.IsChanged<Health>(e, walk - 1), twin.IsChanged<Health>(e, walk - 1)) << e.GetValue();
+            ASSERT_EQ(std::as_const(reg).GetComponent<Health>(e)->current,
+                      std::as_const(twin).GetComponent<Health>(e)->current) << e.GetValue();
+        }
+    }
+
+    TEST(ParallelRange, UniversalChangedMutableWithContextUsesRangeItems)
     {
         auto rec = std::make_shared<RecordingScheduler>(8);
         Astra::Registry::Config cfg = UniversalHealth();
         cfg.workScheduler = rec;
         Astra::Registry reg(cfg);
-        const Astra::Tick since = PopulateHealthWritten(reg, 100000);
-        auto view = reg.CreateView<Position, Health, Astra::Changed<Health>>();
-
-        size_t visits = 0;
-        view.Since(since).ParallelForEach([&](Position&, Health&) { ++visits; });
-        EXPECT_EQ(rec->DispatchCount(), 0u);
-        EXPECT_GT(visits, 0u);
+        const Astra::Tick since = PopulateAperiodicStorage(reg, 100000);
 
         std::vector<uint32_t> factoryCalls;
-        const size_t n = view.ParallelForEachWithContext(since,
+        const size_t n = reg.CreateView<Position, Health, Astra::Changed<Health>>().ParallelForEachWithContext(since,
             [&](uint32_t w) { factoryCalls.push_back(w); return w; },
-            [](Astra::Entity, Position&, Health&, uint32_t) {});
-        EXPECT_EQ(rec->DispatchCount(), 0u);
-        EXPECT_EQ(n, 1u);
-        ASSERT_EQ(factoryCalls.size(), 1u);
-        EXPECT_EQ(factoryCalls[0], 0u);
+            [](Astra::Entity, Position&, Health& h, uint32_t) { h.current += 1; });
+        EXPECT_GE(rec->DispatchCount(), 1u);
+        EXPECT_GE(n, 2u);
+        ASSERT_EQ(factoryCalls.size(), n);
+        for (size_t w = 0; w < n; ++w)
+            EXPECT_EQ(factoryCalls[w], w);
     }
 }

@@ -372,25 +372,37 @@ threads are deferred via `CommandBuffer` (thread-safe). `RelationshipGraph`
 traversal caches and `MetaRegistry` are internally synchronized so concurrent
 reads through an injected scheduler stay safe.
 
+How a parallel walk splits a view:
+
+- Most views are cut into 64-aligned entity ranges, grouped into work items
+  whose size depends on the number of cores, so two workers can walk different
+  entities of the same chunk. Every chunk is decided and stamped on the calling
+  thread before any body runs.
+- A view with at least one Sparse required argument and no Table component
+  among its required arguments and its `With`/`Changed`/`Added` filters is
+  driven by its smallest Sparse set instead: each work item is a run of 1024
+  entries of that set, the item count does not depend on the number of cores,
+  and each entity is decided and stamped when its item reaches it.
+
 What a `ParallelForEach` body may do:
 
-- A parallel walk splits the view into 64-aligned entity ranges grouped into
-  work items, so two workers can walk different entities of the same chunk.
 - A body may write the components the view yields, through the yielded
   references, and may call non-const `GetComponent<T>`, `Modified<T>` and
   `SetIfNeq` **on the entity it is visiting, and only that entity**.
+- A body must not read another entity's components that the view yields
+  non-const: that entity's own worker may be writing them at the same time.
 - `SetEnabled`, structural calls (create/destroy, add/remove) and Registry
   writes to any other entity are owner-thread calls: record them into
   `sub.Commands()` or a `CommandBuffer` and apply them after the walk.
-- In a view with a `Changed<U>` term for a type `U` the registry declares
-  Universal, writing `U` through the Registry from the body is not supported.
 - The work-item index `w` a `ParallelForEachWithContext` factory receives, and
-  the count it returns, depend on the number of cores; the order deferred
-  commands are applied in does not. Do not store `w` or compare it across
-  machines.
-- `ParallelForEachWithContext` decides and stamps every chunk before any body
-  runs, also with no scheduler, so a body's owner-thread `Modified<T>` does not
-  make a later chunk pass `Changed<T>` in the same call.
+  the count it returns, depend on the number of cores for a range-split view
+  (not for a Sparse-driven one); the order deferred commands are applied in
+  does not. Do not store `w` or compare it across machines.
+- On a range-split view, `ParallelForEachWithContext` decides and stamps every
+  chunk before any body runs, also with no scheduler, so a body's owner-thread
+  `Modified<T>` does not make a later chunk pass `Changed<T>` in the same call.
+  A Sparse-driven view decides each entity when its item reaches it, so there
+  such a write can change the verdict of an entity visited later.
 
 ```cpp
 // No scheduler -- all Parallel* APIs run sequentially inline (the default)

@@ -281,10 +281,6 @@ namespace Astra
                 quickCount += archetype->GetEntityCount();
             }
 
-            // One view shape must run serially: see RunsSeriallyOnly.
-            if (RunsSeriallyOnly())
-                return ForEachSince(since, adapted);
-
             // Entity ranges. Serial (the stamped ForEach walk, before any planning, so no chunk
             // is stamped twice) without a scheduler, with one worker, or below kParallelMinEntities.
             const uint32_t workers = m_scheduler ? m_scheduler->WorkerCount() : 0;
@@ -330,19 +326,19 @@ namespace Astra
          * archetypes, and two items may share a chunk. Phase 2, on the workers:
          * each item walks its ranges with per-entity work only (Mut<T> marks,
          * Universal page stamps through their relaxed-atomic arm, the per-entity
-         * change and enabled filters over the item's own slots). A Sparse-driven
-         * view keeps fixed items of Detail::SparseParallelItemEntries() entries of
-         * the driving set. One shape runs serially as one item: an untracked
-         * Universal U in a Changed<U>/Added<U> term yielded non-const
-         * (RunsSeriallyOnly).
+         * change and enabled filters over the item's own slots).
          *
-         * The item boundaries, and so `w` and the returned count, depend on
-         * WorkerCount(): do not store `w` or compare it across machines. The order
-         * deferred commands are applied in does not depend on it.
+         * A Sparse-driven view (PickSparseDriver) has no phase 1: its items are fixed
+         * runs of Detail::SparseParallelItemEntries() entries of the driving set, and
+         * each entity is decided and stamped when its item reaches it.
          *
-         * Because phase 1 runs first, an owner-thread Modified<T> made by a body
-         * cannot make a later chunk pass a Changed<T> term in the same call, also
-         * when the items then run inline.
+         * On the range path the item boundaries, and so `w` and the returned count,
+         * depend on WorkerCount(): do not store `w` or compare it across machines.
+         * The order deferred commands are applied in does not depend on it.
+         *
+         * On the range path, because phase 1 runs first, an owner-thread Modified<T>
+         * made by a body cannot make a later chunk pass a Changed<T> term in the same
+         * call, also when the items then run inline.
          *
          * DETERMINISM (critical): the factory argument is the FLAT work-item
          * index `w`, NOT a per-archetype chunk index. Two items of different
@@ -364,8 +360,7 @@ namespace Astra
          * distinct flat indices `w` in [0, items)
          * the factory could have been called with, IDENTICAL on the scheduler-
          * dispatch and inline paths (both process every item). Every
-         * early-return path returns 0; the serial-only shape runs one item and
-         * returns 1. SystemContext::ParallelForEach uses this
+         * early-return path returns 0. SystemContext::ParallelForEach uses this
          * to advance its per-scope iterationIndex band by exactly the number of
          * distinct iterationIndex values this call could have stamped, keeping
          * deferred-command SortKeys globally unique across sequential calls.
@@ -431,18 +426,6 @@ namespace Astra
             for (Archetype* archetype : m_archetypes)
             {
                 quickCount += archetype->GetEntityCount();
-            }
-
-            // The serial-only shape (see RunsSeriallyOnly): one sub-context, the serial walk.
-            if (RunsSeriallyOnly())
-            {
-                auto sub = factory(0u);
-                auto wrapped = [&body, &sub](Astra::Entity e, auto&&... comps)
-                {
-                    body(e, std::forward<decltype(comps)>(comps)..., sub);
-                };
-                ForEachSince(since, wrapped);
-                return 1;
             }
 
             // Entity ranges. The plan is always built (one worker without a scheduler), so the
@@ -3083,6 +3066,13 @@ namespace Astra
                 break;
             case StorageKind::Universal:
             {
+                // An untracked U answers with its page version, which workers on other ranges
+                // of the same page may be raising while this scan reads it (both sides take
+                // the relaxed-atomic arm). The verdict cannot change: a walk raises a page only
+                // for an entity it visits, which already passed IsNewer(pageVersion, since),
+                // and raising the version to `now` keeps it newer than `since`. So every
+                // entity of a raised page passed before the raise and still passes after it,
+                // serially or in parallel, in any order.
                 const UniversalColumn* col = m_stores[PlanIndex<Bare>].universal;
                 for (size_t i = 0; i < n; ++i)
                 {
@@ -3228,37 +3218,6 @@ namespace Astra
                 for (size_t i = w.lo + begin; i < w.lo + end; ++i)
                     InvokeStorageEntity<true, Par>(w.entities[i], i, w.req, w.opt, func, now, reqSeq, optSeq);
             }
-        }
-
-        // ---- The one view shape a parallel walk runs serially ----
-        // An untracked type U that this registry declares Universal, named in a Changed<U> or
-        // Added<U> term and yielded non-const: the walk's own per-entity MarkWritten bumps U's
-        // page version, and the change tier of every entity on that page reads it. Pages follow
-        // entity ids, not chunks, so ranges on different workers share pages and the answer
-        // would depend on timing. Only types that are both change-term types and non-const
-        // yields are candidates; a view with none compiles the test to false.
-        template<typename U, typename Tuple> struct AnyMutableYieldOf;
-        template<typename U, typename... Ts> struct AnyMutableYieldOf<U, std::tuple<Ts...>>
-            : std::bool_constant<((Detail::IsMutableYield<Ts> && std::is_same_v<std::remove_const_t<Ts>, U>) || ...)> {};
-
-        template<typename T>
-        ASTRA_NODISCARD bool IsSerialOnlyChangeTerm() const noexcept
-        {
-            using U = std::remove_const_t<T>;
-            if constexpr (!IsChangeTrackedV<U> && (AnyMutableYieldOf<U, RequiredTypes>::value || AnyMutableYieldOf<U, OptionalTypes>::value))
-                return m_kinds[PlanIndex<U>] == StorageKind::Universal;
-            else
-                return false;
-        }
-
-        ASTRA_NODISCARD bool RunsSeriallyOnly() const noexcept
-        {
-            bool serial = false;
-            [&]<typename... Ts>(std::tuple<Ts...>*)
-            {
-                ((serial = serial || IsSerialOnlyChangeTerm<Ts>()), ...);
-            }(static_cast<decltype(std::tuple_cat(std::declval<ChangedTypes>(), std::declval<AddedTypes>()))*>(nullptr));
-            return serial;
         }
 
         // ---- Random access (spec s6.5): Get / Single / Contains ----
