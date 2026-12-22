@@ -797,6 +797,114 @@ namespace
             UniversalHealth(), /*expectDispatch=*/false);
     }
 
+    // ---- Aperiodic worlds ----
+    // No pick below repeats with a period dividing 64, so a range that reads the wrong slots
+    // (a word set or tick pointer not offset to its own `lo`) sees different bits than the
+    // serial walk and fails parity.
+
+    bool Pick(size_t i, uint32_t k)
+    {
+        return ((static_cast<uint64_t>(i) * 2654435761ull) >> 11) % k == 0;
+    }
+
+    // <Position, Hierarchy> one at a time; Hierarchy disabled on a third of the entities.
+    Astra::Tick PopulateAperiodicDisabled(Astra::Registry& reg, size_t n)
+    {
+        const std::vector<Astra::Entity> es = MakeOneByOne<Position, Hierarchy>(reg, n);
+        for (size_t i = 0; i < es.size(); ++i)
+            if (Pick(i, 3))
+                (void)reg.SetEnabled<Hierarchy>(es[i], false);
+        return reg.AdvanceTick() - 1;
+    }
+
+    // Position on every entity, TrackedPos and Health added to each (Table or Universal, by
+    // the registry's Config), PosS on about half, SpE on about half (a third of its holders
+    // disabled). After the `since` tick: TrackedPos and SpE written on about a third of their
+    // holders, Health on every entity of about half of the Universal pages (an untracked
+    // Universal type keeps one version per page).
+    Astra::Tick PopulateAperiodicStorage(Astra::Registry& reg, size_t n)
+    {
+        std::vector<Astra::Entity> all;
+        all.reserve(n);
+        for (size_t i = 0; i < n; ++i)
+        {
+            const Astra::Entity e = reg.CreateEntity<Position>();
+            all.push_back(e);
+            (void)reg.AddComponent(e, TrackedPos{});
+            (void)reg.AddComponent(e, Health{});
+            if (Pick(i + 1, 2))
+                (void)reg.AddComponent(e, PosS{});
+            if (Pick(i + 2, 2))
+            {
+                (void)reg.AddComponent(e, SpE{});
+                if (Pick(i + 3, 3))
+                    (void)reg.SetEnabled<SpE>(e, false);
+            }
+        }
+        const Astra::Tick t = reg.AdvanceTick();
+        for (size_t i = 0; i < n; ++i)
+        {
+            const Astra::Entity e = all[i];
+            if (Pick(i + 4, 3))
+                EXPECT_TRUE(reg.Modified<TrackedPos>(e));
+            if (Pick(i + 2, 2) && Pick(i + 5, 3))
+                EXPECT_TRUE(reg.Modified<SpE>(e));
+            if (Pick(e.GetID() / Astra::UNIVERSAL_PAGE_SLOTS + 6, 2))
+                EXPECT_TRUE(reg.Modified<Health>(e));
+        }
+        reg.AdvanceTick();
+        return t - 1;
+    }
+
+    Astra::Registry::Config UniversalTrackedPos()
+    {
+        Astra::Registry::Config cfg;
+        cfg.AddUniversal<TrackedPos>();
+        return cfg;
+    }
+
+    TEST(ParallelRangeParity, EnabledRequiredAperiodic)
+    {
+        ExpectSerialParallelParity<Position, Hierarchy>(
+            [](Astra::Registry& r) { return PopulateAperiodicDisabled(r, kParityEntities); },
+            SerialWalk<Position, Hierarchy>([](Position& p, Hierarchy& h) { p.x += 1.0f; h.parent += 1; }),
+            ParallelWalk<Position, Hierarchy>([](Position& p, Hierarchy& h) { p.x += 1.0f; h.parent += 1; }), 8);
+    }
+
+    TEST(ParallelRangeParity, SparseTrackedChangedAperiodic)
+    {
+        ExpectSerialParallelParity<Position, SpE>(
+            [](Astra::Registry& r) { return PopulateAperiodicStorage(r, kParityEntities); },
+            SerialWalk<Position, SpE, Astra::Changed<SpE>>([](Position& p, SpE& s) { p.x += 1.0f; s.v += 1.0f; }),
+            ParallelWalk<Position, SpE, Astra::Changed<SpE>>([](Position& p, SpE& s) { p.x += 1.0f; s.v += 1.0f; }), 8);
+    }
+
+    TEST(ParallelRangeParity, StorageTableTrackedChangedAperiodic)
+    {
+        ExpectSerialParallelParity<TrackedPos, PosS>(
+            [](Astra::Registry& r) { return PopulateAperiodicStorage(r, kParityEntities); },
+            SerialWalk<TrackedPos, PosS, Astra::Changed<TrackedPos>>([](TrackedPos& p, PosS& s) { p.x += 1.0f; s.y += 1.0f; }),
+            ParallelWalk<TrackedPos, PosS, Astra::Changed<TrackedPos>>([](TrackedPos& p, PosS& s) { p.x += 1.0f; s.y += 1.0f; }), 8);
+    }
+
+    TEST(ParallelRangeParity, UniversalUntrackedChangedAperiodic)
+    {
+        ExpectSerialParallelParity<Position, Health>(
+            [](Astra::Registry& r) { return PopulateAperiodicStorage(r, kParityEntities); },
+            SerialWalk<Position, const Health, Astra::Changed<Health>>([](Position& p, const Health&) { p.x += 1.0f; }),
+            ParallelWalk<Position, const Health, Astra::Changed<Health>>([](Position& p, const Health&) { p.x += 1.0f; }), 8,
+            UniversalHealth());
+    }
+
+    TEST(ParallelRangeParity, UniversalTrackedChangedAperiodic)
+    {
+        ExpectSerialParallelParity<Position, TrackedPos>(
+            [](Astra::Registry& r) { return PopulateAperiodicStorage(r, kParityEntities); },
+            SerialWalk<Position, TrackedPos, Astra::Changed<TrackedPos>>([](Position& p, TrackedPos& t) { p.x += 1.0f; t.x += 1.0f; }),
+            ParallelWalk<Position, TrackedPos, Astra::Changed<TrackedPos>>([](Position& p, TrackedPos& t) { p.x += 1.0f; t.x += 1.0f; }), 8,
+            UniversalTrackedPos());
+    }
+
     TEST(ParallelRange, StorageLargestUnitIsAtMostOneGrain)
     {
         auto rec = std::make_shared<RecordingScheduler>(8);
