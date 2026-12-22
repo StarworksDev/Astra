@@ -16,7 +16,7 @@
 
 namespace Astra
 {
-    // Who is bound to a meta entry (spec 2026-09-09 §3.2). One per module
+    // Who is bound to a meta entry. One per module
     // that has registered, adopted, or drained this type. The TOP binder is
     // the one whose closures the entry's TypeMeta content currently carries.
     struct MetaBinder
@@ -24,7 +24,7 @@ namespace Astra
         ModuleToken module = nullptr;
         MetaBuildFn build  = nullptr;   // null: this module has no reflect factory for the type
                                         // (registered a component it did not reflect) -- it can
-                                        // hold refs but never source content (§3.6)
+                                        // hold refs but never source content
         uint32_t    refs   = 0;         // live-or-shadowed registry slots + RegisterMeta adoptions
         bool        pinned = false;     // resident module: never removed at zero refs
     };
@@ -39,7 +39,7 @@ namespace Astra
      * Instance() resolves through the active TypeContext, so all modules
      * sharing one context see the same metadata.
      *
-     * Lifetime (spec 2026-09-09 §3.3): an entry's TypeMeta address is stable
+     * Lifetime: an entry's TypeMeta address is stable
      * for the entry's whole life. Registrations bind and acquire refs; a
      * binder leaves the stack only at zero refs and unpinned; the entry is
      * erased only when its stack is empty. Bind/Acquire/InstallBaseline never
@@ -209,7 +209,7 @@ namespace Astra
             return result;
         }
 
-        // ==== Binder stack (spec 2026-09-09 §3.3) =============================
+        // ==== Binder stack =============================
 
         // Drain / ReflectType path. Entry absent: install from `fresh` with
         // `who`'s binder (refs 0, pinned iff Resident) as the only one. Entry
@@ -218,7 +218,7 @@ namespace Astra
         // this also covers a binder-less entry from Register/RebindInPlace,
         // where the stack is empty and this binder becomes its only one),
         // UNLESS the stack is NON-EMPTY and every existing binder is
-        // null-build (spec 2026-09-09 §3.6 degraded state: a real binder
+        // null-build (degraded state: a real binder
         // stack survived a departed top with nothing left that can rebuild
         // its content). In that case first-wins would strand the entry with
         // unrebuildable content forever, so this binder goes ON TOP instead
@@ -284,7 +284,7 @@ namespace Astra
         // this module's closures. An EXISTING null-build binder is upgraded in
         // place when this call supplies a thunk: a module that registered the
         // component before its reflect data was compiled in can now source
-        // content, and leaving it null-build would strand the entry in §3.6's
+        // content, and leaving it null-build would strand the entry in the
         // degraded state the moment it ends up on top. Identity mismatch on any
         // supplied fresh -> Refused. No ref change on any path. Never runs a
         // thunk, and emits every diagnostic only after the mutex is released.
@@ -343,7 +343,7 @@ namespace Astra
                             // reflect data not compiled in yet) can now source
                             // content. Adopt the thunk in place -- leaving the
                             // binder null-build would strand the entry in the
-                            // degraded state of §3.6 the moment it ends up on top.
+                            // degraded state the moment it ends up on top.
                             if (build != nullptr && e.binders[idx].build == nullptr)
                             {
                                 e.binders[idx].build = build;
@@ -395,7 +395,7 @@ namespace Astra
         // (log + ENSURE, after the mutex is released) and the content left
         // alone. Both still report Rebound, because the departing binder's
         // release completed. A new top with no build thunk cannot rebuild -> Retained
-        // + warning (§3.6). An empty stack erases the entry and both link rows
+        // + warning. An empty stack erases the entry and both link rows
         // (Erased). Unknown hash/module, or a binder already at zero refs,
         // -> Unbound (the latter ENSUREs: release without acquire).
         ReleaseOutcome Release(uint64_t hash, ModuleToken module)
@@ -448,7 +448,7 @@ namespace Astra
                                 // points at the departed module's closures and nothing can
                                 // rebuild it. Keep the entry (its address stays valid for
                                 // cached descriptors); name the hash, NOT typeName, which
-                                // may already view unmapped memory (§3.6).
+                                // may already view unmapped memory.
                                 unrebuildable = "MetaRegistry: meta content for hash " + std::to_string(hash)
                                               + " is bound to a departed module and no remaining binder can rebuild it";
                                 outcome = ReleaseOutcome::Retained;
@@ -774,7 +774,7 @@ namespace Astra
             // Registry-owned copy of the type name; meta->typeName always views
             // it. The incoming name views the binding module's image (a
             // TypeID<T>::Name() slice), and content can outlive that module --
-            // the Retained-unrebuildable state of spec 2026-09-09 §3.6 -- while
+            // the Retained-unrebuildable state -- while
             // SameIdentity, CollisionMessage and GetByName keep reading it: the
             // same use-after-unload class as the former type_info* discriminator
             // (TypeContext.hpp). Heap-held because FlatMap moves its Entry values.
@@ -841,7 +841,7 @@ namespace Astra
         }
 
         // True when the stack is NON-EMPTY and no binder in it can source
-        // content (spec 2026-09-09 §3.6 degraded state). Deliberately false
+        // content (degraded state). Deliberately false
         // (not vacuously true) for an empty stack: a binder-less entry
         // (Register/RebindInPlace, no binder pushed yet) has nothing to
         // rescue, so it must take the ordinary bottom-insert/first-wins path
@@ -1071,7 +1071,7 @@ namespace Astra
                     // Runs in the ENQUEUING module: the queue is module-local
                     // and is drained by that module's own SetTypeContext /
                     // Instance(), so the identity read here is this module's
-                    // -- token AND residency (spec 2026-09-09 §3.5 flow 1).
+                    // -- token AND residency.
                     // Installs a refs-0 baseline binder; first-wins content.
                     ctx.Meta().InstallBaseline(meta->typeHash, CurrentModuleIdentity(),
                                                &BuildMetaThunk<T>, std::move(*meta));

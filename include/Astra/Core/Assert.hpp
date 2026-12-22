@@ -15,7 +15,7 @@
 // while leaving NDEBUG undefined (Release/Dist is the reverse), so ASTRA_ASSERT is
 // active in exactly the same builds it always was.
 //
-// One accepted behavior change (Log/Assert host-adoption decision): with NEITHER an
+// One accepted behavior change: with NEITHER an
 // assert handler NOR a log sink installed, the stderr fallback tags category "Mosaic",
 // not "Astra". It only surfaces in that degenerate no-sink case; an installed handler
 // or sink never sees it (and the Astra tests check level/message/condition, not that

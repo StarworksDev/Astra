@@ -18,7 +18,7 @@ namespace Astra
         #define ASTRA_MAX_COMPONENTS 128u
     #endif
 
-    // Storage policies (spec 2026-10-01 s3.2, s4): sparse slots per registry, entries
+    // Storage policies: sparse slots per registry, entries
     // per sparse-set page, slots per universal-column page. Overridable like
     // ASTRA_MAX_COMPONENTS; the constexpr mirrors below are what code reads.
     #ifndef ASTRA_MAX_SPARSE_COMPONENTS
@@ -64,7 +64,7 @@ namespace Astra
     using MetaBuildFn = TypeMeta (*)();
 
     /**
-     * Opt-in enableability (spec 2026-07-25 §2). A component is enableable iff
+     * Opt-in enableability. A component is enableable iff
      * it declares `static constexpr bool AstraEnableable = true` or specializes
      * Astra::EnableableTraits<T>. Enableable columns carry per-chunk disabled
      * bits; everything else pays nothing.
@@ -72,12 +72,12 @@ namespace Astra
     template<typename T>
     struct EnableableTraits
     {
-        // NOTE: `requires {...} && T::AstraEnableable` (the spec's literal shape) does
+        // NOTE: `requires {...} && T::AstraEnableable` (the literal shape) does
         // NOT compile as a single expression -- the right operand of && is not inside
         // the requires-expression's SFINAE-protected scope, so for a T lacking the
         // member (or a non-class T like `int`) MSVC hard-errors resolving `T::AstraEnableable`
         // instead of short-circuiting. if constexpr genuinely gates instantiation of the
-        // branch not taken, which is what the spec's short-circuit intent requires.
+        // branch not taken, which is what the short-circuit intent requires.
         static constexpr bool value = []() constexpr
         {
             if constexpr (requires { { T::AstraEnableable } -> std::convertible_to<bool>; })
@@ -91,7 +91,7 @@ namespace Astra
     inline constexpr bool IsEnableableV = EnableableTraits<std::remove_const_t<T>>::value;
 
     /**
-     * Opt-in exact change tracking (spec 2026-09-10 §3.2). A component is
+     * Opt-in exact change tracking. A component is
      * change-tracked iff it declares `static constexpr bool AstraChangeTracked = true`
      * or specializes Astra::ChangeTrackedTraits<T>. Tracked columns carry per-entity
      * {added, changed} ticks (8 B per entity per tracked column) and are handed out as
@@ -141,7 +141,7 @@ namespace Astra
     inline constexpr bool IsTransientResourceV = TransientResourceTraits<std::remove_const_t<T>>::value;
 
     /**
-     * Storage policy (spec 2026-10-01 s3.2, decision D1). A component TYPE declares where
+     * Storage policy. A component TYPE declares where
      * its data lives with `static constexpr auto AstraStorage = Astra::Storage::Sparse;`
      * or by specializing Astra::StorageTraits<T>. Default: Table (archetype columns).
      * Universal is NOT a type trait: a Registry declares it (Registry::Config::AddUniversal),
@@ -155,7 +155,6 @@ namespace Astra
         // A type naming an AstraStorage member at all, and one whose member is a valid
         // Astra::Storage. StorageTraits refuses the first without the second, so a wrongly
         // typed declaration (an int, an Astra::StorageKind) can never silently stay Table
-        // (final review M1).
         template<typename T>
         concept NamesAstraStorage = requires { T::AstraStorage; };
         template<typename T>
@@ -190,7 +189,7 @@ namespace Astra
     {
         // A yielded component whose access is non-const and which has storage. Only
         // these columns get the coarse change-detection stamp when a view enters a
-        // chunk (spec 2026-09-10 §2.3): const yields never stamp, tags have no column.
+        // chunk: const yields never stamp, tags have no column.
         // Lives here (not Query.hpp) because Archetype::ForEachBody needs it and
         // Archetype.hpp cannot include Query.hpp (Query.hpp includes Archetype.hpp).
         template<typename C>
@@ -230,7 +229,7 @@ namespace Astra
         bool isEnableable = false;   // defaults false (same rationale as is_trivially_destructible above): a hand-built descriptor stays safe; the registry factory assigns IsEnableableV<T>
         bool isChangeTracked = false;   // defaults false (hand-built descriptors stay safe); the registry factory assigns IsChangeTrackedV<T>
         bool isTransientResource = false;   // defaults false (a hand-built descriptor persists as before); the registry factory assigns IsTransientResourceV<T>
-        Storage storage = Storage::Table;   // the type's Storage trait (spec 2026-10-01 s3.2); hand-built descriptors default to Table. Universal is per-registry (ComponentStorage::KindOf) and never stored here.
+        Storage storage = Storage::Table;   // the type's Storage trait; hand-built descriptors default to Table. Universal is per-registry (ComponentStorage::KindOf) and never stored here.
         ConstructFn* defaultConstruct;
         DestructFn* destruct;
         CopyConstructFn* copyConstruct;
@@ -365,8 +364,8 @@ namespace Astra
     // pointer convention across surfaces -- this sentinel on the by-hash/name Get and by-ID
     // signal paths, versus a per-type &emptyInstance on the typed AddComponent<T>/RemoveComponent<T>
     // signal paths. Both mean "present, no data"; do NOT compare a tag's component pointer for
-    // identity across paths. (Registry::InspectEntity still reports nullptr for a tag -- a
-    // tracked follow-up to unify on this sentinel.)
+    // identity across paths. (Registry::InspectEntity still reports nullptr for a tag -- not yet
+    // unified on this sentinel.)
     inline void* EmptyComponentSentinel() noexcept
     {
         static std::byte sentinel{};

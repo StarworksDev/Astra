@@ -399,13 +399,13 @@ namespace Astra
 
             // Take the bulk path only for hook-free trivially-copyable T; a type that
             // is trivially copyable AND defines a Serialize hook must be read element-
-            // wise so the hook is honored symmetrically with the writer (IM-8).
+            // wise so the hook is honored symmetrically with the writer.
             constexpr bool kBulk = std::is_trivially_copyable_v<T> && !HasSerializeMethod<T, BinaryReader>;
 
             // Sanity check to prevent huge allocations
             // For the bulk (POD) path we know the exact per-element on-disk size;
             // otherwise every element consumes at least 1 byte, so reject any count
-            // that cannot possibly fit in what remains BEFORE reserving (IM-12).
+            // that cannot possibly fit in what remains BEFORE reserving.
             if constexpr (kBulk)
             {
                 if (size > (m_size - m_position) / sizeof(T))
@@ -453,7 +453,7 @@ namespace Astra
         BinaryReader& operator()(std::array<T, N>& arr)
         {
             // See the vector overload: hook-bearing trivially-copyable T must be read
-            // element-wise so its Serialize hook is honored (IM-8).
+            // element-wise so its Serialize hook is honored.
             if constexpr (std::is_trivially_copyable_v<T> && !HasSerializeMethod<T, BinaryReader>)
             {
                 // Read all at once for POD types
@@ -569,7 +569,7 @@ namespace Astra
 
             // Every entry writes a key and a value, i.e. at least 1 byte on disk;
             // reject a count that cannot fit in what remains BEFORE reserving so a
-            // tiny corrupt input cannot drive a huge speculative allocation (IM-12).
+            // tiny corrupt input cannot drive a huge speculative allocation.
             if (CountExceedsRemaining(size, 1))
             {
                 m_error = SerializationError::CorruptedData;
@@ -636,7 +636,7 @@ namespace Astra
 
             // Every element writes at least 1 byte on disk; reject a count that cannot
             // fit in what remains BEFORE reserving so a tiny corrupt input cannot drive
-            // a huge speculative allocation (IM-12).
+            // a huge speculative allocation.
             if (CountExceedsRemaining(size, 1))
             {
                 m_error = SerializationError::CorruptedData;
@@ -791,7 +791,7 @@ namespace Astra
             // Skipped bytes MUST feed the running checksum exactly as ReadBytes does:
             // WritePadding emits real zero bytes through WriteBytes (folded into the
             // writer's checksum), so a reader that merely advances past them would
-            // always mismatch the checksum (IM-11). Mirror ReadBytes' guard, which is
+            // always mismatch the checksum. Mirror ReadBytes' guard, which is
             // evaluated against the start position before it advances.
             const bool updateChecksum = m_checksumEnabled && m_position >= m_headerSize && m_headerSize > 0;
 

@@ -16,7 +16,7 @@
 namespace Astra
 {
     /**
-     * Universal-component storage (spec 2026-10-01 s4.2). There is one per component
+     * Universal-component storage. There is one per component
      * that a registry declares universal.
      *
      * Layout: a paged, slot-indexed column with no indirection. The value of entity e
@@ -131,7 +131,7 @@ namespace Astra
         // absent or stale handle, or for a tag, which has no value (the Table rule for a
         // column-less tag).
         // `Par`: a parallel view driver (workers on different chunks share a page): the page
-        // version goes through a relaxed atomic_ref store (RULINGS Task 28); the per-slot
+        // version goes through a relaxed atomic_ref store; the per-slot
         // tick belongs to this entity alone and stays plain.
         template<bool Par = false>
         bool MarkWritten(Entity e, Tick now) noexcept
@@ -269,7 +269,7 @@ namespace Astra
         // Get(e) with the page lookup cached in `c`. Re-reads m_pages[page] and re-tests the
         // slot's live bit and the stored handle for EVERY call (one bounds check, one load,
         // one bit test, one compare), so a slot that is not live -- a suspended universal
-        // after a module unload (spec s4.4), a stale handle, a freed page -- answers nullptr.
+        // after a module unload, a stale handle, a freed page -- answers nullptr.
         ASTRA_NODISCARD void* GetCached(Entity e, Cursor& c) const noexcept
         {
             const std::size_t pageIndex = PageOf(e);
@@ -317,7 +317,7 @@ namespace Astra
             return page.data + slot * m_desc.size;
         }
 
-        // s4.2 step 1. `src` == nullptr: default-construct; otherwise move-construct from it.
+        // Step 1. `src` == nullptr: default-construct; otherwise move-construct from it.
         void* ConstructImpl(Entity e, void* src)
         {
             ASTRA_ASSERT(e.IsValid(), "UniversalColumn::Construct: invalid entity");

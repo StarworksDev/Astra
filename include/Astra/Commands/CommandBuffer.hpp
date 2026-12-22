@@ -36,8 +36,8 @@ namespace Astra
     /**
      * Internal segmented byte storage for commands. Commands are stored as
      * [Header][Payload] pairs inside a chain of STABLE blocks: once written,
-     * a command's bytes never move until Clear()/destruction (Commands C1
-     * fix -- growth acquires a fresh block instead of relocating). Commands
+     * a command's bytes never move until Clear()/destruction (growth acquires a fresh
+     * block instead of relocating). Commands
      * never straddle blocks; walks use CommandHeader::totalSize within each
      * block's [base, base+used) extent.
      */
@@ -207,7 +207,7 @@ namespace Astra
     public:
         using ExecutionError = CommandError;
 
-        // Placeholder-resolution map (Theme B2 Task 5): maps a deferred-mode
+        // Placeholder-resolution map: maps a deferred-mode
         // placeholder Entity's raw storage value -> the real Entity it resolved
         // to. Populated as CreateEntity/CreateEntities commands are applied at
         // flush; consumed to translate every later command's Entity fields.
@@ -267,7 +267,7 @@ namespace Astra
             m_hasCustomSortKey = true;
         }
 
-        // ============= Deferred-Command Error Reporting (Task 4) =============
+        // ============= Deferred-Command Error Reporting =============
 
         /**
          * Push a Task-4 deferred-command error into THIS buffer's own error
@@ -310,7 +310,7 @@ namespace Astra
          * time, in this mode CreateEntity/CreateEntities must only be recorded
          * from the thread that owns the Registry.
          *
-         * DEFERRED mode (ParallelCommandBuffer per-worker buffers, Task 5):
+         * DEFERRED mode (ParallelCommandBuffer per-worker buffers):
          * returns a PLACEHOLDER Entity and records the create command WITHOUT
          * allocating from the EntityManager -- fully worker-safe. The
          * placeholder may be used in subsequent deferred ops recorded into the
@@ -552,7 +552,7 @@ namespace Astra
 
         /**
          * Defer an enable/disable toggle of enableable component T on an entity
-         * (spec 2026-07-25 §7). Applied at flush via Registry::SetEnabledByID;
+         * Applied at flush via Registry::SetEnabledByID;
          * mirrors RemoveComponent's header + POD-payload shape (no inline data).
          */
         template<Component T>
@@ -886,7 +886,7 @@ namespace Astra
 
             m_lastExecutedCount = 0;
 
-            // CR-2: if any record method hit arena exhaustion, this buffer is
+            // If any record method hit arena exhaustion, this buffer is
             // INCOMPLETE (>=1 command silently dropped). Applying its partial
             // contents would silently execute a truncated operation set, so
             // refuse the whole flush, clean up as the partial-failure path
@@ -917,7 +917,7 @@ namespace Astra
 
             // Walk each STABLE block in acquisition order (== record order):
             // every command lives wholly within one block's [base, base+used)
-            // extent (C1 fix -- commands never straddle blocks).
+            // extent.
             for (const CommandByteBuffer::Block& block : m_buffer.Blocks())
             {
                 std::byte* ptr = block.base;
@@ -981,7 +981,7 @@ namespace Astra
          * Get the {SortKey, stable command pointer} descriptor recorded for
          * every command currently in this buffer, in the same order they were
          * recorded (i.e. the same order they appear walking the block chain).
-         * The pointers are STABLE (C1 fix): each addresses its command's header
+         * The pointers are STABLE: each addresses its command's header
          * in place, valid until Clear()/destruction. Consumed by
          * ParallelCommandBuffer::ExecuteSorted() to build a cross-buffer,
          * globally-sorted apply order; never used by the physical-order
@@ -1097,7 +1097,7 @@ namespace Astra
 
         /**
          * True iff a record method hit arena exhaustion since the last
-         * Clear()/successful Execute() and could NOT write its command (CR-2).
+         * Clear()/successful Execute() and could NOT write its command.
          * A buffer in this state is missing >=1 command: Execute() refuses it
          * with AllocationFailed, and ParallelCommandBuffer::ExecuteSorted()
          * skips applying it wholesale (see those functions). Exposed so the
@@ -1134,7 +1134,7 @@ namespace Astra
         /**
          * Record the {SortKey, command pointer} descriptor for the command
          * whose header was just allocated at commandPtr. Block storage is
-         * STABLE (C1 fix), so the raw pointer stays valid until
+         * STABLE, so the raw pointer stays valid until
          * Clear()/destruction -- no offset indirection needed.
          */
         void StampCommand(std::byte* commandPtr)
@@ -1146,7 +1146,7 @@ namespace Astra
 
         /**
          * The SINGLE funnel every record method uses to reach the byte buffer
-         * (CR-2 fix). Allocates STABLE space for one command, records its
+         *. Allocates STABLE space for one command, records its
          * {SortKey, pointer} descriptor (StampCommand), and constructs the
          * command's CommandHeader in place -- returning a pointer to that
          * header.
@@ -1187,7 +1187,7 @@ namespace Astra
             return ptr;
         }
 
-        // ============= Placeholder Entities (deferred creation, Task 5) =======
+        // ============= Placeholder Entities (deferred creation) =======
 
         /**
          * Mint the next per-buffer placeholder Entity for deferred creation.
@@ -1232,7 +1232,7 @@ namespace Astra
          * in `map` -- an unresolved reference (created in a DIFFERENT buffer, or
          * never created by any CreateEntity in this flush) -- is left as-is: it
          * is a version-0 handle that IsValid() rejects, so the Registry op will
-         * fail and be reported through the Task 4 error channel
+         * fail and be reported through the error channel
          * (InvalidTargetEntity). No Registry placeholder-awareness needed.
          */
         static void TranslateEntity(Entity& e, const PlaceholderMap& map) noexcept
@@ -1452,7 +1452,7 @@ namespace Astra
             // AddEntity(). Report+skip via the same false-return path.
             if (cmd->entity == Entity::Invalid())
                 return false;
-            // The Registry's creation funnel (spec 2026-10-01 s7.1): root placement,
+            // The Registry's creation funnel: root placement,
             // universal construction + init, EntityCreated, universal ComponentAdded.
             m_registry->CreateEntityInternal(cmd->entity);
             // Commit point: cmd->entity now has a live archetype row and must
@@ -1554,7 +1554,7 @@ namespace Astra
             const void* data = cmd->GetDataPtr();
 
             // Attempt-all, count failures: matches the single-entity
-            // executor's failure contract, scaled to N (spec §4). An Invalid
+            // executor's failure contract, scaled to N. An Invalid
             // slot counts as a failure exactly like the single-entity path.
             size_t failed = 0;
             for (uint32_t i = 0; i < cmd->entityCount; ++i)
@@ -1666,7 +1666,7 @@ namespace Astra
          */
         void CleanupPendingCommands()
         {
-            // Per-block walk (C1 fix): each command lives wholly within one
+            // Per-block walk: each command lives wholly within one
             // STABLE block. Destructor thunks run exactly once per recorded
             // command -- once over the whole chain here.
             for (const CommandByteBuffer::Block& block : m_buffer.Blocks())
@@ -1730,7 +1730,7 @@ namespace Astra
         size_t m_commandCount = 0;
         size_t m_lastExecutedCount = 0;  // For debugging partial execution failures
 
-        // CR-2: sticky flag set by AllocateCommand() when the byte buffer's
+        // Sticky flag set by AllocateCommand() when the byte buffer's
         // arena is exhausted and a command could NOT be recorded (single
         // command over the ~32MB TLSF request ceiling, or genuine OOM). A set
         // flag means the buffer is INCOMPLETE -- >=1 command silently dropped.
@@ -1746,7 +1746,7 @@ namespace Astra
         // failed batch.
         size_t m_lastBatchFailureCount = 0;
 
-        // Task 5: deferred-creation mode (ParallelCommandBuffer per-worker
+        // deferred-creation mode (ParallelCommandBuffer per-worker
         // buffers). When true, CreateEntity/CreateEntities mint placeholders
         // instead of touching the shared EntityManager at record time, and the
         // flush resolves them (see MakePlaceholder/ResolvePlaceholders). Fixed
@@ -1757,14 +1757,14 @@ namespace Astra
         Entity::StorageType m_nextPlaceholder = 0;
 
         // Sort-key bookkeeping, parallel to m_buffer (see StampCommand/SetNextSortKey).
-        // The second element is a STABLE command pointer (C1 fix): block storage
+        // The second element is a STABLE command pointer: block storage
         // never moves, so the raw pointer stays valid until Clear()/destruction.
         std::vector<std::pair<SortKey, std::byte*>> m_commandKeys;
         SortKey m_currentSortKey{};
         bool m_hasCustomSortKey = false;
         uint32_t m_autoSeq = 0;  // stamped as recordSequence when no explicit key was set
 
-        // Task 4: this buffer's own deferred-command errors (see ReportError()).
+        // this buffer's own deferred-command errors (see ReportError()).
         std::vector<DeferredCommandError> m_reportedErrors;
     };
 
@@ -1798,7 +1798,7 @@ namespace Astra
          * while recording commands, or the buffer of a different thread may
          * be written concurrently.
          *
-         * These per-worker buffers are DEFERRED-mode (Task 5), so
+         * These per-worker buffers are DEFERRED-mode, so
          * CreateEntity/CreateEntities ARE safe to record from any worker
          * thread: they mint a placeholder and record it without touching the
          * shared EntityManager, and the flush resolves the placeholder to a
@@ -1838,7 +1838,7 @@ namespace Astra
          * The result is identical regardless of how many threads recorded
          * commands or in what order they happened to run.
          *
-         * FAILURE HANDLING (Task 4): a command that fails to apply (target
+         * FAILURE HANDLING: a command that fails to apply (target
          * entity/component state doesn't permit the op -- see
          * DeferredCommandError's doc comment for why this is always a
          * LOGICAL failure, never a "fatal" one the bool could express) is
@@ -1853,7 +1853,7 @@ namespace Astra
          * SortKey::insertionOrder (== the recording system's insertionOrder)
          * and surfaced to the caller via GetDeferredErrors().
          *
-         * ALLOCATION FAILURE (CR-2): distinct from the above logical skips, a
+         * ALLOCATION FAILURE: distinct from the above logical skips, a
          * worker buffer that could not RECORD a command (arena exhausted) is
          * truncated. Its whole command stream is skipped and the flush returns
          * Err(AllocationFailed) -- see the gather loop below. Every buffer is
@@ -1876,7 +1876,7 @@ namespace Astra
          */
         Result<void, CommandBuffer::ExecutionError> ExecuteSorted()
         {
-            // Task 4: this flush's error list starts empty every call --
+            // this flush's error list starts empty every call --
             // errors from a PRIOR flush must not leak into this one's result.
             m_deferredErrors.clear();
 
@@ -1884,10 +1884,10 @@ namespace Astra
             {
                 SortKey key;
                 CommandBuffer* buf;
-                std::byte* cmd;   // stable command pointer (C1 fix)
+                std::byte* cmd;   // stable command pointer
             };
 
-            // CR-2: a worker buffer that hit arena exhaustion during recording
+            // A worker buffer that hit arena exhaustion during recording
             // has an INCOMPLETE command stream (>=1 command silently dropped).
             // Unlike a logical apply failure (skip one command, continue), a
             // truncated buffer must not be applied at all -- its remaining
@@ -1916,7 +1916,7 @@ namespace Astra
             std::stable_sort(items.begin(), items.end(),
                 [](const Item& a, const Item& b) { return a.key < b.key; });
 
-            // Task 5: placeholder entities (from deferred CreateEntity) resolve
+            // placeholder entities (from deferred CreateEntity) resolve
             // to real ids HERE, as each CreateEntity command applies -- so real
             // ids are allocated in sort-key order (deterministic) on this single
             // thread. Placeholders are per-buffer counters, so keep one
@@ -1931,14 +1931,14 @@ namespace Astra
             {
                 if (!it.buf->ResolveAndApplyCommandAt(it.cmd, perBufferMaps[it.buf]))
                 {
-                    // Task 4: logical failure -- skip and record, do NOT abort
+                    // logical failure -- skip and record, do NOT abort
                     // or roll back the flush. See this function's class-level
                     // FAILURE HANDLING comment and DeferredCommandError's doc
                     // comment for why every ApplyCommandAt() false is a
                     // logical (never fatal) failure in this exception-free
                     // build.
                     //
-                    // Task 4 channel, scaled: a failed batch reports one error
+                    // Error channel, scaled: a failed batch reports one error
                     // PER failed entity (same Reason the single-entity op
                     // yields); non-batch failures report exactly one.
                     const size_t failures = std::max<size_t>(size_t(1), it.buf->GetLastBatchFailureCount());
@@ -1954,7 +1954,7 @@ namespace Astra
             // Gather every worker buffer's explicitly-reported errors
             // (SystemContext::ReportError()) BEFORE clearing the buffers
             // below (Clear() empties each buffer's own reported-errors list).
-            // Safe single-threaded here: this runs at the Task 3 depth==0
+            // Safe single-threaded here: this runs at the depth==0
             // sync point, so every worker has already joined and nothing can
             // be concurrently writing to any buffer.
             for (auto& b : m_buffers)
@@ -1971,7 +1971,7 @@ namespace Astra
             // CommandBuffer::Execute(), so nothing else clears the byte buffer
             // or destructs inline component data (e.g. AddComponent/
             // SetResource payloads) that Execute() would normally clean up via
-            // Clear() at the end of a run. This also matches Task 3's
+            // Clear() at the end of a run. This also matches the
             // established contract that Execute() always leaves the buffer
             // empty afterward.
             for (auto& b : m_buffers)
@@ -1982,17 +1982,17 @@ namespace Astra
                 }
             }
 
-            // CR-2: if any worker buffer was truncated by arena exhaustion, the
+            // If any worker buffer was truncated by arena exhaustion, the
             // whole flush is reported as AllocationFailed. This is surfaced
             // AFTER draining reported errors and clearing every buffer, so the
             // contract that ExecuteSorted() always leaves buffers empty holds
-            // on this path too. Logical per-command skips (Task 4) remain a
+            // on this path too. Logical per-command skips remain a
             // success surfaced via GetDeferredErrors(); a record-time
             // allocation failure is a distinct, harder failure.
             if (anyRecordFailure)
                 return Result<void, CommandBuffer::ExecutionError>::Err(CommandBuffer::ExecutionError::AllocationFailed);
 
-            // Task 4: a flush that skipped some commands is still an overall
+            // a flush that skipped some commands is still an overall
             // success -- the skips are surfaced as errors via
             // GetDeferredErrors(), not as a Result failure.
             return Result<void, CommandBuffer::ExecutionError>::Ok();
@@ -2079,7 +2079,7 @@ namespace Astra
             }
 
             // Create the buffer if it doesn't exist. Per-worker buffers are
-            // DEFERRED-mode (Task 5): CreateEntity/CreateEntities mint
+            // DEFERRED-mode: CreateEntity/CreateEntities mint
             // placeholders instead of allocating from the shared EntityManager
             // at record time, so creation is safe from any worker thread; the
             // deterministic flush (Execute/ExecuteSorted) resolves them.
@@ -2109,10 +2109,10 @@ namespace Astra
         mutable std::vector<std::unique_ptr<CommandBuffer>> m_buffers;
         mutable std::atomic<size_t> m_nextIndex{0};
 
-        // Task 4: gathered errors from the most recent ExecuteSorted() flush
+        // gathered errors from the most recent ExecuteSorted() flush
         // (see ExecuteSorted()/GetDeferredErrors()). Single-threaded: only
         // ever touched from ExecuteSorted() itself, after every worker has
-        // joined at the Task 3 depth==0 sync point.
+        // joined at the depth==0 sync point.
         std::vector<DeferredCommandError> m_deferredErrors;
 
         inline static std::atomic<uint64_t> s_nextInstanceId{1};  // 0 is never assigned; ThreadCache's default contextInstanceId is 0 so a never-populated cache can't accidentally match

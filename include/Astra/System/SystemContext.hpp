@@ -12,23 +12,23 @@ namespace Astra
 {
     /**
      * @brief Lightweight per-system handle for systems registered with the
-     * additive void(SystemContext&) signature (Theme B2 Phase A, Task 2).
+     * additive void(SystemContext&) signature.
      *
      * Bundles read/query access to the Registry with the recording system's
      * per-worker deferred-command recorder (a CommandBuffer -- typically a
      * ParallelCommandBuffer's per-thread buffer, see SystemScheduler /
      * SystemExecutor). Structural changes recorded via Commands() are NOT
      * applied immediately; they are applied later by a deterministic flush
-     * (Theme B2 Task 3), sorted by SortKey.
+     * sorted by SortKey.
      *
      * SortKey stamping: every command recorded through Commands() is stamped
      * with {insertionOrder, iterationIndex, recordSequence++} via
-     * CommandBuffer's sticky SetNextSortKey (Task 1) before the caller
+     * CommandBuffer's sticky SetNextSortKey before the caller
      * records anything, so the Nth command this system records gets
-     * recordSequence N-1 -- preserving this system's exact record order once
-     * Task 3's ExecuteSorted() flush is wired in. iterationIndex is 0 for an
+     * recordSequence N-1 -- preserving this system's exact record order through
+     * the ExecuteSorted() flush. iterationIndex is 0 for an
      * ordinary system context (the 3-arg ctor below); a chunk sub-context
-     * built by ParallelForEach (Theme B2 Phase B, Task 3) stamps its own
+     * built by ParallelForEach stamps its own
      * chunk index instead, via the 5-arg ctor (or the full 7-arg ctor, which
      * additionally carries the change-detection ticks -- see LastRun()/
      * ThisRun()).
@@ -45,12 +45,12 @@ namespace Astra
             : SystemContext(reg, cmds, insertionOrder, 0u, nullptr, Tick{0}, reg.CurrentTick()) {}
 
         /**
-         * Chunk sub-context ctor (Theme B2 Phase B, Task 2): builds a sub-context
-         * for one chunk of a ParallelForEach dispatch (Task 3), stamping every
+         * Chunk sub-context ctor: builds a sub-context
+         * for one chunk of a ParallelForEach dispatch, stamping every
          * command it records with the given iterationIndex (the chunk index)
-         * instead of the Phase A default of 0. `parallelBuffer` is a nullable,
+         * instead of the default of 0. `parallelBuffer` is a nullable,
          * additive handle to the owning ParallelCommandBuffer -- unused by
-         * Commands()/ReportError() here, read only by ParallelForEach (Task 3)
+         * Commands()/ReportError() here, read only by ParallelForEach
          * via GetParallelBuffer(). Standalone (unscheduled) use: LastRun() is 0
          * and ThisRun() is the registry's current tick.
          */
@@ -58,7 +58,7 @@ namespace Astra
                       uint32_t iterationIndex, ParallelCommandBuffer* parallelBuffer) noexcept
             : SystemContext(reg, cmds, insertionOrder, iterationIndex, parallelBuffer, Tick{0}, reg.CurrentTick()) {}
 
-        // Full ctor (change detection, spec §3.5): the scheduler passes this system's
+        // Full ctor (change detection): the scheduler passes this system's
         // previous-run tick and the tick assigned to this run (== the registry's
         // CurrentTick for the group being dispatched).
         SystemContext(Registry& reg, CommandBuffer& cmds, uint32_t insertionOrder,
@@ -117,14 +117,13 @@ namespace Astra
 
         /**
          * The chunk sub-context's owning ParallelCommandBuffer, or nullptr
-         * for a Phase A (non-chunked) context. Additive handle for Task 3's
+         * for a non-chunked context. Handle for
          * ParallelForEach; unused by Commands()/ReportError() above.
          */
         [[nodiscard]] ParallelCommandBuffer* GetParallelBuffer() const noexcept { return m_parallelBuffer; }
 
         /**
-         * @brief Fan `view` out across worker threads by chunk (Theme B2 Phase
-         * B, Task 3), handing each chunk a per-chunk sub-context so its body can
+         * @brief Fan `view` out across worker threads by chunk, handing each chunk a per-chunk sub-context so its body can
          * defer structural changes that land deterministically at the flush.
          *
          * Invocable as `func(Entity, Components&..., SystemContext& sub)`: for
@@ -148,7 +147,7 @@ namespace Astra
          * each call). Thus the outer Commands() plus any number of SEQUENTIAL
          * ParallelForEach calls on this context all record globally-unique keys
          * in every build config -- not just the single-ParallelForEach-and-no-
-         * outer-Commands() shape the Task 4 gate happens to exercise.
+         * outer-Commands() shape the gate happens to exercise.
          *
          * LIMITATION (documented, NOT fixed here): a NESTED ParallelForEach
          * called FROM WITHIN a chunk body (on the `sub` sub-context) is NOT made
@@ -160,7 +159,7 @@ namespace Astra
          *
          * The factory runs ON the worker executing the chunk, so
          * GetThreadBuffer() is called there: each worker records into its OWN
-         * per-thread CommandBuffer (Phase A's worker-thread rule). When this
+         * per-thread CommandBuffer (the worker-thread rule). When this
          * context has no parallel buffer (m_parallelBuffer == nullptr -- e.g. a
          * standalone context), every sub-context falls back to this context's
          * own immediate CommandBuffer; determinism still holds because the
@@ -169,7 +168,7 @@ namespace Astra
          * See View::ParallelForEachWithContext for the chunk-split mechanics and
          * the flat-index determinism argument in full.
          *
-         * Change detection (spec §3.5): the view's Changed<T>/Added<T> terms (if
+         * Change detection: the view's Changed<T>/Added<T> terms (if
          * any) are evaluated against THIS system's LastRun() -- the tick-taking
          * View::ParallelForEachWithContext overload is called with it -- and every
          * chunk sub-context inherits this context's LastRun()/ThisRun().
@@ -208,7 +207,7 @@ namespace Astra
         uint32_t m_insertionOrder;
         uint32_t m_iterationIndex = 0;
         ParallelCommandBuffer* m_parallelBuffer = nullptr;
-        // Change-detection ticks (spec §3.5): see LastRun()/ThisRun().
+        // Change-detection ticks: see LastRun()/ThisRun().
         Tick m_lastRun = 0;
         Tick m_thisRun = 0;
         uint32_t m_recordSequence = 0;

@@ -129,7 +129,7 @@ namespace Astra
         // Record-completing variant: the caller (Registry::DestroyEntity) already
         // holds the entity's VALIDATED record, so the IsValid/GetVersion re-walks
         // are skipped. The version write stays HERE -- EntityManager alone owns
-        // EntityRecord::version (W1).
+        // EntityRecord::version.
         bool Destroy(Entity entity, EntityRecord* rec) noexcept
         {
             ASTRA_ASSERT(rec == m_table.GetRecord(entity.GetID()), "record/entity mismatch");
@@ -219,7 +219,7 @@ namespace Astra
         ASTRA_NODISCARD EntityTable&       GetRecordTable()       noexcept { return m_table; }
         ASTRA_NODISCARD const EntityTable& GetRecordTable() const noexcept { return m_table; }
 
-        // Clear() RECYCLES (Astra "now" batch, 2026-09-30). Every live id goes
+        // Clear() RECYCLES. Every live id goes
         // back on the free list at its next version, and an exhausted one
         // retires. The free list and m_nextID are KEPT, then the table empties.
         // Ids freed before Clear stay free and are reused after it; LIFO hands
@@ -653,7 +653,7 @@ namespace Astra
             {
                 return;
             }
-            m_idStack.Recycle(id, nextVersion, true);   // preferLocal is ignored (LIFO)
+            m_idStack.Recycle(id, nextVersion);   // LIFO
         }
 
         EntityIDStack m_idStack;

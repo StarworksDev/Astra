@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <vector>
 #include <limits>
+#include <type_traits>
 
 class EntityTest : public ::testing::Test
 {
@@ -175,8 +176,10 @@ TEST_F(EntityTest, TypeConversions)
 {
     Astra::Entity entity(100, 5);
     
-    // Implicit conversion to underlying type
-    Astra::Entity::StorageType value = entity;
+    // The conversion to the underlying type is explicit only
+    static_assert(!std::is_convertible_v<Astra::Entity, Astra::Entity::StorageType>);
+    static_assert(std::is_constructible_v<Astra::Entity::StorageType, Astra::Entity>);
+    Astra::Entity::StorageType value = static_cast<Astra::Entity::StorageType>(entity);
     EXPECT_EQ(value, entity.GetValue());
     
     // Explicit conversion to other numeric types

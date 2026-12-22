@@ -141,12 +141,12 @@ namespace Astra::Compression::Detail
          * (up to 64KB, the 16-bit offset limit). Decoding each 4MB block into its
          * own buffer would make those cross-block matches unresolvable, so any
          * payload >4MB (multi-block) would fail. Keeping one running buffer lets
-         * every match window reach back across block boundaries (fixes C3).
+         * every match window reach back across block boundaries.
          *
          * @param compressed Compressed data including frame header
          * @param compressedSize Total size including header
          * @param expectedSize Known decompressed size; caps total output growth to
-         *        defeat decompression-bomb amplification (I11). Pass SIZE_MAX when
+         *        defeat decompression-bomb amplification. Pass SIZE_MAX when
          *        the size is unknown (leaves output uncapped).
          * @return Decompressed data or error
          */
@@ -181,7 +181,7 @@ namespace Astra::Compression::Detail
             std::vector<uint8_t> output;
             if (expectedSize != SIZE_MAX)
             {
-                // I11: expectedSize comes from an on-disk uint32 (untrusted). Reserving it
+                // expectedSize comes from an on-disk uint32 (untrusted). Reserving it
                 // outright lets a ~30-byte crafted block claim ~4GB and pre-commit it -- a
                 // memory bomb (and a bad_alloc under -fno-exceptions is std::terminate). A
                 // valid LZ4 frame cannot expand more than ~255x its compressed bytes, so
@@ -214,13 +214,13 @@ namespace Astra::Compression::Detail
                 if (isCompressed)
                 {
                     // Decode straight into the shared buffer so cross-block matches
-                    // resolve against previously-decoded blocks (C3), capped (I11).
+                    // resolve against previously-decoded blocks, capped.
                     if (!DecompressBlockInto(src, blockSize, output, expectedSize))
                         return Err(SerializationError::CorruptedData);
                 }
                 else
                 {
-                    // Uncompressed block - copy directly (still capped, I11)
+                    // Uncompressed block - copy directly (still capped)
                     if (output.size() + blockSize > expectedSize)
                         return Err(SerializationError::CorruptedData);
                     output.insert(output.end(), src, src + blockSize);
@@ -283,7 +283,7 @@ namespace Astra::Compression::Detail
                     if (src + literalLength > srcEnd)
                         return false;
 
-                    // Cap total output growth (I11)
+                    // Cap total output growth
                     if (output.size() + literalLength > expectedSize)
                         return false;
 
@@ -303,7 +303,7 @@ namespace Astra::Compression::Detail
                 src += 2;
 
                 // Match window spans previously-decoded blocks: compare against the
-                // full running buffer, not just this block (C3).
+                // full running buffer, not just this block.
                 if (offset == 0 || offset > output.size())
                     return false;
 
@@ -322,7 +322,7 @@ namespace Astra::Compression::Detail
                     } while (addLen == 255);
                 }
 
-                // Cap total output growth (I11)
+                // Cap total output growth
                 if (output.size() + matchLength > expectedSize)
                     return false;
 

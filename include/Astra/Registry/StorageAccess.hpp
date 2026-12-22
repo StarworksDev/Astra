@@ -23,11 +23,11 @@ namespace Astra::Detail
         return &s_tag;
     }
 
-    // The ONE write stamp of a present Sparse element (spec s3.3): the element's `changed`
+    // The ONE write stamp of a present Sparse element: the element's `changed`
     // tick when tracked (inside SparseSet::MarkWritten) plus the component's coarse version.
     // Returns false for a tag, an absent or a stale member (nothing stamped).
-    // `Par`: the caller may run on several workers sharing the coarse slot (RULINGS Task 28,
-    // relaxed atomic_ref store); the per-element tick belongs to this entity alone.
+    // `Par`: the caller may run on several workers sharing the coarse slot (relaxed
+    // atomic_ref store); the per-element tick belongs to this entity alone.
     template<bool Par = false>
     inline bool StampSparseWrite(ComponentStorage& storage, SparseSet& set, ComponentID id, Entity e, Tick now) noexcept
     {
@@ -49,8 +49,8 @@ namespace Astra::Detail
         return StorageOfV<Bare> == Storage::Sparse ? StorageKind::Sparse : StorageKind::Table;
     }
 
-    // Typed presence through the manager, any kind (Relations filters, spec s6.5).
-    // Never creates a store (G2): a missing store means "not a member".
+    // Typed presence through the manager, any kind (Relations filters).
+    // Never creates a store: a missing store means "not a member".
     template<typename T>
     ASTRA_NODISCARD bool HasInStorage(ArchetypeManager& am, Entity e, StorageKind kind)
     {
@@ -79,7 +79,7 @@ namespace Astra::Detail
     // WRITE, as on the Table arm (GetComponentMut): Universal through MarkWritten, Sparse
     // through StampSparseWrite. Callable from parallel workers: it never creates a store,
     // and the shared stamp locations (coarse version, Universal page version) go through
-    // the relaxed atomic_ref store (RULINGS Task 28; all workers write the same value) when
+    // the relaxed atomic_ref store (all workers write the same value) when
     // `Par` is set; the serial traversals take the plain stamps.
     // A present tag yields the shared per-type instance.
     template<typename T, bool Par = false>

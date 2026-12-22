@@ -10,7 +10,7 @@
 namespace Astra::Detail
 {
     /**
-     * Match word `w` of the generalised extractor (spec 2026-10-01 s6.3):
+     * Match word `w` of the generalised extractor:
      * AND over every require set, AND NOT the OR over every exclude set, with the
      * bits at or beyond `count` masked off. With no sets at all every valid bit is set.
      */
@@ -32,7 +32,7 @@ namespace Astra::Detail
     }
 
     /**
-     * Generalised run extraction (spec 2026-10-01 s6.3), pull form: Next() yields every
+     * Generalised run extraction, pull form: Next() yields every
      * maximal run [begin, end) of indices in [0, count) whose bit is set in EVERY `require`
      * set and in NO `exclude` set, ascending and stitched across word boundaries, then
      * false (and false again on every later call). Each set points at (count + 63) / 64
@@ -41,7 +41,7 @@ namespace Astra::Detail
      *
      * Pull form, so a walk can be suspended between entities: the storage-path chunk walk
      * keeps one in its per-chunk state and steps it from an out-of-line helper that never
-     * receives the user's functor (View::NextStorageEntity, Task 42 fix 2).
+     * receives the user's functor (View::NextStorageEntity).
      */
     class MatchingRunCursor
     {
@@ -146,7 +146,7 @@ namespace Astra::Detail
     }
 
     /**
-     * Enabled-run extraction for enableable-components query filtering (spec §5).
+     * Enabled-run extraction for enableable-components query filtering.
      *
      * Given `setCount` word-sets (each a pointer to `(count + 63) / 64` 64-bit
      * words where a SET bit == DISABLED), invoke `fn(size_t begin, size_t end)`
@@ -186,7 +186,7 @@ namespace Astra::Detail
     }
 
     // Materialise the match words into `out` ((count + 63) / 64 words, tail cleared):
-    // the per-chunk mask a range-for iterator steps through (Task 29).
+    // the per-chunk mask a range-for iterator steps through.
     inline void WriteMatchWords(const uint64_t* const* exclude, size_t nExclude,
                                 const uint64_t* const* require, size_t nRequire,
                                 size_t count, uint64_t* out) noexcept
