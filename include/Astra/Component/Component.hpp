@@ -1,11 +1,14 @@
 #pragma once
 
+#include <algorithm>
+#include <bit>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <type_traits>
+#include <vector>
 #include "../Container/Bitmap.hpp"
 
 namespace Astra
@@ -13,6 +16,12 @@ namespace Astra
     using ComponentID = std::uint16_t;
 
     inline constexpr ComponentID INVALID_COMPONENT = std::numeric_limits<ComponentID>::max();
+
+    // Fast path, not a maximum: ids below this are a bit in the hot bitmap and an index
+    // in every hot table. Any id except INVALID_COMPONENT is legal.
+    inline constexpr ComponentID kHotComponentThreshold = 256;
+    static_assert(kHotComponentThreshold > 0 && kHotComponentThreshold % 64 == 0,
+                  "kHotComponentThreshold must be a positive multiple of 64 (the hot bitmap's word size)");
 
     #ifndef ASTRA_MAX_COMPONENTS
         #define ASTRA_MAX_COMPONENTS 128u
@@ -43,7 +52,270 @@ namespace Astra
     static_assert(UNIVERSAL_PAGE_SLOTS >= 64 && (UNIVERSAL_PAGE_SLOTS & (UNIVERSAL_PAGE_SLOTS - 1)) == 0,
                   "ASTRA_UNIVERSAL_PAGE_SLOTS must be a power of two >= 64 (its bitmaps are 64-bit words)");
     
-    using ComponentMask = Bitmap<MAX_COMPONENTS>;
+    // A set of component ids. Ids below kHotComponentThreshold are bits of `hot` (bit ==
+    // id); higher ids ("cold") are bits of `spill`, whose word i holds ids
+    // [kHotComponentThreshold + 64 * i, kHotComponentThreshold + 64 * i + 63].
+    //
+    // Normal form: `spill` never ends in a zero word, so an empty spill means "no cold
+    // id" and two equal sets have equal members. operator== and GetHash depend on it;
+    // every mutator restores it. A mask holding only hot ids allocates nothing.
+    struct ComponentMask
+    {
+        using Word = std::uint64_t;
+        using HotBits = Bitmap<kHotComponentThreshold>;
+        static constexpr std::size_t BITS_PER_WORD = 64;
+        static constexpr std::size_t HOT_WORDS = HotBits::WORD_COUNT;
+
+        HotBits hot{};
+        std::vector<Word> spill;
+
+        // INVALID_COMPONENT is never a member: Set asserts on it (a no-op when asserts
+        // are compiled out) and Test reports false.
+        ASTRA_FORCEINLINE ComponentMask& Set(ComponentID id)
+        {
+            if (id < kHotComponentThreshold) ASTRA_LIKELY
+                hot.Set(id);
+            else
+                SetCold(id);
+            return *this;
+        }
+
+        ASTRA_FORCEINLINE ComponentMask& Reset(ComponentID id) noexcept
+        {
+            if (id < kHotComponentThreshold) ASTRA_LIKELY
+                hot.Reset(id);
+            else
+                ResetCold(id);
+            return *this;
+        }
+
+        ASTRA_NODISCARD ASTRA_FORCEINLINE bool Test(ComponentID id) const noexcept
+        {
+            if (id < kHotComponentThreshold) ASTRA_LIKELY
+                return hot.Test(id);
+            return TestCold(id);
+        }
+
+        ASTRA_NODISCARD ASTRA_FORCEINLINE bool HasAll(const ComponentMask& o) const noexcept
+        {
+            if (!hot.HasAll(o.hot))
+                return false;
+            if (!o.spill.empty()) ASTRA_UNLIKELY
+                return SpillHasAll(o);
+            return true;
+        }
+
+        // (*this & o).Any() without building the intersection.
+        ASTRA_NODISCARD ASTRA_FORCEINLINE bool Intersects(const ComponentMask& o) const noexcept
+        {
+            if (hot.Intersects(o.hot))
+                return true;
+            if (!spill.empty() && !o.spill.empty()) ASTRA_UNLIKELY
+                return SpillIntersects(o);
+            return false;
+        }
+
+        ASTRA_NODISCARD ASTRA_FORCEINLINE bool Any() const noexcept { return hot.Any() || !spill.empty(); }
+        ASTRA_NODISCARD ASTRA_FORCEINLINE bool None() const noexcept { return !Any(); }
+        ASTRA_NODISCARD ASTRA_FORCEINLINE bool HasCold() const noexcept { return !spill.empty(); }
+
+        ASTRA_NODISCARD std::size_t Count() const noexcept
+        {
+            std::size_t count = hot.Count();
+            for (const Word w : spill)
+                count += static_cast<std::size_t>(std::popcount(w));
+            return count;
+        }
+
+        ASTRA_NODISCARD ASTRA_FORCEINLINE bool operator==(const ComponentMask& o) const noexcept
+        {
+            if (!(hot == o.hot) || spill.size() != o.spill.size())
+                return false;
+            if (!spill.empty()) ASTRA_UNLIKELY
+                return SpillEqual(o);
+            return true;
+        }
+
+        ASTRA_NODISCARD ComponentMask operator&(const ComponentMask& o) const
+        {
+            ComponentMask result;
+            result.hot = hot & o.hot;
+            if (!spill.empty() && !o.spill.empty()) ASTRA_UNLIKELY
+                result.AndSpill(*this, o);
+            return result;
+        }
+
+        ASTRA_NODISCARD ComponentMask operator|(const ComponentMask& o) const
+        {
+            ComponentMask result;
+            result.hot = hot | o.hot;
+            if (!spill.empty() || !o.spill.empty()) ASTRA_UNLIKELY
+                result.OrSpill(*this, o);
+            return result;
+        }
+
+        ComponentMask& operator|=(const ComponentMask& o)
+        {
+            hot |= o.hot;
+            if (!o.spill.empty()) ASTRA_UNLIKELY
+                OrSpillInPlace(o);
+            return *this;
+        }
+
+        // Equal masks hash equal: the hot words hash as Bitmap does, and each spill word
+        // is mixed in after them with the same combiner.
+        ASTRA_NODISCARD ASTRA_FORCEINLINE std::size_t GetHash() const noexcept
+        {
+            const std::size_t h = hot.GetHash();
+            if (!spill.empty()) ASTRA_UNLIKELY
+                return SpillHash(h);
+            return h;
+        }
+
+        // Calls fn(ComponentID) for every member in ascending id order: hot, then spill.
+        template<typename Fn>
+        void ForEachSetBit(Fn&& fn) const
+        {
+            const Word* words = hot.Data();
+            for (std::size_t w = 0; w < HOT_WORDS; ++w)
+                VisitWord(words[w], w * BITS_PER_WORD, fn);
+            for (std::size_t w = 0; w < spill.size(); ++w)
+                VisitWord(spill[w], kHotComponentThreshold + w * BITS_PER_WORD, fn);
+        }
+
+        // The lowest member, or INVALID_COMPONENT for an empty mask.
+        ASTRA_NODISCARD ComponentID FirstSetBit() const noexcept
+        {
+            const Word* words = hot.Data();
+            for (std::size_t w = 0; w < HOT_WORDS; ++w)
+            {
+                if (words[w] != 0)
+                    return static_cast<ComponentID>(w * BITS_PER_WORD + static_cast<std::size_t>(std::countr_zero(words[w])));
+            }
+            for (std::size_t w = 0; w < spill.size(); ++w)
+            {
+                if (spill[w] != 0)
+                    return static_cast<ComponentID>(kHotComponentThreshold + w * BITS_PER_WORD + static_cast<std::size_t>(std::countr_zero(spill[w])));
+            }
+            return INVALID_COMPONENT;
+        }
+
+    private:
+        template<typename Fn>
+        static void VisitWord(Word word, std::size_t base, Fn& fn)
+        {
+            while (word != 0)
+            {
+                fn(static_cast<ComponentID>(base + static_cast<std::size_t>(std::countr_zero(word))));
+                word &= word - 1;
+            }
+        }
+
+        static constexpr std::size_t ColdWord(ComponentID id) noexcept { return (std::size_t(id) - kHotComponentThreshold) / BITS_PER_WORD; }
+        static constexpr Word ColdBit(ComponentID id) noexcept { return Word(1) << ((std::size_t(id) - kHotComponentThreshold) % BITS_PER_WORD); }
+
+        void TrimSpill() noexcept
+        {
+            while (!spill.empty() && spill.back() == 0)
+                spill.pop_back();
+        }
+
+        ASTRA_NOINLINE void SetCold(ComponentID id)
+        {
+            // Deliberately fatal where asserts are on, as Bitmap::Set is: a dropped bit
+            // makes queries for that component silently return nothing.
+            ASTRA_ASSERT(id != INVALID_COMPONENT, "ComponentMask::Set(INVALID_COMPONENT)");
+            if (id == INVALID_COMPONENT) ASTRA_UNLIKELY
+                return;
+            const std::size_t w = ColdWord(id);
+            if (w >= spill.size())
+                spill.resize(w + 1, 0);
+            spill[w] |= ColdBit(id);
+        }
+
+        ASTRA_NOINLINE void ResetCold(ComponentID id) noexcept
+        {
+            const std::size_t w = ColdWord(id);
+            if (id == INVALID_COMPONENT || w >= spill.size())
+                return;
+            spill[w] &= ~ColdBit(id);
+            TrimSpill();
+        }
+
+        ASTRA_NOINLINE bool TestCold(ComponentID id) const noexcept
+        {
+            const std::size_t w = ColdWord(id);
+            return id != INVALID_COMPONENT && w < spill.size() && (spill[w] & ColdBit(id)) != 0;
+        }
+
+        ASTRA_NOINLINE bool SpillHasAll(const ComponentMask& o) const noexcept
+        {
+            // Both spills are normalized, so a longer required spill has a member past ours.
+            if (o.spill.size() > spill.size())
+                return false;
+            for (std::size_t i = 0; i < o.spill.size(); ++i)
+            {
+                if ((spill[i] & o.spill[i]) != o.spill[i])
+                    return false;
+            }
+            return true;
+        }
+
+        ASTRA_NOINLINE bool SpillIntersects(const ComponentMask& o) const noexcept
+        {
+            const std::size_t n = std::min(spill.size(), o.spill.size());
+            for (std::size_t i = 0; i < n; ++i)
+            {
+                if ((spill[i] & o.spill[i]) != 0)
+                    return true;
+            }
+            return false;
+        }
+
+        ASTRA_NOINLINE bool SpillEqual(const ComponentMask& o) const noexcept
+        {
+            return std::equal(spill.begin(), spill.end(), o.spill.begin());
+        }
+
+        ASTRA_NOINLINE std::size_t SpillHash(std::size_t h) const noexcept
+        {
+            for (const Word w : spill)
+                h = Simd::Ops::HashCombine(h, w);
+            return h;
+        }
+
+        ASTRA_NOINLINE void AndSpill(const ComponentMask& a, const ComponentMask& b)
+        {
+            const std::size_t n = std::min(a.spill.size(), b.spill.size());
+            spill.resize(n);
+            for (std::size_t i = 0; i < n; ++i)
+                spill[i] = a.spill[i] & b.spill[i];
+            TrimSpill();
+        }
+
+        ASTRA_NOINLINE void OrSpill(const ComponentMask& a, const ComponentMask& b)
+        {
+            // The longer input is normalized, so the union's last word is nonzero.
+            const ComponentMask& longer = a.spill.size() >= b.spill.size() ? a : b;
+            const ComponentMask& shorter = &longer == &a ? b : a;
+            spill = longer.spill;
+            for (std::size_t i = 0; i < shorter.spill.size(); ++i)
+                spill[i] |= shorter.spill[i];
+        }
+
+        ASTRA_NOINLINE void OrSpillInPlace(const ComponentMask& o)
+        {
+            if (o.spill.size() > spill.size())
+                spill.resize(o.spill.size(), 0);
+            for (std::size_t i = 0; i < o.spill.size(); ++i)
+                spill[i] |= o.spill[i];
+        }
+    };
+
+    struct ComponentMaskHash
+    {
+        ASTRA_NODISCARD std::size_t operator()(const ComponentMask& mask) const noexcept { return mask.GetHash(); }
+    };
 
     template<typename T>
     concept Component = std::is_nothrow_move_assignable_v<std::remove_const_t<T>> &&

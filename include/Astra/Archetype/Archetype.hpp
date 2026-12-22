@@ -53,20 +53,25 @@ namespace Astra
     namespace Detail
     {
         // Word `w` of `mask` as an archetype record older than kArchetypeCountRecordVersion
-        // stores it: bit i of word w is component id 64 * w + i. Words past the mask's own
-        // width are 0.
+        // stores it: bit i of word w is component id 64 * w + i. The hot bitmap holds the
+        // first ComponentMask::HOT_WORDS words and the spill the ones after; words past
+        // both are 0.
         ASTRA_NODISCARD inline uint64_t LegacyMaskWord(const ComponentMask& mask, std::size_t w) noexcept
         {
-            return w < ComponentMask::WORD_COUNT ? mask.Data()[w] : 0;
+            if (w < ComponentMask::HOT_WORDS)
+                return mask.hot.Data()[w];
+            const std::size_t s = w - ComponentMask::HOT_WORDS;
+            return s < mask.spill.size() ? mask.spill[s] : 0;
         }
 
         // True when every id in `mask` fits in the kLegacyArchiveMaskWords words a legacy
         // archetype record holds.
         ASTRA_NODISCARD inline bool MaskFitsLegacyWords(const ComponentMask& mask) noexcept
         {
-            for (std::size_t w = kLegacyArchiveMaskWords; w < ComponentMask::WORD_COUNT; ++w)
+            const std::size_t words = ComponentMask::HOT_WORDS + mask.spill.size();
+            for (std::size_t w = kLegacyArchiveMaskWords; w < words; ++w)
             {
-                if (mask.Data()[w] != 0)
+                if (LegacyMaskWord(mask, w) != 0)
                     return false;
             }
             return true;

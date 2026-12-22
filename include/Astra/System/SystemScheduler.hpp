@@ -934,8 +934,8 @@ namespace Astra
             outRes  = MAX_COMPONENTS;
             for (size_t bit = 0; bit < MAX_COMPONENTS; ++bit)
             {
-                if (outComp == MAX_COMPONENTS && comp.Test(bit)) outComp = bit;
-                if (outRes  == MAX_COMPONENTS && res.Test(bit))  outRes  = bit;
+                if (outComp == MAX_COMPONENTS && comp.Test(static_cast<ComponentID>(bit))) outComp = bit;
+                if (outRes  == MAX_COMPONENTS && res.Test(static_cast<ComponentID>(bit)))  outRes  = bit;
             }
             return comp.Any() || res.Any();
         }

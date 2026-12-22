@@ -1890,7 +1890,7 @@ namespace Astra
         ArchetypeChunkPool m_chunkPool;
         std::weak_ptr<ComponentRegistry> m_componentRegistry;
         std::vector<ArchetypeEntry> m_archetypes;
-        FlatMap<ComponentMask, Archetype*, BitmapHash<MAX_COMPONENTS>> m_archetypeMap;
+        FlatMap<ComponentMask, Archetype*, ComponentMaskHash> m_archetypeMap;
         // Shared paged EntityRecord table, owned by EntityManager and injected at
         // construction. This manager only ever writes archetype/location into a
         // record (via GetOrCreateRecord/GetRecord); versions belong to EntityManager.

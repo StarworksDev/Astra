@@ -225,13 +225,13 @@ namespace Astra::Debug
             // Signature from mask bits (tags included).
             for (size_t bit = 0; bit < MAX_COMPONENTS; ++bit)
             {
-                if (!mask.Test(bit))
+                if (!mask.Test(static_cast<ComponentID>(bit)))
                     continue;
                 // Each mask bit is a Table component (Sparse and Universal never enter masks, s3.1).
                 tablePopulation[bit] += archetype->GetEntityCount();
                 ++tableArchetypes[bit];
                 ComponentMask without = mask;
-                without.Reset(bit);
+                without.Reset(static_cast<ComponentID>(bit));
                 if (manager->FindArchetype(without) != nullptr)
                     ++tablePaired[bit];   // this archetype exists only because of `bit`
                 const ComponentDescriptor* desc =

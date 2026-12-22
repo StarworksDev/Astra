@@ -810,7 +810,7 @@ namespace Astra
             [&]<typename... Ts>(std::tuple<Ts...>*)
             {
                 ((m_kinds[PlanIndex<Ts>] == StorageKind::Universal
-                    ? (m_anyUniversal = true,
+                    ? (void)(m_anyUniversal = true,
                        m_matchRequired.Reset(TypeID<Ts>::Value()),
                        m_matchExcluded.Reset(TypeID<Ts>::Value()))
                     : void()), ...);
@@ -825,7 +825,7 @@ namespace Astra
         {
             if (!mask.HasAll(m_matchRequired))
                 return false;
-            if ((mask & m_matchExcluded).Any())
+            if (mask.Intersects(m_matchExcluded))
                 return false;
             return GroupsPass(mask);
         }
