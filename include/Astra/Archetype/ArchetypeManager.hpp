@@ -1767,13 +1767,19 @@ namespace Astra
                 }
                 if (!batch.empty() && BatchMoveEntitiesWithoutComponent(dup, canonical, batch) != batch.size())
                     return false;
-
-                auto pos = std::find_if(m_archetypes.begin(), m_archetypes.end(),
-                                        [dup](const ArchetypeEntry& e) { return e.archetype.get() == dup; });
-                if (pos == m_archetypes.end())
-                    return false;
-                m_archetypes.erase(pos);
             }
+
+            // Drop the drained duplicates in one pass. An archive can carry a duplicate
+            // per record, so a search and erase per duplicate would be quadratic in the
+            // record count.
+            std::vector<const Archetype*> drained(duplicates.begin(), duplicates.end());
+            std::sort(drained.begin(), drained.end());
+            const size_t removed = std::erase_if(m_archetypes, [&](const ArchetypeEntry& e)
+            {
+                return std::binary_search(drained.begin(), drained.end(), e.archetype.get());
+            });
+            if (removed != drained.size())
+                return false;
             m_structuralChangeCounter.fetch_add(1, std::memory_order_release);
             m_archetypeRemovalCounter.fetch_add(1, std::memory_order_release);
             return true;

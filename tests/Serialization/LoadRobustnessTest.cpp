@@ -1300,3 +1300,62 @@ TEST(LoadRobustness, EntityMapMissingASlottedEntityIsRefused)
     std::erase_if(w.rows, [b](const EntityMapRow& row) { return row.entity == b; });
     ExpectRefusedAsCorrupt(w.Archive());
 }
+
+// Records whose masks are equal are merged into the first one on load. An archive
+// can carry many: here every entity sits alone in its own zero-component record,
+// so all of them merge into the root. Each must come out located, iterable and
+// movable. (A merge used to search and erase the record list once per duplicate,
+// quadratic in the number of duplicates; this checks the result, not the time.)
+TEST(LoadRobustness, ManyDuplicateArchetypeRecordsMergeIntoOne)
+{
+    constexpr int kEntities = 300;
+    Astra::Registry reg{PositionOnlyRegistry()};
+    std::vector<Astra::Entity> entities;
+    for (int i = 0; i < kEntities; ++i)
+        entities.push_back(reg.CreateEntity());
+
+    // Record 0 is an empty root; record i + 1 holds entities[i] alone.
+    Astra::ArchetypeChunkPool pool;
+    std::vector<std::unique_ptr<Astra::Archetype>> owned;
+    std::vector<Astra::Archetype*> records;
+    std::vector<EntityMapRow> rows;
+    auto emptyMaskRecord = [&]
+    {
+        owned.push_back(std::make_unique<Astra::Archetype>(Astra::ComponentMask{}));
+        owned.back()->SetComponentPool(&pool);
+        owned.back()->Initialize({});
+        records.push_back(owned.back().get());
+        return owned.back().get();
+    };
+    emptyMaskRecord();
+    for (int i = 0; i < kEntities; ++i)
+    {
+        const Astra::EntityLocation loc = emptyMaskRecord()->AddEntity(entities[i]);
+        ASSERT_TRUE(loc.IsValid());
+        rows.push_back({entities[i], static_cast<uint32_t>(records.size() - 1), loc.chunkIndex, loc.entityIndex});
+    }
+    const auto archive = Astra::TestSupport::RewriteArchive(reg, [&](Astra::BinaryWriter& w)
+    {
+        Astra::TestSupport::WriteManagerBlock(w, records, rows);
+    });
+
+    auto r = Astra::Registry::Load(std::span<const std::byte>(archive), PositionOnlyRegistry());
+    ASSERT_TRUE(r.IsOk()) << "error " << static_cast<int>(*r.GetError());
+    Astra::Registry& out = **r.GetValue();
+    EXPECT_EQ(out.GetArchetypeManager()->GetArchetypeCount(), 1u);
+    EXPECT_EQ(out.ValidateStorageInvariants(), "");
+
+    size_t seen = 0;
+    out.CreateView<>().ForEach([&](Astra::Entity) { ++seen; });
+    EXPECT_EQ(seen, static_cast<size_t>(kEntities));
+
+    for (int i = 0; i < kEntities; ++i)
+    {
+        ASSERT_TRUE(out.IsValid(entities[i])) << i;
+        out.AddComponent<Astra::Test::Position>(entities[i], Astra::Test::Position{static_cast<float>(i), 0, 0});
+        if (i % 2 == 0)
+            out.DestroyEntity(entities[i]);
+    }
+    EXPECT_EQ(out.Size(), static_cast<size_t>(kEntities / 2));
+    EXPECT_EQ(out.ValidateStorageInvariants(), "");
+}
