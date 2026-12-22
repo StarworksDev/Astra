@@ -619,9 +619,11 @@ namespace Astra
         // Non-const component access IS a write for change detection (spec §3.3):
         // stamp T's column in the entity's chunk and, for a change-tracked T, mark
         // the entity's `changed` tick. Same validation and result as GetComponent<T>.
-        // Par=true is for parallel workers that may share a chunk (Relations' dense
-        // descendant range): the column-version stamp goes through the relaxed shared
-        // store (RULINGS Task 28); the per-entity `changed` tick stays plain.
+        // The column-version stamp is always a relaxed atomic store, because a parallel view
+        // body may call this on its own entity while another worker stamps the same column.
+        // Par=true (Relations' dense descendant range, which hits a chunk once per entity)
+        // adds check-before-store so the line is not written on every entity. The
+        // per-entity `changed` tick belongs to this entity alone and stays plain.
         template<Component T, bool Par = false>
         ASTRA_NODISCARD T* GetComponentMut(Entity entity)
         {
@@ -647,7 +649,10 @@ namespace Astra
                     return nullptr;   // absent
                 const size_t index = rec->location.GetEntityIndex();
                 T* ptr = static_cast<T*>(rec->chunk->GetColumnPointer(static_cast<uint16_t>(col), index));
-                rec->chunk->template StampColumn<Par>(col, m_tick);
+                if constexpr (Par)
+                    rec->chunk->template StampColumn<true>(col, m_tick);
+                else
+                    rec->chunk->StampColumnRelaxed(col, m_tick);
                 if constexpr (IsChangeTrackedV<T>)
                     rec->chunk->GetTicks(col)[index].changed = m_tick;
                 return ptr;
@@ -657,6 +662,7 @@ namespace Astra
         // Explicit "I wrote T on this entity" for raw-pointer code (Registry::Modified).
         // Returns false for a stale handle, an absent component, or a tag (no column).
         // Type-erased, so the per-entity mark is a runtime null test on the tick column.
+        // The column stamp is relaxed atomic for the same reason as GetComponentMut's.
         bool MarkWritten(Entity entity, ComponentID id)
         {
             const EntityRecord* rec = GetEntityRecord(entity);
@@ -666,7 +672,7 @@ namespace Astra
             const int col = cm.idToColumn[id];
             if (col < 0 || cm.columns[col].stride == 0) ASTRA_UNLIKELY
                 return false;   // absent, or a tag (an enableable tag's bit-only column holds no value)
-            rec->chunk->StampColumn(col, m_tick);
+            rec->chunk->StampColumnRelaxed(col, m_tick);
             if (EntityTicks* t = rec->chunk->GetTicks(col))
                 t[rec->location.GetEntityIndex()].changed = m_tick;
             return true;

@@ -790,7 +790,9 @@ namespace Astra
         // T: chunk-coarse -- IsNewer(column version, since), so every entity of a
         // stamped chunk answers true (documented, the same trade Changed<T> makes).
         // NEVER stamps: a read that must not count as a write. False for an
-        // invalid handle, an absent component, or a tag.
+        // invalid handle, an absent component, or a tag. Shared versions (chunk column,
+        // Universal page, Sparse coarse) are loaded relaxed: a parallel body may ask about its
+        // own entity while another worker stamps the same slot.
         template<Component T>
         ASTRA_NODISCARD bool IsChanged(Entity entity, Tick since) const
         {
@@ -805,7 +807,7 @@ namespace Astra
             if (col < 0 || rec->archetype->GetColumnMeta().columns[col].stride == 0) return false;   // absent, or a tag (no value)
             if (const EntityTicks* t = rec->chunk->GetTicks(col))
                 return IsNewer(t[rec->location.GetEntityIndex()].changed, since);
-            return IsNewer(rec->chunk->GetColumnVersion(col), since);
+            return IsNewer(rec->chunk->GetColumnVersion<true>(col), since);
         }
 
         // IsChanged's twin over the `added` tick. For an untracked T this is
@@ -825,7 +827,7 @@ namespace Astra
             if (col < 0 || rec->archetype->GetColumnMeta().columns[col].stride == 0) return false;   // absent, or a tag (no value)
             if (const EntityTicks* t = rec->chunk->GetTicks(col))
                 return IsNewer(t[rec->location.GetEntityIndex()].added, since);
-            return IsNewer(rec->chunk->GetColumnVersion(col), since);
+            return IsNewer(rec->chunk->GetColumnVersion<true>(col), since);
         }
 
         // Compare-then-store opt-in: assigns and stamps ONLY when `value != current`.
@@ -2446,6 +2448,9 @@ namespace Astra
             return m_archetypeManager->MarkWritten(entity, id);
         }
 
+        // The Universal page version and the Sparse coarse version are shared by many entities;
+        // a parallel body may write its own entity while other workers write theirs, so both
+        // take the relaxed atomic arm. The per-element ticks stay plain (one entity each).
         bool MarkStoreWritten(Entity entity, ComponentID id)
         {
             if (!m_entityManager.IsValid(entity)) ASTRA_UNLIKELY
@@ -2455,7 +2460,7 @@ namespace Astra
                 case StorageKind::Universal:
                 {
                     UniversalColumn* column = m_componentStorage->FindUniversal(id);
-                    return column && column->MarkWritten(entity, CurrentTick());
+                    return column && column->MarkWritten<true>(entity, CurrentTick());
                 }
                 case StorageKind::Sparse:
                 {
@@ -2463,7 +2468,7 @@ namespace Astra
                     // tick when tracked (inside MarkWritten), plus the component's coarse
                     // version. Tag, absent or stale: false.
                     SparseSet* set = m_componentStorage->FindSparse(id);
-                    return set && Detail::StampSparseWrite(*m_componentStorage, *set, id, entity, CurrentTick());
+                    return set && Detail::StampSparseWrite<true>(*m_componentStorage, *set, id, entity, CurrentTick());
                 }
                 default:
                     return false;
@@ -2483,7 +2488,7 @@ namespace Astra
                     const UniversalColumn* column = m_componentStorage->FindUniversal(id);
                     if (!column || column->Descriptor().size == 0 || !column->IsLive(entity)) ASTRA_UNLIKELY
                         return false;
-                    return IsNewer(added ? column->AddedTick(entity) : column->ChangedTick(entity), since);
+                    return IsNewer(added ? column->AddedTick<true>(entity) : column->ChangedTick<true>(entity), since);
                 }
                 case StorageKind::Sparse:
                 {
@@ -2495,7 +2500,7 @@ namespace Astra
                         return false;
                     if (const EntityTicks* t = set->Ticks(entity))
                         return IsNewer(added ? t->added : t->changed, since);
-                    return IsNewer(m_componentStorage->CoarseVersion(id), since);
+                    return IsNewer(m_componentStorage->CoarseVersion<true>(id), since);
                 }
                 default:
                     return false;

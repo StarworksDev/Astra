@@ -861,6 +861,18 @@ namespace Astra
                 m_columnVersion[column] = tick;
         }
 
+        // The Registry's single-entity write stamp (GetComponent, Modified, SetIfNeq). A
+        // parallel body may make that call on its own entity while another worker stamps the
+        // same column of the same chunk, so the store is a relaxed atomic one. Every writer
+        // stores the same `now`, so relaxed ordering is enough. No check-before-store: on
+        // this one-entity path a load-compare-store costs more than the store it skips, and
+        // a relaxed store is the same single instruction as a plain one on x86-64 and ARM64.
+        ASTRA_FORCEINLINE void StampColumnRelaxed(int column, Tick tick) noexcept
+        {
+            ASTRA_ASSERT(column >= 0 && column < m_meta->columnCount, "column ordinal out of range");
+            StoreTickRelaxed(m_columnVersion[column], tick);
+        }
+
         // Every storage column at once: the structural-write stamp (a slot in this
         // chunk just received an entity -- create, move, deserialize).
         ASTRA_FORCEINLINE void StampAllColumns(Tick tick) noexcept
