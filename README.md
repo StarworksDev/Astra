@@ -65,12 +65,17 @@ int main() {
 
 #### Windows (Visual Studio)
 ```bash
-# Generate Visual Studio 2022 (or later) solution
+# Visual Studio 2026: generate Astra.slnx
+premake5 vs2026
+
+# Visual Studio 2022: generate Astra.sln
 scripts/generate_vs2022.bat
 
-# Open generated solution
-Astra.sln
+# Or let the script pick the action from the installed Visual Studio and build
+scripts/build.ps1
 ```
+
+Open `Astra.slnx` (VS 2026) or `Astra.sln` (VS 2022).
 
 CI downloads premake 5.0.0-beta6 automatically. For local builds the premake5
 binary must be on PATH or the scripts directory.
@@ -641,11 +646,15 @@ Astra selects SIMD paths from the compiler's predefined macros:
 
 ### Debug-only iteration guard
 
-The check that a `ForEach` body did not make a structural change (create, destroy,
-add/remove component, Sparse membership change) exists only in Debug builds
-(`ASTRA_BUILD_DEBUG`). Release and Dist make no such check, so an undeclared
-structural change during iteration goes unnoticed there. Defer such changes into a
-`CommandBuffer`.
+After a `ForEach` walk, Debug builds (`ASTRA_BUILD_DEBUG`) assert that the body made
+no structural change. The check compares two counters: the archetype counter, which
+moves only when an archetype is created or removed, and the Sparse membership
+counter. So it trips on a change that creates a new archetype, or that adds or
+removes a Sparse component (or destroys an entity holding one). It does not trip on
+a destroy of a Table-only entity, or on an add that moves an entity into an
+archetype that already exists. It is a diagnostic, not a safety net: Release and
+Dist make no check at all, and a structural change during iteration is unsupported in
+every configuration. Defer such changes into a `CommandBuffer`.
 
 ### Precompiled header
 
