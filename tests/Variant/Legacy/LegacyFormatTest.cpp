@@ -689,3 +689,80 @@ TEST(LegacyFormat, MaskWordCountMismatchIsRefusedAndLogged)
             EXPECT_EQ(out.macroLogs, 1);
     }
 }
+
+// A v2 archive has no root record, but its writers wrote a map row for every live
+// entity: each one was placed in some archetype, and the row of one placed in the
+// root pointed at the unwritten root, which today's reader refuses. So a v2 archive
+// that loads locates every live entity, and one with a live entity no row places is
+// refused like a v7 archive. Here the one slot is in a zero-component record, which
+// merges into the root.
+TEST(LegacyFormat, V2LiveEntityWithoutARowIsRefused)
+{
+    // The archetype-count bound also counts the unwritten root, so the stream carries
+    // a few entities to stay above it.
+    constexpr int kPlaced = 3;
+    auto build = [](bool withUnplacedEntity)
+    {
+        auto creg = std::make_shared<Astra::ComponentRegistry>();
+        Astra::Registry reg(creg);
+        std::vector<Astra::Entity> placed;
+        for (int i = 0; i < kPlaced; ++i)
+            placed.push_back(reg.CreateEntity());
+        if (withUnplacedEntity)
+            (void)reg.CreateEntity();
+
+        Astra::ArchetypeChunkPool pool;
+        Astra::Archetype record(Astra::ComponentMask{});
+        record.SetComponentPool(&pool);
+        record.Initialize({});
+        std::vector<Astra::EntityLocation> locations;
+        for (const Astra::Entity e : placed)
+            locations.push_back(record.AddEntity(e));
+
+        std::vector<std::byte> buf;
+        Astra::BinaryWriter w(buf);   // memory mode: compression None
+        Astra::BinaryHeader header;
+        header.version = 2;
+        w.WriteHeader(header);        // the writer's version follows the stamp
+        reg.GetEntityManager().Serialize(w);
+        w(uint32_t{2});               // archetypeCount: the unwritten root and record 1
+        w(static_cast<uint32_t>(kPlaced));   // entity map rows
+        w(uint32_t{1});               // archetype index
+        record.Serialize(w);          // a v2 record: mask words, no descriptors
+        w(static_cast<uint64_t>(kPlaced));   // trailing per-archetype entity count
+        for (int i = 0; i < kPlaced; ++i)
+        {
+            w(placed[i]);
+            w(uint32_t{1});
+            w(locations[i].chunkIndex);
+            w(locations[i].entityIndex);
+        }
+        reg.GetRelationshipGraph().Serialize(w);
+        w(uint32_t{0});               // ResourceStorage::Serialize of an empty store
+        w.FinalizeHeader();
+        EXPECT_FALSE(w.HasError());
+        return std::make_pair(buf, placed);
+    };
+
+    {
+        const auto [buf, placed] = build(false);
+        auto r = Astra::Registry::Load(std::span<const std::byte>(buf), std::make_shared<Astra::ComponentRegistry>());
+        ASSERT_TRUE(r.IsOk()) << "control: every live entity has a row (error " << static_cast<int>(*r.GetError()) << ")";
+        Astra::Registry& out = **r.GetValue();
+        EXPECT_EQ(out.Size(), static_cast<size_t>(kPlaced));
+        size_t seen = 0;
+        out.CreateView<>().ForEach([&](Astra::Entity) { ++seen; });
+        EXPECT_EQ(seen, static_cast<size_t>(kPlaced));
+        for (const Astra::Entity e : placed)
+        {
+            out.DestroyEntity(e);
+            EXPECT_FALSE(out.IsValid(e));
+        }
+    }
+    {
+        const auto [buf, placed] = build(true);
+        auto r = Astra::Registry::Load(std::span<const std::byte>(buf), std::make_shared<Astra::ComponentRegistry>());
+        ASSERT_TRUE(r.IsErr()) << "a live entity with no row loaded";
+        EXPECT_EQ(*r.GetError(), Astra::SerializationError::CorruptedData);
+    }
+}

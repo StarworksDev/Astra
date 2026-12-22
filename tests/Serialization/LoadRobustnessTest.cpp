@@ -1468,3 +1468,27 @@ TEST(LoadRobustness, EntityManagerAutoReleaseByteOtherThanZeroOrOneIsRejected)
         EXPECT_EQ(*result.GetError(), Astra::SerializationError::CorruptedData);
     }
 }
+
+// A live entity must have a slot. Here the root entity is alive in the entity block
+// but its slot is gone (the root record is written empty) and no row names it. Such
+// an entity would be valid and counted by Size(), yet invisible to views, and
+// DestroyEntity could not remove it.
+TEST(LoadRobustness, LiveEntityWithoutASlotIsRefused)
+{
+    TwoSlotWorld w;
+    const Astra::Entity root = w.root;
+    std::erase_if(w.rows, [root](const EntityMapRow& row) { return row.entity == root; });
+
+    Astra::ArchetypeChunkPool pool;
+    Astra::Archetype emptyRoot(Astra::ComponentMask{});
+    emptyRoot.SetComponentPool(&pool);
+    emptyRoot.Initialize({});
+    std::vector<Astra::Archetype*> records = Astra::TestSupport::ArchetypeRecords(w.reg);
+    ASSERT_FALSE(records[0]->GetMask().Any());
+    records[0] = &emptyRoot;
+
+    ExpectRefusedAsCorrupt(Astra::TestSupport::RewriteArchive(w.reg, [&](Astra::BinaryWriter& out)
+    {
+        Astra::TestSupport::WriteManagerBlock(out, records, w.rows);
+    }));
+}
