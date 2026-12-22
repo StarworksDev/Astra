@@ -12,7 +12,11 @@
 
 **Base:** `feat/astra-entity-32x32` @ `453fcdb`, which contains the storage-policies work. Citations are at that commit; re-read every line before editing.
 
-**Assumed answers to the open questions (spec section 8):** each recommendation is assumed: Q1(a), Q2(a), Q3(a), Q4(a), Q5(a), Q6(a), Q7(a), Q8(a), Q9(a), Q10(a). Before starting a task, check the "Owner gates" table. If the owner chose differently, stop and re-plan that task.
+**Assumed answers to the open questions (spec section 8):** each recommendation is assumed: Q1(a), Q2(a), Q3(a), Q4(d), Q5(a), Q6(a), Q7(a), Q8(a), Q9(a), Q10(b). Before starting a task, check the "Owner gates" table. If the owner chose differently, stop and re-plan that task.
+
+**Delivery: two pull requests** (spec section 10), each with its own review gate.
+- **PR A, balance fix:** Tasks 1, 2, 2b, 3, 4, 5, 6, 9A, 10A.
+- **PR B, span API:** Tasks 7, 8, 9B, 10B. Branch it from `dev` after PR A is merged.
 
 ## Global constraints
 
@@ -55,34 +59,38 @@
 2. **A per-entity change scan over the whole chunk** instead of `[begin, end)`. That is a data race with another worker's `Mut<T>` marks.
 3. **Word-pointer offsets.** Every word set passed to the cursor (disabled, presence, group, change) is offset by the same `begin / 64`, and the cursor's indices get `begin` added back. A mismatch shifts the filter by 64 entities: wrong visits, not a crash, so only the parity tests catch it.
 4. **`BuildChunkFilter` called twice per chunk** (phase 1 verdict, phase 2 words) must give the same answer. Phase 2 asserts it in Debug. Reset the `ChunkFilter` counters before each call.
-5. **Serial row regressions** (`Iterate*`, `RangeFor*`, `BM_Storage_*`) from any accidental edit of a serial loop or a new `if` on its path.
+5. **Serial row regressions** (`Iterate*`, `RangeFor*`, `BM_Storage_*`) from any accidental edit of a serial loop or a new `if` on its path, and `BM_GetComponent` / `BM_GetMultipleComponents` / `BM_Storage_RandomGet_*` from the relaxed Registry stamp.
+6. **Registry write calls from a body.** Non-const `GetComponent<T>`, `Modified<T>` and `SetIfNeq` on the visited entity must stamp shared slots with relaxed atomics (Task 2b). Any new Registry write path that stamps a column, a page version or a coarse version with a plain store is a race under ranges.
 
 ## Task order and what can run at the same time
 
-| Task | Needs | Can run with | Implementer | Review |
-|---|---|---|---|---|
-| 1 Work-distribution probe and baseline | none | 2 | any | standard |
-| 2 Pure range planner | none | 1 | any | standard |
-| 3 Range walk for unfiltered Table views and the parallel Debug guard | 1, 2 | none | **senior** | **opus + TSan** |
-| 4 Range walk for filtered Table views (enableable, change filters) | 3 | none (same file) | **senior** | **opus + TSan** |
-| 5 Range walk for storage-path views; retire the chunk-list code | 4 | none (same file) | **senior** | **opus + TSan** |
-| 6 Contract docs and stale comments | 5 | 7 | any | standard |
-| 7 `ForEachChunk` (serial) | 5, owner gate G2 | 6 | **senior** | opus |
-| 8 `ParallelForEachChunk` | 7 | none | **senior** | **opus + TSan** |
-| 9 Benchmarks and gate-script parameter | 8 | none | any | standard |
-| 10 Final verification | all | none | controller | owner |
+| PR | Task | Needs | Can run with | Implementer | Review |
+|---|---|---|---|---|---|
+| A | 1 Work-distribution probe and baseline | none | 2, 2b | any | standard |
+| A | 2 Pure range planner | none | 1, 2b | any | standard |
+| A | 2b Registry write calls stamp shared slots with relaxed atomics | owner gate G3 | 1, 2 | **senior** | opus |
+| A | 3 Range walk for unfiltered Table views and the parallel Debug guard | 1, 2, 2b | none | **senior** | **opus + TSan** |
+| A | 4 Range walk for filtered Table views (enableable, change filters) | 3 | none (same file) | **senior** | **opus + TSan** |
+| A | 5 Range walk for storage-path views; retire the chunk-list code | 4 | none (same file) | **senior** | **opus + TSan** |
+| A | 6 Contract docs and stale comments | 5 | 9A | any | standard |
+| A | 9A Balance benchmark rows and gate-script parameter | 5 | 6 | any | standard |
+| A | 10A Verification and review gate for PR A | 1-6, 9A | none | controller | **owner** |
+| B | 7 `ForEachChunk` (serial) | PR A merged, owner gate G2 | none | **senior** | opus |
+| B | 8 `ParallelForEachChunk` | 7 | none | **senior** | **opus + TSan** |
+| B | 9B Span benchmark rows | 8 | none | any | standard |
+| B | 10B Verification and review gate for PR B | 7, 8, 9B | none | controller | **owner** |
 
-Tasks 3, 4, 5, 7 and 8 all edit `include/Astra/Registry/View.hpp`, so they run one after another. No task needs a security review: nothing here parses untrusted input or crosses a trust boundary. The risk is concurrency, which the opus review and the TSan lane cover.
+Tasks 3, 4, 5, 7 and 8 all edit `include/Astra/Registry/View.hpp`, so they run one after another. Task 2b edits `Archetype/ArchetypeChunkPool.hpp`, `Archetype/ArchetypeManager.hpp` and `Registry/Registry.hpp` only, so it does not collide with Tasks 1 and 2. No task needs a security review: nothing here parses untrusted input or crosses a trust boundary. The risk is concurrency, which the opus review and the TSan lane cover.
 
 ## Owner gates (steps only the owner can do)
 
 | Gate | Before | What the owner decides or does |
 |---|---|---|
 | G1 | Task 3 | Q6 (grain policy) and Q9 (keep the Sparse-driven split). |
-| G2 | Task 7 | Q1-Q5: the chunk-span API shape and its rules. Q7, Q8. |
-| G3 | Task 6 | Q10 (immediate write calls inside parallel bodies: document or make atomic). |
-| G4 | Task 9 | A quiet benchmark window for the timing runs and the S4 gate (spec 6.4). Claude-session runs land on E-cores. |
-| G5 | Task 10 | Permission to push the branch so CI runs the TSan and ASan lanes, or to run TSan in `wsl -d archlinux`; then merge. |
+| G2 | Task 7 | Q1-Q5: the chunk-span API shape and its rules. Q4 is one-way: it fixes `ForEachChunk`'s return type. Q7, Q8. |
+| G3 | Task 2b | Q10 (Registry write calls inside parallel bodies: relaxed stamps, or document as owner-thread only). Under Q10(a), Task 2b is dropped and Task 6 documents the calls as owner-thread only. |
+| G4 | Tasks 9A, 9B | A quiet benchmark window for the timing runs and the S4 gate (spec 6.4). Claude-session runs land on E-cores. |
+| G5 | Tasks 10A, 10B | Permission to push each branch so CI runs the TSan and ASan lanes, or to run TSan in `wsl -d archlinux`; then the merge of each PR. |
 
 ---
 
@@ -126,11 +134,14 @@ namespace Astra::Testing
         double maxOverMean = 0.0;         // maxUnit / (total / units)
         std::vector<size_t> unitEntities; // per recorded call, in call order
         std::vector<size_t> itemEntities; // per flat work item (factory index)
+        bool overflow = false;            // an item index reached maxItems; the numbers are incomplete
     };
 
     // Runs view.ParallelForEachWithContext(since, factory, body) once. The factory returns a
     // pointer to the item's counter; the body increments it. Unit totals are the sums of the
-    // items in each recorded call. `maxItems` bounds the item index (ASSERT on overflow).
+    // items in each recorded call. An item index >= maxItems is not counted and sets
+    // `overflow` (the caller checks it). No gtest macro here: the benchmark binary includes
+    // this header and does not link gtest.
     template<typename ViewT>
     WorkDistribution MeasureWorkDistribution(ViewT& view, RecordingScheduler& sched,
                                              Astra::Tick since = 0, size_t maxItems = 1u << 16);
@@ -149,14 +160,16 @@ The body is a generic lambda `[](Astra::Entity, auto&&... args)`. It increments 
   - `WorkDistributionProbe.CountsEveryEntityOnce`:
     - `Registry` with `cfg.workScheduler = rec` (an inline `RecordingScheduler`, 8 workers); create 20 000 `Position` entities one at a time with `CreateEntity<Position>()`.
     - Run `MeasureWorkDistribution(view, *rec)` on `CreateView<Position>()`.
-    - Expect `total == 20000`, the sum of `unitEntities` equal to `total`, the sum of `itemEntities` equal to `total`, and `units == unitEntities.size()`.
+    - Expect `overflow == false`, `total == 20000`, the sum of `unitEntities` equal to `total`, the sum of `itemEntities` equal to `total`, and `units == unitEntities.size()`.
+  - `WorkDistributionProbe.FlagsItemOverflow`: the same population with `maxItems = 1`. Expect `overflow == true` and no crash.
   - `WorkDistributionProbe.ReportsBaseline`: for 10K and 100K `Position`, and 10K `Position+Velocity`, each created one at a time, print `units`, `maxShare` and `maxOverMean` with `RecordProperty` and `std::cout`. It asserts only `total == N`, so it passes before and after Task 3. Its printout is the baseline evidence.
 - [ ] **Step 2: Run them; they fail** (the header is missing). Build Debug. Expected: a compile error naming `WorkDistribution.hpp`.
-- [ ] **Step 3: Write `tests/Support/WorkDistribution.hpp`** to the interface above. Mirror `tests/Support/TestWorkerPool.hpp` for the includes and namespace.
-- [ ] **Step 4: Run** `AstraTest.exe --gtest_filter=WorkDistributionProbe.*`. Expected: 4 pass. Record the baseline lines in the commit message body. The model in spec section 1.2 predicts that at 100K `Position` the largest unit holds about 70 %; the test type is 12 B, not the benchmark's 16 B, so the measured number differs. Record it as measured.
+- [ ] **Step 3: Write `tests/Support/WorkDistribution.hpp`** to the interface above. Mirror `tests/Support/TestWorkerPool.hpp` for the includes and namespace. It includes no gtest header and uses no gtest macro: `AstraBenchmark` includes it and links only `GoogleBenchmark` (`premake5.lua:270-300`).
+- [ ] **Step 4: Run** `AstraTest.exe --gtest_filter=WorkDistributionProbe.*`. Expected: 5 pass. Record the baseline lines in the commit message body. The model in spec section 1.2 predicts that at 100K `Position` the largest unit holds about 70 %; the test type is 12 B, not the benchmark's 16 B, so the measured number differs. Record it as measured.
 - [ ] **Step 5: Benchmark counters.**
   - Add `#include <Support/WorkDistribution.hpp>` to `benchmark/Benchmark.cpp`.
-  - Add a helper `ReportWorkDistribution(state, populate, makeView)`. It builds a second `Registry` whose scheduler is an inline `RecordingScheduler(BenchPool()->WorkerCount())`, populates it with the same lambda, measures once, and sets `state.counters["units"]`, `["max_share"]` and `["max_over_mean"]`.
+  - Add a helper `ReportWorkDistribution(state, populate, makeView)`. It builds a second `Registry` whose scheduler is an inline `RecordingScheduler(BenchPool()->WorkerCount())`, populates it with the same lambda, measures once, and sets `state.counters["units"]`, `["max_share"]` and `["max_over_mean"]`. On `overflow` it calls `state.SkipWithError("work-distribution probe overflowed maxItems; raise maxItems")`.
+  - **Run-once guard.** Google Benchmark calls a benchmark function several times (iteration estimate, then each repetition). Cache the result in a function-local `static std::map<std::pair<std::string, int64_t>, WorkDistribution>` keyed by `state.name()` and `state.range(0)`; fill the second registry and measure only on a cache miss, then set the counters from the cache on every call.
   - Call it before the timed loop in each `BM_ParallelIterate*`. The timed loop and its registry are unchanged.
 - [ ] **Step 6: Verify the benchmark builds and runs.** Build Dist, then `AstraBenchmark.exe --benchmark_filter=BM_ParallelIterateSingleComponent/100000 --benchmark_min_time=0.01s`. Expected: one row with the three counters, `max_share` well above 0.25. Timing is not judged here.
 - [ ] **Step 7: Full Debug suite**, `scripts\run-tests.ps1 Debug --rng-seed 1`. Expected: exit 0.
@@ -244,6 +257,35 @@ Rules, from spec 4.2:
 
 ---
 
+### Task 2b: Registry write calls stamp shared slots with relaxed atomics
+
+**Owner gate G3 first.** **Senior implementer.** **Opus review.** It can run at the same time as Tasks 1 and 2, and must be in the branch before Task 3.
+
+**Goal:** a parallel body may call non-const `Registry::GetComponent<T>(e)`, `Modified<T>(e)` and `SetIfNeq` on the entity it is visiting, even when another worker walks a different range of the same chunk (spec 4.7, Q10 b).
+
+**Files:**
+- Modify: `include/Astra/Archetype/ArchetypeChunkPool.hpp`: a new `StampColumnRelaxed(int column, Tick tick)` beside `StampColumn` (`:855-862`), calling `StoreTickRelaxed` (`Core/Tick.hpp:42-45`) with no check-before-store. `StampColumn` itself is not changed.
+- Modify: `include/Astra/Archetype/ArchetypeManager.hpp`: the `Par = false` arm of the stamp in `GetComponentMutWithID` (`:650`) and the stamp in `MarkWritten` (`:669`) call `StampColumnRelaxed`. The `Par = true` arm keeps `StampColumn<true>`.
+- Modify: `include/Astra/Registry/Registry.hpp`: `IsChanged` / `IsAdded` read `GetColumnVersion<true>` (`:808, 828`); `MarkStoreWritten` (`:2449-2470`) calls `UniversalColumn::MarkWritten<true>` and `Detail::StampSparseWrite<true>`.
+- Create: `tests/Registry/ParallelRegistryWriteTest.cpp`
+
+**Steps:**
+- [ ] **Step 1: Write the tests first.**
+  - `ParallelRegistryWrite.GetComponentStampsTheColumn`: serial, one `Position` entity; `t = reg.AdvanceTick()`; `reg.GetComponent<Position>(e)->x = 1`. Expect `reg.IsChanged<Position>(e, t - 1)`. It passes before and after: it pins behaviour.
+  - `ParallelRegistryWrite.ModifiedFromWorkersOnOneChunkIsRaceFree` (TSan target): `TestWorkerPool(4)`; 4 096 `Position` entities created one at a time; collect them in a vector; `pool->ParallelFor(4096, 64, ...)` over that vector, calling `reg.GetComponent<Position>(e)->x = 1` and `reg.Modified<Position>(e)`. Several workers hit the same chunks, since 64-entity batches are much smaller than the large chunks. Expect every value 1 and `IsChanged` true. Under TSan this reports a race before Step 2 and none after.
+  - `ParallelRegistryWrite.UniversalAndSparseFromWorkersAreRaceFree` (TSan target): the same with a Universal `Health` (`Config::AddUniversal<Health>()`) and a Sparse `PosS` on every entity.
+- [ ] **Step 2: Implement** the edits under Files.
+- [ ] **Step 3: Run** `AstraTest.exe --gtest_filter=ParallelRegistryWrite.*:ChangeDetection*:Storage*`. Expected: pass. Then the full Debug suite: exit 0.
+- [ ] **Step 4: Benchmark smoke** (timing is judged only in gate G4): build Dist, `AstraBenchmark.exe --benchmark_filter="BM_GetComponent|BM_GetMultipleComponents|BM_Storage_RandomGet_" --benchmark_min_time=0.05s`. Expected: the rows run.
+- [ ] **Step 5: Commit** the four files. Message: `fix(registry): Registry write calls stamp shared tick slots with relaxed atomics, so a parallel body may write its visited entity while another worker walks the same chunk`.
+
+**Traps:**
+- Do not change `StampColumn<false>`: the serial view loops use it (spec I6).
+- No check-before-store here: `GetComponent` is a hot single-entity path, and a load-compare-store costs more than a plain store. The view walks keep their own check-before-store (`StampTickShared`).
+- `SetEnabled` is not made safe: it updates the chunk's `disabledCount`. It stays owner-thread only.
+
+---
+
 ### Task 3: Range walk for unfiltered Table views, and the parallel Debug guard
 
 **Owner gate G1 first.** **Senior implementer.** **Opus review and TSan before merge.**
@@ -318,6 +360,9 @@ Rules, from spec 4.2:
     - Expect all values 1 and all `IsChanged` true.
     - This is the TSan target; it passes today too.
   - `ParallelRange.SmallViewRunsSeriallyWithoutDispatch`: 1 000 `Position`, inline W = 8. Expect `rec->DispatchCount() == 0` after `ParallelForEach`, and all visited.
+  - `ParallelRange.OneWorkerSchedulerDoesNotDispatch`: 50 000 `Position`, inline `RecordingScheduler(1)` as the registry scheduler. Expect `DispatchCount() == 0` after both `ParallelForEach` and `ParallelForEachWithContext`, and every entity visited once.
+  - `ParallelRange.WithContextReturnValueWithoutScheduler`: 50 000 `Position`, **no** scheduler. `n = ParallelForEachWithContext(0, factory, body)`. Expect the factory indices seen to be exactly `0..n-1` in increasing order, `n` equal to `ItemCount()` of `Detail::BuildParallelRangePlan` run with 1 worker on the archetype's chunk counts (computed in the test from `GetChunks()`), and every entity visited once. This is the count `SystemContext::ParallelForEach` adds to its band base (`System/SystemContext.hpp:190-202`).
+  - `ParallelRange.BodyMayGetComponentOnItsEntity` (TSan target): `TestWorkerPool`, 100 000 `Position`; `ParallelForEach` on `<const Position>` whose body calls `reg.GetComponent<Position>(e)->x = 2`. Expect every value 2 and `IsChanged<Position>` true for all. It relies on Task 2b.
 - [ ] **Step 2: Run them.** `AstraTest.exe --gtest_filter=ParallelRange.*`. Expected: `UnfilteredLargestUnitIsAtMostOneGrain`, `WithContextItemIndicesAreDenseAndOrderedByWalk` (the `n >= 16` part) and the guard test (Debug) fail; the others pass.
 - [ ] **Step 3: `Archetype::ForEachRange`.** Clamp `end` to `GetCount()`; return if `begin >= end` or the chunk index is out of range. Loop `i` from `begin` to `end` exactly like `ForEachImpl` (`:2114-2125`), using `GetComponentValue`. No stamp, no prefetch.
 - [ ] **Step 4: `ChunkVerdictAndStamp` and `PlanParallelWork` for the unfiltered case.**
@@ -343,13 +388,14 @@ Rules, from spec 4.2:
   ```
 
   - `ParallelForEachWithContext` keeps its contract: it always builds the plan (W = `WorkerCount()` or 1 without a scheduler), walks the items inline in order when it does not dispatch, and returns `ItemCount()` on both paths. Its `runItem(w)` builds `sub = factory(w)` once per item and wraps `body` exactly as `runChunk` does today (`:443-452`).
+  - Because the plan is built first, the inline path now decides and stamps every chunk before any body runs (spec 4.4). Say so in `ParallelForEachWithContext`'s comment.
   - `now` is read once (`m_archetypeManager->CurrentTick()`) before phase 1.
   - `ParallelWork` is a local.
 - [ ] **Step 7: Debug guard.**
   - Rename the bodies to `ParallelForEachSinceImpl` / `ParallelForEachWithContextImpl`.
   - In the public functions, after `EnsureArchetypes()` and `ResolveStores()`, capture `m_structuralChangeCounter` and `GetSparseStructuralCounter()` under `#ifdef ASTRA_BUILD_DEBUG`, call the impl, then `ASTRA_ASSERT` that both are unchanged. Message: `"Structural mutation (create/destroy entity, add/remove component) detected during View::ParallelForEach. A parallel body must not change structure: record the change into sub.Commands() or a CommandBuffer and apply it after the walk."`
   - The serial fallback inside the impl still has its own guard; a double report is acceptable.
-- [ ] **Step 8: Run** `ParallelRange.*`. Expected: all 6 pass.
+- [ ] **Step 8: Run** `ParallelRange.*`. Expected: all 9 pass.
 - [ ] **Step 9: Run the neighbours.** `AstraTest.exe --gtest_filter=ParallelIteration.*:SystemContext.*:ChangeDetection*:View*:StorageViewDriver.*:StorageParity*:RegistryLoadConfig*`. Expected: all pass.
 - [ ] **Step 10: Full Debug and Release suites, both seeds** (`1`, `4242`). Expected: exit 0.
 - [ ] **Step 11: Commit** `View.hpp`, `Archetype.hpp` and `tests/Registry/ParallelRangeTest.cpp`. Message: `feat(view): ParallelForEach walks 64-aligned entity ranges for unfiltered Table views (chunk verdict + stamp on the caller, items of at most one grain) + Debug structural guard on parallel dispatch`.
@@ -433,7 +479,7 @@ Rules, from spec 4.2:
 - [ ] **Step 4: `VisitRangeTable`.** Mirror `VisitChunkTable` from the `hasOptional` line on, with these differences:
   - no change reject, no `anyReqFull` return, no `StampChunkForYields`;
   - word pointers: collect `reqWords` as `ResolveRequiredFilter` does, then offset each non-null pointer by `lo / 64`;
-  - change tier (`HasTrackedChangeTerm`): `excluded.assign((count + 63) >> 6, 0)`, then run `ExcludeNotNewer` on the range only, passing `ticks + lo`, count `hi - lo`, and `excluded.data() + lo / 64` as the word base. Because `lo % 64 == 0`, bit `i & 63` lines up. Write a small `BuildExcludedRange` beside `BuildExcluded` so the serial one is untouched, and offset `excluded.data()` by `lo / 64` into `wordSets`;
+  - change tier (`HasTrackedChangeTerm`): `excluded.assign((hi - lo + 63) >> 6, 0)`, a per-range scratch indexed from 0, then run `ExcludeNotNewer` on the range only, passing `ticks + lo`, count `hi - lo`, and `excluded.data()`. Because `lo % 64 == 0`, local bit `i` is entity `lo + i`. Write a small `BuildExcludedRange` beside `BuildExcluded` so the serial one is untouched, and put `excluded.data()` (no offset) into `wordSets`;
   - Tier 1 (`allZero`) calls `InvokeEntityCallbackFiltered<true>(..., lo, hi, ...)`. Do not use `InvokeEntityCallback`: it starts at 0;
   - Tier 3: `Detail::ForEachEnabledRun(wordSets, setCount, hi - lo, [&](b, e){ InvokeEntityCallbackFiltered<true>(..., lo + b, lo + e, ...); })`.
 - [ ] **Step 5: Dispatch.** Widen Task 3's condition to `!HasSparseArg && !m_anyUniversal`, and have `RunParallelItem` call `VisitRangeTable` when `HasChunkFilter`.
@@ -443,7 +489,7 @@ Rules, from spec 4.2:
 
 **Traps:**
 - `ForEachEnabledRun`'s `count` is the **range** length, and every word set must be offset identically (Review focus 3).
-- The `excluded` scratch is per range and local to the worker. It must not be shared.
+- The `excluded` scratch is per range, sized `(hi - lo + 63) / 64` words, indexed from 0, and local to the worker. It must not be shared, and it is the one word set that is **not** offset (the chunk word sets are).
 - `ChangeChunkPasses` reads the column version **before** phase 1 stamps that same chunk. Keep verdict, then stamp, per chunk; never all stamps first.
 
 ---
@@ -474,7 +520,7 @@ Rules, from spec 4.2:
                                         StorageRangeWalk& w, std::index_sequence<ReqIs...>, std::index_sequence<OptIs...>);
   ```
 
-  `StorageRangeWalk` is `StorageChunkWalk` plus `size_t lo` plus two offset pointer arrays `const uint64_t* excludeAt[MaxWordSets]` and `requireAt[MaxWordSets]`. The cursor points into them, so the walk must not move after `BeginStorageRange`.
+  `StorageRangeWalk` is `StorageChunkWalk` plus `size_t lo`, two offset pointer arrays `const uint64_t* excludeAt[MaxWordSets]` and `requireAt[MaxWordSets]`, and its own change-exclude scratch of `(hi - lo + 63) / 64` words indexed from 0. The cursor points into them, so the walk must not move after `BeginStorageRange`.
 - Uses: `ChangeChunkPassesStorage<false>` (`:2297-2302`), `BuildChunkFilter` (`:2218-2263`), `BuildChangeExcludedStorage` (`:2346-2351`, on a range: write a range variant as in Task 4), `FetchAndStampEntity<true, true>` (`:2624-2640`), `MakeStorageYield`, and `StampVisit<false>` (phase 1).
 
 **Steps:**
@@ -488,9 +534,11 @@ Rules, from spec 4.2:
     12. `UniversalMemberYielded`: Universal `Health`; view `<Position, Health>`; the body writes Health.
     13. `UniversalFilterOnly`: `<Position, Astra::With<Health>>` in a Universal-Health registry.
     14. `SparseEnableable`: `<Position, SpE>`, with half of SpE disabled.
+    15. `UniversalChangedAndYieldedMutable`: Universal untracked `Health`; populate writes `Health` on every 3rd entity through `Modified<Health>` after `t`; view `<Position, Health, Astra::Changed<Health>>` through `.Since(t - 1)`; the body writes Health. This shape runs serially (Step 5), so parity is exact.
   - `ParallelRange.StorageLargestUnitIsAtMostOneGrain`: shape 8 at 100 000 with W = 8. Expect `maxUnit <= grain`. **Red today.**
   - `ParallelRange.RealPoolUniversalWritesAreRaceFree` (TSan target): shape 12 at 100 000 on `TestWorkerPool`.
-- [ ] **Step 2: Run them.** Expected: the "Red today" test fails; the parity tests pass.
+  - `ParallelRange.UniversalChangedMutableShapeRunsSerially`: shape 15 at 100 000 with an inline `RecordingScheduler(8)`. Expect `DispatchCount() == 0` after `ParallelForEach`, and `ParallelForEachWithContext` to return 1 after one factory call (index 0). **Red today:** the chunk list dispatches it.
+- [ ] **Step 2: Run them.** Expected: the two "Red today" tests fail; the parity tests pass (shape 15 passes with the inline scheduler; under a real pool it could differ from serial today).
 - [ ] **Step 3: Phase-1 storage verdict.** In `ChunkVerdictAndStamp`, add the storage branch, taken when `UsesStoragePath()` and checked first, as `VisitChunkFiltered` does:
   - skip `count == 0`;
   - `if constexpr (HasChangeFilter)`: skip when `!ChangeChunkPassesStorage<false>(chunk, cm, since)`;
@@ -507,14 +555,16 @@ Rules, from spec 4.2:
   - else the Task 3 unfiltered walk.
 
   This mirrors `VisitChunkFiltered`'s dispatch (`:1536-1545`).
+
+  Before planning, after `ResolveStores()`, test for the serial-only shape (spec 4.4): some `U` with `m_kinds[PlanIndex<U>] == StorageKind::Universal`, `U` not change-tracked, `U` in a `Changed<>`/`Added<>` term, and `U` a non-const yield. Write it as a `constexpr` list of candidate types (change-term types that are also non-const yields) checked against `m_kinds` at run time, so views with no candidate compile it away. When it holds, `ParallelForEach` calls `ForEachSince(since, func)`, and `ParallelForEachWithContext` calls `factory(0)` once, runs `ForEachSince` with the wrapped body, and returns 1.
 - [ ] **Step 6: Run** `ParallelRange*:StorageParity*:StorageView*:IterationSafety*`. Expected: all pass.
 - [ ] **Step 7: Full Debug, Release and Dist suites, seeds `1` and `4242`.** Expected: exit 0. Then request the TSan run (owner gate G5) or run it locally in WSL Arch with the owner's go-ahead.
 - [ ] **Step 8: Commit** `View.hpp` and `ParallelRangeTest.cpp`. Message: `feat(view): storage-path views (Sparse argument, Universal member) walk entity ranges in parallel; the chunk-list dispatch and its fixed-chunk thresholds are retired`.
 
 **Traps:**
 - `BuildChunkFilter` **appends** to `nExclude` and `nRequire`. Reset them before each phase-1 call, or the second chunk inherits the first chunk's word sets.
-- `ChunkFilter` group words (Any/OneOf) are built over the whole chunk. Offset those pointers too.
-- The change-exclude words live in `f.changeExcluded`, sized to the whole chunk, filled only for `[lo, hi)`, and offset like the rest.
+- `ChunkFilter` group words (Any/OneOf) are built over the whole chunk, once per range. That costs about one word operation per chunk entity per range, which is accepted (spec 4.3). Offset those pointers by `lo / 64`.
+- The change-exclude words for a range do **not** use the whole-chunk `f.changeExcluded`: they go in the walk's own scratch of `(hi - lo + 63) / 64` words, indexed from 0, not offset.
 - No `SparseBlock*` may be held across a callback (`:1714-1720`). The walk keeps only word pointers, as today.
 - After deleting `ParallelForEachChunkImpl`, grep `tests/` for comments naming it and fix them in Task 6, not here.
 
@@ -524,18 +574,20 @@ Rules, from spec 4.2:
 
 **Owner gate G3 first.** It can run at the same time as Task 7: they edit disjoint files.
 
-**Goal:** the documentation describes work items, not chunks. The parallel-body write contract (Q10) is stated.
+**Goal:** the documentation describes work items, not chunks. The parallel-body write contract (Q10), the inline-path ordering change and the core-count dependence are stated.
 
 **Files:**
-- Modify: `include/Astra/System/SystemContext.hpp` (`:26-35, 47-56, 120-177`): "per chunk" becomes "per work item". A work item is a run of 64-aligned entity ranges, possibly spanning chunks; the band reserves one index per item.
+- Modify: `include/Astra/System/SystemContext.hpp` (`:26-35, 47-56, 120-177`): "per chunk" becomes "per work item". A work item is a run of 64-aligned entity ranges, possibly spanning chunks; the band reserves one index per item; the number of items depends on the core count, the flush order does not.
 - Modify: `include/Astra/Commands/Command.hpp:66`: "work-item index under ParallelForEach".
 - Modify: `README.md`, "Threading Model" (`:362-380`). Add:
-  - parallel walks split by entity ranges;
-  - a parallel body may write only the components the view yields, through the yielded references;
-  - `Registry::Modified`, `SetIfNeq`, `SetEnabled` and structural calls are owner-thread only;
-  - defer structure through `sub.Commands()` or a `CommandBuffer`.
+  - parallel walks split by entity ranges, so two workers can share a chunk;
+  - a parallel body may write the components the view yields, through the yielded references, and may call non-const `GetComponent<T>`, `Modified<T>` and `SetIfNeq` **on the entity it is visiting only**;
+  - `SetEnabled`, structural calls and Registry writes to any other entity are owner-thread only: defer them through `sub.Commands()` or a `CommandBuffer`;
+  - in a view with `Changed<U>` for a Universal `U`, writing `U` through the Registry from the body is not supported;
+  - the work-item index `w` and the count `ParallelForEachWithContext` returns depend on the number of cores; the order deferred commands are applied in does not;
+  - `ParallelForEachWithContext` decides and stamps every chunk before any body runs, even with no scheduler, so a body's owner-thread `Modified<T>` does not make a later chunk pass `Changed<T>` in the same call.
 
-  If the owner picked Q10(b), describe that instead, and implement it as its own task with its own tests.
+  If the owner picked Q10(a), the second and third bullets instead name non-const `GetComponent<T>`, `Modified<T>` and `SetIfNeq` explicitly as owner-thread calls.
 - Modify these test comments that quote retired constants, with comments only and no logic change:
   - `tests/System/SystemContextTest.cpp:841-845, 883-885, 959-969, 1135`;
   - `tests/Registry/StorageViewDriverTest.cpp:219-221`: it names `MIN_ENTITIES_FOR_PARALLEL`, which Task 5 renamed to `Detail::kParallelMinEntities` (same value, 1024).
@@ -557,8 +609,7 @@ Rules, from spec 4.2:
 
 **Files:**
 - Modify: `include/Astra/Registry/View.hpp`:
-  - `QueryError` (`:29`) gains `NoChunkColumn`, appended;
-  - the public `ForEachChunk` overloads;
+  - the public `ForEachChunk` overloads, returning `void` (`QueryError` is not changed);
   - `SinceView::ForEachChunk`;
   - `SupportsChunkSpans`;
   - private `BuildRangeMatchWords` and `ForEachChunkSince`.
@@ -569,9 +620,9 @@ Rules, from spec 4.2:
 ```cpp
 // True when every yielded type can be a chunk span: no tag, no Sparse-trait type, no Optional of an enableable type.
 static constexpr bool SupportsChunkSpans = /* fold over RequiredTypes / OptionalTypes */;
-template<typename Func> ASTRA_NODISCARD Result<void, QueryError> ForEachChunk(Func&& func);
-template<TickContext Ctx, typename Func> ASTRA_NODISCARD Result<void, QueryError> ForEachChunk(const Ctx& ctx, Func&& func);
-// SinceView: ASTRA_NODISCARD Result<void, QueryError> ForEachChunk(Func&&);
+template<typename Func> void ForEachChunk(Func&& func);
+template<TickContext Ctx, typename Func> void ForEachChunk(const Ctx& ctx, Func&& func);
+// SinceView: void ForEachChunk(Func&&);
 ```
 
 Callback: `func(std::span<const Entity>, std::span<Y>...)` or `func(std::span<Y>...)`. `Y` is each required `R` (const kept), then each `Optional<O>` as `O`, giving an empty span when the archetype lacks `O`.
@@ -582,11 +633,13 @@ Callback: `func(std::span<const Entity>, std::span<Y>...)` or `func(std::span<Y>
 - **Enableable optional:** `"ForEachChunk: Optional<T> of an enableable T would put disabled elements inside the span. Require T (disabled entities are skipped), use IncludeDisabled<T>, or use ForEach."`
 - **Change filter without a tick:** reuse `ForEach`'s message (`:189-193`), with `ForEachChunk` in place of `ForEach`.
 
-**Run-time refusal.** If any yielded type is Universal in this registry (`m_kinds[PlanIndex<T>] == StorageKind::Universal`, after `BuildStoragePlan`):
-- return `Err(QueryError::NoChunkColumn)` before visiting or stamping anything;
-- `ASTRA_LOG_WARN` with the text `"View::ForEachChunk: <type name> is declared Universal in this registry, so its data is not in chunk columns and cannot be handed out as a span. Nothing was visited. Use ForEach for this view."`
+**Universal yields (Q4 d).** When a yielded type is Universal in this registry (`m_kinds[PlanIndex<T>] == StorageKind::Universal`, after `BuildStoragePlan`), its span points into the Universal page, and runs are cut further:
+- for each entity of a run, resolve the element pointer with the view's existing per-entity fetch (`Fetch::At`, which the storage walk already uses);
+- start a new call where any Universal yield's pointer is not the previous entity's pointer plus one element;
+- an `Optional<U>` also starts a new call where `U`'s presence changes; its span is empty over the absent entities;
+- for a non-const Universal yield, call `MarkWritten<Par>` per delivered entity (`Par = false` serially, `true` in Task 8), as the storage walk's `FetchAndStampEntity` does.
 
-Use the existing type-name facility, as other log sites in `Registry/` do; grep `ASTRA_LOG_WARN` for one.
+Views with no Universal yield, and registries with no Universal type (`m_anyUniversal` false), skip this.
 
 **Steps:**
 
@@ -608,9 +661,12 @@ Use the existing type-name facility, as other log sites in `Registry/` do; grep 
   - `ChunkSpan.RejectedChunkIsNotStamped`: `<Position, Velocity>` population of 5 000 one at a time; `t = reg.AdvanceTick()`; `Modified<Velocity>` on one entity of chunk 1; then `CreateView<Position, Astra::Changed<Velocity>, const Velocity>().Since(t - 1).ForEachChunk(...)`. Chunk 0's Position column version is still below `t` after the call; chunk 1's equals `t`.
   - `ChunkSpan.MutableTrackedSpanMarksEveryDeliveredEntity`: 5 000 `TrackedPos`; `t = reg.AdvanceTick()`; `ForEachChunk` on `<TrackedPos>` (non-const) with an empty body, then every entity has `IsChanged<TrackedPos>(e, t - 1)` true. On a twin registry with `<const TrackedPos>`, none do. This is Q3(a).
   - `ChunkSpan.SparseFilterSplitsRuns`: `<Position, Astra::With<PosS>>`. Calls deliver exactly the PosS holders (compare sets with `ForEach`).
-  - `ChunkSpan.UniversalYieldIsRefusedAtRunTime`:
-    - `MakeRegistry<Health>()`, `<Position, Health>`. Expect `ForEachChunk` to return `Err(QueryError::NoChunkColumn)`, the body never runs, and no column version changes.
-    - Capture the log with `ScopedLogSink` and expect it to mention `Universal`.
+  - `ChunkSpan.UniversalYieldSpansFollowPageContiguity`:
+    - `MakeRegistry<Health>()` (Universal `Health`), 5 000 `Position` entities created one at a time, so their ids and Universal slots are consecutive.
+    - `<Position, Health>`: in every call, each `&health[i]` equals `reg.GetComponent<Health>(entities[i])` (same address), and every entity is delivered once.
+    - Call count: at most one call per (chunk, Universal page) pair. Compute the bound in the test from `ASTRA_UNIVERSAL_PAGE_SLOTS`.
+  - `ChunkSpan.UniversalYieldAfterRecyclingCutsRuns`: the same registry; destroy every 2nd entity, then create the same number again (recycled ids land in old slots, so chunk order and slot order disagree). Expect every entity delivered once, each span element at the address `GetComponent<Health>` returns, and more calls than before the recycling.
+  - `ChunkSpan.UniversalMutableYieldMarksEachEntity`: Universal `Health`; `t = reg.AdvanceTick()`; `ForEachChunk` on `<Health>` with an empty body; every entity has `IsChanged<Health>(e, t - 1)` true. On a twin registry with `<const Health>`, none do.
   - `ChunkSpan.UniversalFilterOnlyIsAllowed`: `<Position, Astra::With<Health>>` in the same registry. `Ok`, and every Position holder is visited.
   - `ChunkSpan.SupportsChunkSpansTrait`: `static_assert(!View<Position, EnTag>::SupportsChunkSpans)`, `!View<PosS>::...`, `!View<Position, Astra::Optional<Hierarchy>>::...`, `View<Position, Astra::With<EnTag>>::...`, `View<Position, Astra::Optional<Velocity>>::...`.
   - `ChunkSpan.StructuralChangeTripsTheGuard`: Debug only; the same pattern as Task 3's guard test, with the message naming `ForEachChunk`.
@@ -630,12 +686,12 @@ Use the existing type-name facility, as other log sites in `Registry/` do; grep 
   - Entity-optional adapter: `std::is_invocable_v<Func&, std::span<const Entity>, Spans...>`, else `std::is_invocable_v<Func&, Spans...>`, else a `static_assert` with a message listing the expected parameter types.
 - [ ] **Step 4: Run** `ChunkSpan.*`. Expected: all pass.
 - [ ] **Step 5: Full Debug and Release suites, both seeds.** Expected: exit 0.
-- [ ] **Step 6: Commit** `View.hpp` and `tests/Registry/ChunkSpanTest.cpp`. Message: `feat(view): ForEachChunk -- contiguous component spans per matching run (Sparse/tag/enableable-optional yields refused at compile time, Universal yields at run time)`.
+- [ ] **Step 6: Commit** `View.hpp` and `tests/Registry/ChunkSpanTest.cpp`. Message: `feat(view): ForEachChunk -- contiguous component spans per matching run (Sparse/tag/enableable-optional yields refused at compile time; Universal yields cut runs where their pages stop being contiguous)`.
 
 **Traps:**
 - A tag in `With<>` is fine; only *yielded* tags are refused.
 - A view whose only required type is Sparse is refused at compile time, so a chunk-span view is never Sparse-driven. Do not call `PickSparseDriver` here.
-- `QueryError` is used by `Get`/`Single` callers with `==`. Appending a value is source-compatible; Arcane does not use `QueryError` (checked with `git grep` in `D:\dev\starworks\Arcane`).
+- Under Q4(d), `ForEachChunk` returns `void`. If the owner picks Q4(a) instead, the return type is `Result<void, QueryError>` and `QueryError` gains `NoChunkColumn`; that choice cannot be undone later without breaking callers.
 
 ---
 
@@ -649,7 +705,7 @@ Use the existing type-name facility, as other log sites in `Registry/` do; grep 
 - Modify: `include/Astra/Registry/View.hpp`: public `ParallelForEachChunk` overloads and `SinceView::ParallelForEachChunk`.
 - Modify: `tests/Registry/ChunkSpanTest.cpp`.
 
-**Interfaces (provides):** the same signatures as Task 7, named `ParallelForEachChunk`. Same refusals.
+**Interfaces (provides):** the same signatures as Task 7, named `ParallelForEachChunk`. The same compile-time refusals and the same Universal run cutting, with `MarkWritten<true>`. The serial-only shape of Task 5 (Universal `U` in `Changed<U>` and yielded mutable) runs through the serial `ForEachChunk`.
 
 **Steps:**
 - [ ] **Step 1: Write the failing tests.**
@@ -671,11 +727,11 @@ Use the existing type-name facility, as other log sites in `Registry/` do; grep 
 
 ---
 
-### Task 9: Benchmarks and the gate-script parameter
+### Task 9A (PR A) and Task 9B (PR B): Benchmarks and the gate-script parameter
 
 **Owner gate G4 for the timing runs.** The code changes do not need the gate.
 
-**Goal:** the rows of spec 6.3, with distribution counters; the regression gate accepts the new branch-only rows.
+**Goal:** the rows of spec 6.3, with distribution counters; the regression gate accepts the new branch-only rows. **Task 9A** adds the four `BM_ParIter_*` rows, the two bench types and the script parameter, in PR A. **Task 9B** adds the two `BM_ChunkSpan_*` rows, in PR B.
 
 **Files:**
 - Modify: `benchmark/Benchmark.cpp`:
@@ -691,31 +747,37 @@ Use the existing type-name facility, as other log sites in `Registry/` do; grep 
 - `BM_ChunkSpan_TwoComponents` (serial `ForEachChunk`, body `for i: pos[i].x += vel[i].x; pos[i].y += vel[i].y;`) and `BM_ChunkSpan_ParallelTwoComponents`. Args 10K, 100K, 1M.
 
 **Steps:**
-- [ ] **Step 1:** Add the rows and the script parameter.
-- [ ] **Step 2: Smoke run.** Build Dist, then `AstraBenchmark.exe --benchmark_filter="BM_ParIter_|BM_ChunkSpan_|BM_ParallelIterate" --benchmark_min_time=0.01s --benchmark_counters_tabular=true`. Expected: every row runs; every `BM_ParIter_*` and `BM_ParallelIterate*` row at 10K or more reports `max_share <= 1/(2W) + 0.01` and `max_over_mean <= 2.25`. Paste the counter table into the commit message body.
-- [ ] **Step 3:** Commit `benchmark/Benchmark.cpp` and `benchmark/s4_gate.ps1`. Message: `bench: entity-range parallel rows (skewed, heavy body, half disabled, changed tracked) + chunk-span rows; s4_gate -BranchOnlyPattern`.
-- [ ] **Step 4 (owner window, G4): timings.**
-  - 9 repetitions of the `ParallelIterate*`, `Iterate*`, `RangeFor*`, `BM_Storage_*`, `BM_ParIter_*` and `BM_ChunkSpan_*` rows, on base `453fcdb` and on the branch, inside machine-mode's budget.
+- [ ] **Step 1 (9A):** Add the `BM_ParIter_*` rows, the two types and the script parameter.
+- [ ] **Step 2 (9A): Smoke run.** Build Dist, then `AstraBenchmark.exe --benchmark_filter="BM_ParIter_|BM_ParallelIterate" --benchmark_min_time=0.01s --benchmark_counters_tabular=true`. Expected: every row runs; every `BM_ParIter_*` and `BM_ParallelIterate*` row at 10K or more reports `max_share <= grain / N` (with `grain = Detail::ParallelGrain(N, W)`, `W = BenchPool()->WorkerCount()`, and `N` the visited count) and `max_over_mean <= 2.25`. A bound of `1 / (2W)` would fail at high W, because the grain never drops below 256. Paste the counter table into the commit message body.
+- [ ] **Step 3 (9A):** Commit `benchmark/Benchmark.cpp` and `benchmark/s4_gate.ps1`. Message: `bench: entity-range parallel rows (skewed, heavy body, half disabled, changed tracked); s4_gate -BranchOnlyPattern`.
+- [ ] **Step 4 (9B, PR B):** Add the two `BM_ChunkSpan_*` rows, smoke-run them with `--benchmark_filter=BM_ChunkSpan_`, and commit `benchmark/Benchmark.cpp`. Message: `bench: chunk-span rows (serial and parallel two-component span loops)`.
+- [ ] **Step 5 (owner window, G4): timings,** once per PR.
+  - 9 repetitions of the `ParallelIterate*`, `Iterate*`, `RangeFor*`, `BM_Storage_*`, `BM_GetComponent`, `BM_GetMultipleComponents` and `BM_ParIter_*` rows (PR B adds `BM_ChunkSpan_*`), on base `453fcdb` and on the branch, inside machine-mode's budget.
   - `benchmark/s4_gate.ps1 -Dir <rounds> -BranchOnlyPattern '^(BM_Storage_|BM_ParIter_|BM_ChunkSpan_)' -BaseLabel 453fcdb`.
-  - Report: the gate verdict for the serial rows (S4), and the `ParallelIterate*` / `Iterate*` time ratio per size, before and after (S5, reported only).
+  - Report: the gate verdict for the serial and `Get*` rows (S4), and the `ParallelIterate*` / `Iterate*` time ratio per size, before and after (S5, reported only). If `BM_GetComponent` or `BM_Storage_RandomGet_*` regresses, report it to the owner (spec R6) before PR A merges.
 
 ---
 
-### Task 10: Final verification
+### Task 10A (PR A) and Task 10B (PR B): Verification and review gate
+
+Run this once at the end of each PR.
 
 - [ ] **Step 1:** `scripts\build.ps1` and `scripts\run-tests.ps1` for Debug, Release and Dist, seeds `1` and `4242`. Expected: exit 0 for all six runs. Record the counts.
 - [ ] **Step 2:** TSan and ASan lanes, through CI after the owner's push go-ahead, or locally in WSL Arch (gate G5). Expected: green, and `ci/tsan-suppressions.txt` unchanged.
-- [ ] **Step 3: Whole-branch review** (opus), against the Review focus list above.
-- [ ] **Step 4: Report to the owner:**
-  - the Task 1 baseline against the Task 9 counter table;
-  - the S4 gate verdict, or "pending quiet window";
+- [ ] **Step 3: Whole-branch review** (opus), against the Review focus list above. PR A: items 1-6. PR B: the span API, its compile-time messages, Universal run cutting, and item 1 for the span walk.
+- [ ] **Step 4: Report to the owner,** who decides the merge:
+  - PR A: the Task 1 baseline against the Task 9A counter table, and the S4 gate verdict (serial and `Get*` rows) or "pending quiet window";
+  - PR B: the span rows' timings or "pending quiet window";
   - any open question answered differently from the assumption.
 
 ---
 
 ## Decisions this plan makes (not left to the implementer)
 
-- **Grain constants** 64 / 4 / 256 / 16384 and the serial cutoff of 1024 (spec 4.2). They are tuned only with Task 9's counters and an owner decision, never silently.
+- **Task 2b adds a separate `StampColumnRelaxed`** instead of changing `StampColumn<false>`, so the serial view loops keep their plain stores (I6) and only the Registry's single-entity write paths change.
+- **The serial-only Universal shape returns 1 from `ParallelForEachWithContext`**: one sub-context over a serial `ForEachSince`. That keeps the answer exactly serial without a second chunk-by-chunk inline walker.
+
+- **Grain constants** 64 / 4 / 256 / 16384 and the serial cutoff of 1024 (spec 4.2). They are tuned only with Task 9A's counters and an owner decision, never silently.
 - **The serial loops are not edited.** The range walkers duplicate setup code instead, and the parity tests hold the two together (spec R1).
 - **`ParallelWork` is a local per call, not a View member.** A member scratch would break when a body re-enters the same view, and views are not thread-safe anyway. Revisit only if a benchmark shows the allocation matters.
 - **The probe and the recording scheduler live in `tests/Support/`**, shared by tests and benchmarks (`premake5.lua:286-293` puts `tests` on the benchmark include path). No public introspection API (Q8).
@@ -724,6 +786,7 @@ Use the existing type-name facility, as other log sites in `Registry/` do; grep 
 
 ## Biggest risks
 
-1. **A missed chunk-level write in phase 2** (Review focus 1), which only TSan or the parity fingerprints would catch. Tasks 3-5 and 8 are TSan targets.
-2. **Word-offset bugs** in the filtered and storage range walks, silently wrong visits. The parity matrix of 14 shapes is the net; do not drop shapes to save time.
-3. **Serial regressions** in the 2 % gate, which can only be judged in a quiet window (G4).
+1. **A missed shared write during the walk**, from the walk itself (Review focus 1) or from a Registry call in a body (Review focus 6), which only TSan or the parity fingerprints would catch. Tasks 2b, 3-5 and 8 have TSan targets.
+2. **Word-offset bugs** in the filtered and storage range walks, silently wrong visits. The parity matrix of 15 shapes is the net; do not drop shapes to save time.
+3. **Serial and `Get*` regressions** in the 2 % gate, which can only be judged in a quiet window (G4).
+4. **Q4 is one-way.** If PR B ships with the wrong answer, changing `ForEachChunk`'s return type later breaks every caller.
