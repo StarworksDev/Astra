@@ -1382,3 +1382,62 @@ TEST(LoadRobustness, RootRecordWithAComponentIsRefused)
     });
     ExpectRefusedAsCorrupt(archive);
 }
+
+// The archived autoRelease flag is one byte, 0 or 1. Reading any other value
+// straight into a bool is undefined behaviour (the table branches on it on every
+// destroy), so the reader refuses it. The byte on disk is unchanged.
+TEST(LoadRobustness, EntityManagerAutoReleaseByteOtherThanZeroOrOneIsRejected)
+{
+    using IDType = Astra::EntityManager::IDType;
+    using VersionType = Astra::EntityManager::VersionType;
+
+    const auto craft = [](uint8_t autoRelease)
+    {
+        std::vector<std::byte> buf;
+        Astra::BinaryWriter writer(buf);
+        writer(static_cast<IDType>(1024));            // entitiesPerSegment
+        writer(static_cast<IDType>(10));              // entitiesPerSegmentShift
+        writer(static_cast<IDType>(1023));            // entitiesPerSegmentMask
+        writer(0.1f);                                  // releaseThreshold
+        writer(autoRelease);                            // the field under test
+        writer(static_cast<uint64_t>(2));                // maxEmptySegments
+        writer(static_cast<IDType>(1));                   // nextFreshID
+        writer(static_cast<uint32_t>(0));                  // recycledCount
+        writer(static_cast<uint32_t>(1));                  // aliveCount
+        writer(static_cast<IDType>(0));                     // alive id 0 ...
+        writer(static_cast<VersionType>(1));                 // ... at version 1
+        EXPECT_FALSE(writer.HasError());
+        return buf;
+    };
+
+    // The byte Serialize writes for each value of the flag.
+    for (const bool flag : {false, true})
+    {
+        Astra::EntityManager::Config config;
+        config.tableConfig.autoRelease = flag;
+        Astra::EntityManager manager(config);
+        std::vector<std::byte> buf;
+        Astra::BinaryWriter writer(buf);
+        manager.Serialize(writer);
+        ASSERT_FALSE(writer.HasError());
+        constexpr size_t kAutoReleaseOffset = 3 * sizeof(IDType) + sizeof(float);
+        ASSERT_GT(buf.size(), kAutoReleaseOffset);
+        EXPECT_EQ(static_cast<uint8_t>(buf[kAutoReleaseOffset]), flag ? 1u : 0u);
+    }
+
+    for (const uint8_t ok : {uint8_t{0}, uint8_t{1}})
+    {
+        const auto buf = craft(ok);
+        Astra::BinaryReader reader{std::span<const std::byte>(buf)};
+        auto result = Astra::EntityManager::Deserialize(reader);
+        EXPECT_TRUE(result.IsOk()) << "autoRelease byte " << int(ok);
+    }
+    for (const uint8_t bad : {uint8_t{2}, uint8_t{5}, uint8_t{0xFF}})
+    {
+        const auto buf = craft(bad);
+        Astra::BinaryReader reader{std::span<const std::byte>(buf)};
+        auto result = Astra::EntityManager::Deserialize(reader);
+        ASSERT_TRUE(result.IsErr()) << "autoRelease byte " << int(bad);
+        EXPECT_EQ(*result.GetError(), Astra::SerializationError::CorruptedData);
+    }
+}

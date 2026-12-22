@@ -370,7 +370,11 @@ namespace Astra
             reader(manager->m_config.tableConfig.entitiesPerSegmentShift);
             reader(manager->m_config.tableConfig.entitiesPerSegmentMask);
             reader(manager->m_config.tableConfig.releaseThreshold);
-            reader(manager->m_config.tableConfig.autoRelease);
+            // Serialize writes the bool as one byte, 0 or 1. Read the byte, not a bool:
+            // any other value in a bool is undefined behaviour.
+            static_assert(sizeof(bool) == sizeof(uint8_t), "the archived autoRelease flag is one byte");
+            uint8_t autoRelease = 0;
+            reader(autoRelease);
             uint64_t maxEmptySegments;
             reader(maxEmptySegments);
             manager->m_config.tableConfig.maxEmptySegments = static_cast<size_t>(maxEmptySegments);
@@ -379,6 +383,11 @@ namespace Astra
             {
                 return Result<std::unique_ptr<EntityManager>, SerializationError>::Err(reader.GetError());
             }
+            if (autoRelease > 1)
+            {
+                return Result<std::unique_ptr<EntityManager>, SerializationError>::Err(SerializationError::CorruptedData);
+            }
+            manager->m_config.tableConfig.autoRelease = autoRelease != 0;
 
             // Validate the segment-config trio BEFORE anything derives sizing or
             // indexing from it. EntityTable::GetOrCreateSegment computes
