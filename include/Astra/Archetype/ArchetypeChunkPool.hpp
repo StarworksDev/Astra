@@ -41,6 +41,11 @@ namespace Astra
 
         uint16_t  columnCount{0};                        // N: storage-bearing components + enableable-tag bit-only columns
         bool      isComplex{false};                      // any column not trivially copyable
+        // Sizes of enableableColumns / trackedColumns below. They sit beside
+        // columnCount so the per-move HasEntityStateColumns() test reads a cache line
+        // every move already touches.
+        uint16_t  enableableColumnCount{0};
+        uint16_t  trackedColumnCount{0};
         ColumnDesc columns[MAX_COMPONENTS]{};            // [0, columnCount) valid, ascending id
         int16_t   idToColumn[MAX_COMPONENTS];            // id -> column index, or -1 (absent OR non-enableable tag)
 
@@ -51,16 +56,23 @@ namespace Astra
         // once by Archetype::BuildColumnMeta after the ascending-id sort (so the
         // ordinals are final). Shared per-archetype, not per-chunk.
         uint16_t  enableableColumns[MAX_COMPONENTS]{};   // [0, enableableColumnCount) valid, ascending ordinal
-        uint16_t  enableableColumnCount{0};
 
         // Change-tracked columns (spec 2026-09-10 §3.2): ordinals whose component opted
         // into AstraChangeTracked. Only these carve per-chunk {added, changed} tick
         // columns and copy ticks on relocation; trackedColumnCount == 0 is the zero-cost
         // early-out every untracked archetype takes. Built by Archetype::BuildColumnMeta.
-        uint16_t  trackedColumns[MAX_COMPONENTS]{};
-        uint16_t  trackedColumnCount{0};
+        uint16_t  trackedColumns[MAX_COMPONENTS]{};      // [0, trackedColumnCount) valid, ascending ordinal
 
         ArchetypeColumnMeta() { for (auto& c : idToColumn) c = -1; }
+
+        // True when some column keeps per-entity state beside its value (a disabled bit
+        // or {added, changed} ticks) that a move or swap-remove must carry. Derived from
+        // the two counts, so it cannot fall out of step with them. Sparse presence is the
+        // chunk's own state (ArchetypeChunk::HasSparseBlocks), not the archetype's.
+        ASTRA_NODISCARD bool HasEntityStateColumns() const noexcept
+        {
+            return (enableableColumnCount | trackedColumnCount) != 0;
+        }
     };
 
     class ArchetypeChunkPool;
@@ -518,35 +530,10 @@ namespace Astra
                 }
             }
 
-            // Disabled-bit carry (Task 2), mirroring the component swap-remove above.
-            // For every enableable column: the moved (last) entity's bit fills the
-            // vacated slot, then the tail slot is cleared so bits at slots >= the new
-            // count stay 0 (invariant 2). SetDisabled keeps disabledCount == popcount,
-            // and its per-slot delta makes the count arithmetic correct even in the
-            // index == lastIndex (removing the last entity) case -- only the tail clear
-            // runs then, dropping exactly the removed entity's own bit.
-            for (uint16_t e = 0; e < m_meta->enableableColumnCount; ++e)
-            {
-                const uint16_t c = m_meta->enableableColumns[e];
-                if (index != lastIndex) ASTRA_LIKELY
-                    SetDisabled(c, index, IsDisabled(c, lastIndex));
-                SetDisabled(c, lastIndex, false);
-            }
-
-            // Tick carry: the moved (last) entity's ticks fill the vacated slot. No tail
-            // clear is needed (ticks are re-initialised when a slot is reused).
-            if (index != lastIndex) ASTRA_LIKELY
-                for (uint16_t t = 0; t < m_meta->trackedColumnCount; ++t)
-                {
-                    const uint16_t c = m_meta->trackedColumns[t];
-                    m_columns[c].ticks[index] = m_columns[c].ticks[lastIndex];
-                }
-
-            // Sparse presence carry (storage policies, spec s5.3): the tail's bits
-            // fill the vacated slot, then the tail is cleared. With index == lastIndex
-            // this only clears the removed entity's own bits.
-            if (m_hasSparse) ASTRA_UNLIKELY
-                SwapRemoveSparseBits(index, lastIndex);
+            // Per-entity state beside the values (disabled bits, ticks, sparse presence)
+            // follows the same swap. One test skips all of it when there is none.
+            if (m_meta->HasEntityStateColumns() || m_hasSparse) ASTRA_UNLIKELY
+                SwapRemoveEntityState(index, lastIndex);
 
             // Remove last entity
             m_entities.pop_back();
@@ -812,6 +799,72 @@ namespace Astra
                 MoveSparseBit(b.present, b.presentCount, index, lastIndex);
                 MoveSparseBit(b.disabled, b.disabledCount, index, lastIndex);
             }
+        }
+
+        // Relocation carry of the per-entity state beside the values, for one entity
+        // moved from `src` slot `srcIndex` into this chunk's fresh slot `dstIndex`:
+        //  - every column the two archetypes share keeps its disabled bit and its ticks
+        //    (shared ids, hence the same enableable / tracked traits on both sides);
+        //  - a column only this chunk has, i.e. the component a move adds, keeps its
+        //    fresh state: born enabled (zero bits), ticks from InitTicks;
+        //  - the sparse presence bits follow the entity, whatever the column sets.
+        // The source slot's state is dropped by the caller's swap-remove of the source.
+        // Out of line and called only when HasEntityStateColumns() on this chunk's meta
+        // or src.HasSparseBlocks(): every other move skips it with one test.
+        ASTRA_NOINLINE void CarryEntityState(size_t dstIndex, const ArchetypeChunk& src, size_t srcIndex)
+        {
+            const ArchetypeColumnMeta& sm = *src.m_meta;
+            for (uint16_t e = 0; e < m_meta->enableableColumnCount; ++e)
+            {
+                const uint16_t c = m_meta->enableableColumns[e];
+                const int sc = sm.idToColumn[m_meta->columns[c].id];
+                if (sc >= 0)
+                    SetDisabled(c, dstIndex, src.IsDisabled(sc, srcIndex));
+            }
+            for (uint16_t t = 0; t < m_meta->trackedColumnCount; ++t)
+            {
+                const uint16_t c = m_meta->trackedColumns[t];
+                const int sc = sm.idToColumn[m_meta->columns[c].id];
+                if (sc >= 0)
+                    CopyTicks(c, dstIndex, src, sc, srcIndex);
+            }
+            if (src.m_hasSparse)
+                CarrySparseBits(src, srcIndex, dstIndex);
+        }
+
+        // Swap-remove carry of the per-entity state beside the values, mirroring the
+        // value swap in RemoveEntity: the tail slot `lastIndex` fills `index`.
+        // Out of line: RemoveEntity runs on every structural move and calls this only
+        // when the chunk holds such state.
+        ASTRA_NOINLINE void SwapRemoveEntityState(size_t index, size_t lastIndex) noexcept
+        {
+            // Disabled bits: the tail's bit fills the vacated slot, then the tail slot is
+            // cleared so bits at slots >= the new count stay 0 (invariant 2). SetDisabled
+            // keeps disabledCount == popcount, and its per-slot delta keeps the count right
+            // when index == lastIndex (removing the last entity): only the tail clear runs
+            // then, dropping exactly the removed entity's own bit.
+            for (uint16_t e = 0; e < m_meta->enableableColumnCount; ++e)
+            {
+                const uint16_t c = m_meta->enableableColumns[e];
+                if (index != lastIndex) ASTRA_LIKELY
+                    SetDisabled(c, index, IsDisabled(c, lastIndex));
+                SetDisabled(c, lastIndex, false);
+            }
+
+            // Ticks: the tail's ticks fill the vacated slot. No tail clear is needed
+            // (ticks are re-initialised when a slot is reused).
+            if (index != lastIndex) ASTRA_LIKELY
+                for (uint16_t t = 0; t < m_meta->trackedColumnCount; ++t)
+                {
+                    const uint16_t c = m_meta->trackedColumns[t];
+                    m_columns[c].ticks[index] = m_columns[c].ticks[lastIndex];
+                }
+
+            // Sparse presence (storage policies, spec s5.3): the tail's bits fill the
+            // vacated slot, then the tail is cleared. With index == lastIndex this only
+            // clears the removed entity's own bits.
+            if (m_hasSparse)
+                SwapRemoveSparseBits(index, lastIndex);
         }
 
         ASTRA_NODISCARD std::span<const SparseBlock> GetSparseBlocks() const noexcept

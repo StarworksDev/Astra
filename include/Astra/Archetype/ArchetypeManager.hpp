@@ -1584,26 +1584,17 @@ namespace Astra
                         const ComponentDescriptor& desc = *dm.columns[c].descriptor;
                         if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dm.columns[c].stride);
                         else                            desc.MoveConstruct(dstPtr, srcPtr);
-                        // Disabled-bit carry (Task 2): shared enableable column keeps its
-                        // state across the add transition. dst slot is freshly allocated
-                        // (born enabled); the src bit is cleared by the caller's source
-                        // swap-remove. The newly ADDED component (id == newComponentId)
-                        // takes the born-enabled branch above -- no bit write.
-                        if (desc.isEnableable) ASTRA_UNLIKELY
-                            dstChunk->SetDisabled(c, dstEntityIdx, srcChunk->IsDisabled(sc, srcEntityIdx));
-                        // Tick carry (Task 6): a shared tracked column keeps the entity's
-                        // own {added, changed}. The newly ADDED component keeps the
-                        // InitTicks(Now()) value AllocateEntitySlot gave it.
-                        if (desc.isChangeTracked) ASTRA_UNLIKELY
-                            dstChunk->CopyTicks(c, dstEntityIdx, *srcChunk, sc, srcEntityIdx);
                     }
                 }
             }
 
-            // Sparse presence carry (storage policies, spec s5.3). The added
-            // component is a Table column (Sparse adds never move the entity).
-            if (srcChunk->HasSparseBlocks()) ASTRA_UNLIKELY
-                dstChunk->CarrySparseBits(*srcChunk, srcEntityIdx, dstEntityIdx);
+            // Disabled bits, ticks and sparse presence of the shared columns follow the
+            // entity; the added component keeps its fresh state (born enabled, ticks from
+            // AllocateEntitySlot's InitTicks). One test skips it all when neither side
+            // holds such state. The added component is a Table column (Sparse adds never
+            // move the entity).
+            if (dm.HasEntityStateColumns() || srcChunk->HasSparseBlocks()) ASTRA_UNLIKELY
+                dstChunk->CarryEntityState(dstEntityIdx, *srcChunk, srcEntityIdx);
         }
 
         template<typename Predicate>
@@ -1850,23 +1841,13 @@ namespace Astra
                         const ComponentDescriptor& desc = *dm.columns[c].descriptor;
                         if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dm.columns[c].stride);
                         else                            desc.MoveConstruct(dstPtr, srcPtr);
-                        // Disabled-bit carry (Task 2): mirror MoveAndAdd -- a shared
-                        // enableable column keeps its state; the added component (handled
-                        // in the id == newComponentId branch above) is born enabled.
-                        if (desc.isEnableable) ASTRA_UNLIKELY
-                            dstChunk->SetDisabled(c, dstEntityIdx, srcChunk->IsDisabled(sc, srcEntityIdx));
-                        // Tick carry (Task 6): mirror MoveAndAdd -- shared tracked column
-                        // keeps its ticks; the added component keeps AllocateEntitySlot's Now().
-                        if (desc.isChangeTracked) ASTRA_UNLIKELY
-                            dstChunk->CopyTicks(c, dstEntityIdx, *srcChunk, sc, srcEntityIdx);
                     }
                 }
             }
 
-            // Sparse presence carry (storage policies, spec s5.3). The added
-            // component is a Table column (Sparse adds never move the entity).
-            if (srcChunk->HasSparseBlocks()) ASTRA_UNLIKELY
-                dstChunk->CarrySparseBits(*srcChunk, srcEntityIdx, dstEntityIdx);
+            // Per-entity state carry: as in MoveAndAdd.
+            if (dm.HasEntityStateColumns() || srcChunk->HasSparseBlocks()) ASTRA_UNLIKELY
+                dstChunk->CarryEntityState(dstEntityIdx, *srcChunk, srcEntityIdx);
         }
 
         // The ONLY sanctioned writers of a record's storage fields (archetype/chunk/

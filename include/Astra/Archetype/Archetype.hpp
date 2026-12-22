@@ -759,17 +759,6 @@ namespace Astra
                     const ComponentDescriptor& desc = *dm.columns[a].descriptor;
                     if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dm.columns[a].stride);
                     else                            desc.MoveConstruct(dstPtr, srcPtr);
-                    // Disabled-bit carry (Task 2): shared enableable column keeps its
-                    // state. dst slot is freshly allocated (born enabled); the src bit
-                    // is cleared by the caller's source swap-remove. Both column a (dst)
-                    // and b (src) share id dId => same enableable-ness.
-                    if (desc.isEnableable) ASTRA_UNLIKELY
-                        dstChunk->SetDisabled(a, dstEntityIndex, srcChunk->IsDisabled(b, srcEntityIndex));
-                    // Tick carry (Task 6): a shared tracked column keeps the entity's own
-                    // {added, changed}; AllocateEntitySlot's InitTicks(Now()) survives only
-                    // on dst-only (newly added) tracked columns.
-                    if (desc.isChangeTracked) ASTRA_UNLIKELY
-                        dstChunk->CopyTicks(a, dstEntityIndex, *srcChunk, b, srcEntityIndex);
                     ++b;
                 }
                 else ASTRA_UNLIKELY                                              // dst-only: default-construct
@@ -779,11 +768,13 @@ namespace Astra
                 ++a;
             }
 
-            // Sparse presence carry (storage policies, spec s5.3). Presence follows the
-            // entity whatever the column sets are; the source bits are cleared by the
-            // caller's swap-remove of the source.
-            if (srcChunk->HasSparseBlocks()) ASTRA_UNLIKELY
-                dstChunk->CarrySparseBits(*srcChunk, srcEntityIndex, dstEntityIndex);
+            // Disabled bits and ticks of the shared columns, and the sparse presence bits,
+            // follow the entity; a dst-only column keeps its fresh state (born enabled,
+            // ticks from AllocateEntitySlot's InitTicks). The source's state is dropped by
+            // the caller's swap-remove of the source. One test skips it all when neither
+            // side holds such state.
+            if (dm.HasEntityStateColumns() || srcChunk->HasSparseBlocks()) ASTRA_UNLIKELY
+                dstChunk->CarryEntityState(dstEntityIndex, *srcChunk, srcEntityIndex);
         }
 
         template<Component T>

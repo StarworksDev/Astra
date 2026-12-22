@@ -259,9 +259,12 @@ namespace
     // Two entities share one source chunk: `mover` in slot 0, `tail` in slot 1, with
     // OPPOSITE state on every carried axis. `move` takes the mover to another
     // archetype; the tail then swap-fills slot 0. Both must keep their own state.
+    // With `sparseMember` false no chunk holds sparse presence, so only the column
+    // state can open the carry gate.
     template<typename Move>
-    void ExpectMoveCarriesEveryState(Move&& move)
+    void ExpectMoveCarriesEveryState(bool sparseMember, Move&& move)
     {
+        SCOPED_TRACE(sparseMember ? "mover is a sparse member" : "no sparse state");
         Registry reg;
         AdvanceTo(reg, 3);
         const Entity mover = reg.CreateEntityWith(Position{1, 0, 0}, Velocity{}, TrackedVel{}, Timer{});
@@ -271,7 +274,8 @@ namespace
         ASSERT_EQ(reg.GetArchetypeManager()->GetEntityRecord(tail)->location.GetEntityIndex(), 1u);
 
         reg.SetEnabled<Timer>(mover, false);       // mover: Timer off, TrackedVel on, PosS member
-        reg.AddComponent<PosS>(mover, PosS{});
+        if (sparseMember)
+            reg.AddComponent<PosS>(mover, PosS{});
         reg.SetEnabled<TrackedVel>(tail, false);   // tail:  Timer on, TrackedVel off, no PosS
 
         AdvanceTo(reg, 9);
@@ -279,8 +283,8 @@ namespace
 
         EXPECT_FALSE(reg.IsEnabled<Timer>(mover));
         EXPECT_TRUE(reg.IsEnabled<TrackedVel>(mover));
-        EXPECT_TRUE(reg.HasComponent<PosS>(mover));
-        EXPECT_TRUE(PresentBit<PosS>(reg, mover));
+        EXPECT_EQ(reg.HasComponent<PosS>(mover), sparseMember);
+        if (sparseMember) { EXPECT_TRUE(PresentBit<PosS>(reg, mover)); }
         EXPECT_EQ(TicksOf<TrackedVel>(reg, mover).added, 3u);   // carried, not re-born at 9
         EXPECT_EQ(reg.GetComponent<Position>(mover)->x, 1.0f);
 
@@ -288,7 +292,7 @@ namespace
         EXPECT_TRUE(reg.IsEnabled<Timer>(tail));
         EXPECT_FALSE(reg.IsEnabled<TrackedVel>(tail));
         EXPECT_FALSE(reg.HasComponent<PosS>(tail));
-        EXPECT_FALSE(PresentBit<PosS>(reg, tail));
+        if (sparseMember) { EXPECT_FALSE(PresentBit<PosS>(reg, tail)); }
         EXPECT_EQ(TicksOf<TrackedVel>(reg, tail).added, 4u);
         EXPECT_EQ(reg.GetComponent<Position>(tail)->x, 2.0f);
 
@@ -299,27 +303,33 @@ namespace
 
 TEST(FastPathCarry, TypedAddCarriesDisabledBitsTicksAndSparseMembership)
 {
-    ExpectMoveCarriesEveryState([](Registry& reg, Entity e) { ASSERT_TRUE(reg.AddComponent<Health>(e, Health{})); });
+    for (const bool sparse : {true, false})
+        ExpectMoveCarriesEveryState(sparse, [](Registry& reg, Entity e) { ASSERT_TRUE(reg.AddComponent<Health>(e, Health{})); });
 }
 
 TEST(FastPathCarry, EmplaceCarriesDisabledBitsTicksAndSparseMembership)
 {
-    ExpectMoveCarriesEveryState([](Registry& reg, Entity e) { ASSERT_TRUE(reg.EmplaceComponent<Health>(e, 5, 10)); });
+    for (const bool sparse : {true, false})
+        ExpectMoveCarriesEveryState(sparse, [](Registry& reg, Entity e) { ASSERT_TRUE(reg.EmplaceComponent<Health>(e, 5, 10)); });
 }
 
 TEST(FastPathCarry, ByIdAddCarriesDisabledBitsTicksAndSparseMembership)
 {
-    ExpectMoveCarriesEveryState([](Registry& reg, Entity e)
+    for (const bool sparse : {true, false})
     {
-        reg.GetComponentRegistry()->RegisterComponent<Health>();
-        const Health h{};
-        ASSERT_TRUE(reg.AddComponentByID(e, Astra::TypeID<Health>::Value(), &h, sizeof(h)));
-    });
+        ExpectMoveCarriesEveryState(sparse, [](Registry& reg, Entity e)
+        {
+            reg.GetComponentRegistry()->RegisterComponent<Health>();
+            const Health h{};
+            ASSERT_TRUE(reg.AddComponentByID(e, Astra::TypeID<Health>::Value(), &h, sizeof(h)));
+        });
+    }
 }
 
 TEST(FastPathCarry, RemoveCarriesDisabledBitsTicksAndSparseMembership)
 {
-    ExpectMoveCarriesEveryState([](Registry& reg, Entity e) { ASSERT_TRUE(reg.RemoveComponent<Velocity>(e)); });
+    for (const bool sparse : {true, false})
+        ExpectMoveCarriesEveryState(sparse, [](Registry& reg, Entity e) { ASSERT_TRUE(reg.RemoveComponent<Velocity>(e)); });
 }
 
 // Removing the enableable component itself drops its bit; the others still carry,
@@ -338,6 +348,34 @@ TEST(FastPathCarry, RemovingTheStateComponentDropsOnlyItsOwnState)
     ASSERT_TRUE(reg.AddComponent<Timer>(e, Timer{}));
     EXPECT_TRUE(reg.IsEnabled<Timer>(e));
     EXPECT_FALSE(reg.IsEnabled<TrackedVel>(e));
+    ExpectDisabledBookkeeping(reg);
+}
+
+// An archetype whose only state is ticks, and one whose only state is a disabled bit:
+// either kind alone must open the gate, on the move and on the tail's swap.
+TEST(FastPathCarry, TicksAloneOrDisabledBitsAloneStillCarry)
+{
+    Registry reg;
+    AdvanceTo(reg, 2);
+    const Entity tMover = reg.CreateEntityWith(Position{}, TrackedPos{});
+    AdvanceTo(reg, 3);
+    const Entity tTail = reg.CreateEntityWith(Position{}, TrackedPos{});
+    const Entity eMover = reg.CreateEntityWith(Position{}, Timer{});
+    const Entity eTail = reg.CreateEntityWith(Position{}, Timer{});
+    ASSERT_EQ(reg.GetArchetypeManager()->GetEntityRecord(tMover)->archetype->GetColumnMeta().enableableColumnCount, 0u);
+    ASSERT_EQ(reg.GetArchetypeManager()->GetEntityRecord(eMover)->archetype->GetColumnMeta().trackedColumnCount, 0u);
+    reg.SetEnabled<Timer>(eMover, false);
+
+    AdvanceTo(reg, 7);
+    ASSERT_TRUE(reg.AddComponent<Health>(tMover, Health{}));
+    ASSERT_TRUE(reg.AddComponent<Health>(eMover, Health{}));
+
+    EXPECT_EQ(TicksOf<TrackedPos>(reg, tMover).added, 2u);
+    EXPECT_EQ(TicksOf<TrackedPos>(reg, tTail).added, 3u);   // swapped into slot 0
+    EXPECT_EQ(reg.GetArchetypeManager()->GetEntityRecord(tTail)->location.GetEntityIndex(), 0u);
+    EXPECT_FALSE(reg.IsEnabled<Timer>(eMover));
+    EXPECT_TRUE(reg.IsEnabled<Timer>(eTail));
+    EXPECT_EQ(reg.GetArchetypeManager()->GetEntityRecord(eTail)->location.GetEntityIndex(), 0u);
     ExpectDisabledBookkeeping(reg);
 }
 
