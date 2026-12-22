@@ -1,8 +1,10 @@
 #include <Astra/Astra.hpp>
 #include <Support/TestWorkerPool.hpp>  // reference pool via the "tests" includedir
+#include <Support/WorkDistribution.hpp>
 #include <benchmark/benchmark.h>
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <queue>
 #include <random>
@@ -19,6 +21,40 @@ namespace
     {
         static auto s_pool = std::make_shared<Astra::Testing::TestWorkerPool>();
         return s_pool;
+    }
+
+    // Reports how ParallelForEach cuts its work (entities per ParallelFor unit) as counters.
+    // It populates a second registry whose scheduler records the calls inline, so the numbers
+    // are deterministic and independent of the timed registry. Google Benchmark calls a
+    // benchmark function several times; the measurement is cached per (name, range(0)).
+    template<typename Populate, typename MakeView>
+    void ReportWorkDistribution(benchmark::State& state, Populate&& populate, MakeView&& makeView)
+    {
+        using Key = std::pair<std::string, int64_t>;
+        static std::map<Key, Astra::Testing::WorkDistribution> s_cache;
+
+        const Key key{state.name(), state.range(0)};
+        auto it = s_cache.find(key);
+        if (it == s_cache.end())
+        {
+            auto recorder = std::make_shared<Astra::Testing::RecordingScheduler>(BenchPool()->WorkerCount());
+            Astra::Registry::Config config;
+            config.workScheduler = recorder;
+            Astra::Registry registry(config);
+            populate(registry);
+            auto view = makeView(registry);
+            it = s_cache.emplace(key, Astra::Testing::MeasureWorkDistribution(view, *recorder)).first;
+        }
+
+        const Astra::Testing::WorkDistribution& d = it->second;
+        if (d.overflow)
+        {
+            state.SkipWithError("work-distribution probe overflowed maxItems; raise maxItems");
+            return;
+        }
+        state.counters["units"] = static_cast<double>(d.units);
+        state.counters["max_share"] = d.maxShare;
+        state.counters["max_over_mean"] = d.maxOverMean;
     }
 }
 
@@ -652,12 +688,17 @@ static void BM_ParallelIterateSingleComponent(benchmark::State& state)
     config.workScheduler = BenchPool();
     Astra::Registry registry(config);
 
-    for (size_t i = 0; i < count; ++i)
+    auto populate = [count](Astra::Registry& reg)
     {
-        auto entity = registry.CreateEntity();
-        registry.EmplaceComponent<Position>(entity);
-    }
-    
+        for (size_t i = 0; i < count; ++i)
+        {
+            auto entity = reg.CreateEntity();
+            reg.EmplaceComponent<Position>(entity);
+        }
+    };
+    populate(registry);
+    ReportWorkDistribution(state, populate, [](Astra::Registry& reg) { return reg.CreateView<Position>(); });
+
     auto view = registry.CreateView<Position>();
     
     for (auto _ : state)
@@ -679,13 +720,18 @@ static void BM_ParallelIterateTwoComponents(benchmark::State& state)
     config.workScheduler = BenchPool();
     Astra::Registry registry(config);
 
-    for (size_t i = 0; i < count; ++i)
+    auto populate = [count](Astra::Registry& reg)
     {
-        auto entity = registry.CreateEntity();
-        registry.EmplaceComponent<Position>(entity);
-        registry.EmplaceComponent<Velocity>(entity);
-    }
-    
+        for (size_t i = 0; i < count; ++i)
+        {
+            auto entity = reg.CreateEntity();
+            reg.EmplaceComponent<Position>(entity);
+            reg.EmplaceComponent<Velocity>(entity);
+        }
+    };
+    populate(registry);
+    ReportWorkDistribution(state, populate, [](Astra::Registry& reg) { return reg.CreateView<Position, Velocity>(); });
+
     auto view = registry.CreateView<Position, Velocity>();
     
     for (auto _ : state)
@@ -708,17 +754,22 @@ static void BM_ParallelIterateTwoComponentsHalf(benchmark::State& state)
     config.workScheduler = BenchPool();
     Astra::Registry registry(config);
 
-    for (size_t i = 0; i < count; ++i)
+    auto populate = [count](Astra::Registry& reg)
     {
-        auto entity = registry.CreateEntity();
-        registry.EmplaceComponent<Velocity>(entity);
-
-        if (i % 2)
+        for (size_t i = 0; i < count; ++i)
         {
-            registry.EmplaceComponent<Position>(entity);
+            auto entity = reg.CreateEntity();
+            reg.EmplaceComponent<Velocity>(entity);
+
+            if (i % 2)
+            {
+                reg.EmplaceComponent<Position>(entity);
+            }
         }
-    }
-    
+    };
+    populate(registry);
+    ReportWorkDistribution(state, populate, [](Astra::Registry& reg) { return reg.CreateView<Position, Velocity>(); });
+
     auto view = registry.CreateView<Position, Velocity>();
     
     size_t matched = count / 2;  // Approximately half match
@@ -742,17 +793,22 @@ static void BM_ParallelIterateTwoComponentsOne(benchmark::State& state)
     config.workScheduler = BenchPool();
     Astra::Registry registry(config);
 
-    for (size_t i = 0; i < count; ++i)
+    auto populate = [count](Astra::Registry& reg)
     {
-        auto entity = registry.CreateEntity();
-        registry.EmplaceComponent<Velocity>(entity);
-
-        if (i == count / 2)
+        for (size_t i = 0; i < count; ++i)
         {
-            registry.EmplaceComponent<Position>(entity);
+            auto entity = reg.CreateEntity();
+            reg.EmplaceComponent<Velocity>(entity);
+
+            if (i == count / 2)
+            {
+                reg.EmplaceComponent<Position>(entity);
+            }
         }
-    }
-    
+    };
+    populate(registry);
+    ReportWorkDistribution(state, populate, [](Astra::Registry& reg) { return reg.CreateView<Position, Velocity>(); });
+
     auto view = registry.CreateView<Position, Velocity>();
     
     for (auto _ : state)
@@ -775,14 +831,19 @@ static void BM_ParallelIterateThreeComponents(benchmark::State& state)
     config.workScheduler = BenchPool();
     Astra::Registry registry(config);
 
-    for (size_t i = 0; i < count; ++i)
+    auto populate = [count](Astra::Registry& reg)
     {
-        auto entity = registry.CreateEntity();
-        registry.EmplaceComponent<Position>(entity);
-        registry.EmplaceComponent<Velocity>(entity);
-        registry.EmplaceComponent<Comp<0>>(entity);
-    }
-    
+        for (size_t i = 0; i < count; ++i)
+        {
+            auto entity = reg.CreateEntity();
+            reg.EmplaceComponent<Position>(entity);
+            reg.EmplaceComponent<Velocity>(entity);
+            reg.EmplaceComponent<Comp<0>>(entity);
+        }
+    };
+    populate(registry);
+    ReportWorkDistribution(state, populate, [](Astra::Registry& reg) { return reg.CreateView<Position, Velocity, Comp<0>>(); });
+
     auto view = registry.CreateView<Position, Velocity, Comp<0>>();
     
     for (auto _ : state)
@@ -806,16 +867,21 @@ static void BM_ParallelIterateFiveComponents(benchmark::State& state)
     config.workScheduler = BenchPool();
     Astra::Registry registry(config);
 
-    for (size_t i = 0; i < count; ++i)
+    auto populate = [count](Astra::Registry& reg)
     {
-        auto entity = registry.CreateEntity();
-        registry.EmplaceComponent<Position>(entity);
-        registry.EmplaceComponent<Velocity>(entity);
-        registry.EmplaceComponent<Comp<0>>(entity);
-        registry.EmplaceComponent<Comp<1>>(entity);
-        registry.EmplaceComponent<Comp<2>>(entity);
-    }
-    
+        for (size_t i = 0; i < count; ++i)
+        {
+            auto entity = reg.CreateEntity();
+            reg.EmplaceComponent<Position>(entity);
+            reg.EmplaceComponent<Velocity>(entity);
+            reg.EmplaceComponent<Comp<0>>(entity);
+            reg.EmplaceComponent<Comp<1>>(entity);
+            reg.EmplaceComponent<Comp<2>>(entity);
+        }
+    };
+    populate(registry);
+    ReportWorkDistribution(state, populate, [](Astra::Registry& reg) { return reg.CreateView<Position, Velocity, Comp<0>, Comp<1>, Comp<2>>(); });
+
     auto view = registry.CreateView<Position, Velocity, Comp<0>, Comp<1>, Comp<2>>();
     
     for (auto _ : state)
