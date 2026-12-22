@@ -304,7 +304,7 @@ namespace Astra
             // Kept deliberately: storing the element pointer instead
             // (m_entities at the entity's slot, index 0) made MSVC spill a column base of the
             // PURE-TABLE range-for loop, one extra stack load per entity in
-            // RangeForTwoComponents and RangeForTwoComponentsHalf (final-fix-report.md, disassembly).
+            // RangeForTwoComponents and RangeForTwoComponentsHalf.
             template<size_t... Is>
             void SetEntityPointers([[maybe_unused]] void** ptrs, [[maybe_unused]] size_t index, std::index_sequence<Is...>) noexcept
             {

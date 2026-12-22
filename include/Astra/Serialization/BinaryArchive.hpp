@@ -85,7 +85,7 @@ namespace Astra
      * v4: Persists per-chunk disabled-bit state (disabledCount + words) for
      *     each ASTRA_ENABLEABLE column, written immediately after that
      *     column's component array (Archetype::Serialize/Deserialize).
-     *     Non-enableable columns write nothing (zero-cost, invariant 1).
+     *     Non-enableable columns write nothing (zero-cost).
      *     Pre-v4 archives never wrote this section; Deserialize skips reading
      *     it for them, so every enableable component loads enabled (chunks
      *     are already zero-init/all-enabled from construction).

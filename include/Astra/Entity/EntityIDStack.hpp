@@ -174,7 +174,7 @@ namespace Astra
         }
 
     private:
-        // One-time diagnostic (Astra "now" batch). With slot retirement, the
+        // One-time diagnostic. With slot retirement, the
         // fresh-id space is a world's lifetime budget: about ID_MASK ids x
         // VERSION_MASK creates (2^32 - 1 of each in the default build). It is logged once per
         // stack so a create loop cannot flood the sink.

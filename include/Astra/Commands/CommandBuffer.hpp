@@ -36,8 +36,8 @@ namespace Astra
     /**
      * Internal segmented byte storage for commands. Commands are stored as
      * [Header][Payload] pairs inside a chain of STABLE blocks: once written,
-     * a command's bytes never move until Clear()/destruction (pointer-stable storage
-     * fix -- growth acquires a fresh block instead of relocating). Commands
+     * a command's bytes never move until Clear()/destruction (growth acquires a fresh
+     * block instead of relocating). Commands
      * never straddle blocks; walks use CommandHeader::totalSize within each
      * block's [base, base+used) extent.
      */
@@ -886,7 +886,7 @@ namespace Astra
 
             m_lastExecutedCount = 0;
 
-            // CR-2: if any record method hit arena exhaustion, this buffer is
+            // If any record method hit arena exhaustion, this buffer is
             // INCOMPLETE (>=1 command silently dropped). Applying its partial
             // contents would silently execute a truncated operation set, so
             // refuse the whole flush, clean up as the partial-failure path
@@ -1097,7 +1097,7 @@ namespace Astra
 
         /**
          * True iff a record method hit arena exhaustion since the last
-         * Clear()/successful Execute() and could NOT write its command (CR-2).
+         * Clear()/successful Execute() and could NOT write its command.
          * A buffer in this state is missing >=1 command: Execute() refuses it
          * with AllocationFailed, and ParallelCommandBuffer::ExecuteSorted()
          * skips applying it wholesale (see those functions). Exposed so the
@@ -1146,7 +1146,7 @@ namespace Astra
 
         /**
          * The SINGLE funnel every record method uses to reach the byte buffer
-         * (CR-2 fix). Allocates STABLE space for one command, records its
+         *. Allocates STABLE space for one command, records its
          * {SortKey, pointer} descriptor (StampCommand), and constructs the
          * command's CommandHeader in place -- returning a pointer to that
          * header.
@@ -1730,7 +1730,7 @@ namespace Astra
         size_t m_commandCount = 0;
         size_t m_lastExecutedCount = 0;  // For debugging partial execution failures
 
-        // CR-2: sticky flag set by AllocateCommand() when the byte buffer's
+        // Sticky flag set by AllocateCommand() when the byte buffer's
         // arena is exhausted and a command could NOT be recorded (single
         // command over the ~32MB TLSF request ceiling, or genuine OOM). A set
         // flag means the buffer is INCOMPLETE -- >=1 command silently dropped.
@@ -1853,7 +1853,7 @@ namespace Astra
          * SortKey::insertionOrder (== the recording system's insertionOrder)
          * and surfaced to the caller via GetDeferredErrors().
          *
-         * ALLOCATION FAILURE (CR-2): distinct from the above logical skips, a
+         * ALLOCATION FAILURE: distinct from the above logical skips, a
          * worker buffer that could not RECORD a command (arena exhausted) is
          * truncated. Its whole command stream is skipped and the flush returns
          * Err(AllocationFailed) -- see the gather loop below. Every buffer is
@@ -1887,7 +1887,7 @@ namespace Astra
                 std::byte* cmd;   // stable command pointer
             };
 
-            // CR-2: a worker buffer that hit arena exhaustion during recording
+            // A worker buffer that hit arena exhaustion during recording
             // has an INCOMPLETE command stream (>=1 command silently dropped).
             // Unlike a logical apply failure (skip one command, continue), a
             // truncated buffer must not be applied at all -- its remaining
@@ -1982,7 +1982,7 @@ namespace Astra
                 }
             }
 
-            // CR-2: if any worker buffer was truncated by arena exhaustion, the
+            // If any worker buffer was truncated by arena exhaustion, the
             // whole flush is reported as AllocationFailed. This is surfaced
             // AFTER draining reported errors and clearing every buffer, so the
             // contract that ExecuteSorted() always leaves buffers empty holds

@@ -285,7 +285,7 @@ namespace Astra
         // are IsEnableableV and NOT wrapped in IncludeDisabled. Built directly from
         // the raw query args (for required) and from the already-classified optional
         // tuple. When both sets are empty the view compiles to the pre-existing,
-        // byte-identical iteration loops (invariant 1: zero cost when unused).
+        // byte-identical iteration loops (zero cost when unused).
 
         // Bare (unwrapped) required components that are enableable. A modifier --
         // Optional/Not/Any/OneOf/IncludeDisabled -- is skipped, so IncludeDisabled<T>

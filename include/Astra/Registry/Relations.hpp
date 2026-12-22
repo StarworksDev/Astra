@@ -294,7 +294,7 @@ namespace Astra
             // value copied under the cache lock. We must own a local copy here -- the
             // ParallelFor lambda reads cache.entries lock-free from worker threads, and
             // a concurrent insertion into the non-pointer-stable cache map would rehash
-            // and dangle any reference into it (CR-1). The lambda captures this local
+            // and dangle any reference into it. The lambda captures this local
             // copy by reference; ParallelFor is synchronous, so the copy outlives every
             // worker.
             auto cache = m_relationsGraph->GetDescendantsCached(m_rootEntity);

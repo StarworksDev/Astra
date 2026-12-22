@@ -521,7 +521,7 @@ namespace Astra
             // Disabled-bit carry, mirroring the component swap-remove above.
             // For every enableable column: the moved (last) entity's bit fills the
             // vacated slot, then the tail slot is cleared so bits at slots >= the new
-            // count stay 0 (invariant 2). SetDisabled keeps disabledCount == popcount,
+            // count stay 0. SetDisabled keeps disabledCount == popcount,
             // and its per-slot delta makes the count arithmetic correct even in the
             // index == lastIndex (removing the last entity) case -- only the tail clear
             // runs then, dropping exactly the removed entity's own bit.
@@ -1039,7 +1039,7 @@ namespace Astra
             // Third loop: carve one disabled-bit-word region per ENABLEABLE column,
             // 8-byte aligned, immediately after the version region. Chunk memory was just
             // zeroed (ctor memset), so every entity is born ENABLED with ZERO writes --
-            // the create/batch-create paths gain nothing (invariant 1). Non-enableable
+            // the create/batch-create paths gain nothing. Non-enableable
             // columns keep disabledWords == nullptr. The archetype's capacity math has
             // already guaranteed these regions fit; the assert below is the net.
             const size_t words = WordsForCapacity(m_capacity);

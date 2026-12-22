@@ -364,8 +364,8 @@ namespace Astra
     // pointer convention across surfaces -- this sentinel on the by-hash/name Get and by-ID
     // signal paths, versus a per-type &emptyInstance on the typed AddComponent<T>/RemoveComponent<T>
     // signal paths. Both mean "present, no data"; do NOT compare a tag's component pointer for
-    // identity across paths. (Registry::InspectEntity still reports nullptr for a tag -- a
-    // tracked follow-up to unify on this sentinel.)
+    // identity across paths. (Registry::InspectEntity still reports nullptr for a tag -- not yet
+    // unified on this sentinel.)
     inline void* EmptyComponentSentinel() noexcept
     {
         static std::byte sentinel{};

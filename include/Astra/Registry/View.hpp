@@ -46,7 +46,7 @@ namespace Astra
         //
         // HasEnabledFilter is the load-bearing compile-time gate: when it is false the
         // whole filtered path is never instantiated and ForEach/ParallelForEach/Size
-        // compile to the exact pre-existing loops (invariant 1, zero cost when unused).
+        // compile to the exact pre-existing loops (zero cost when unused).
         using EnabledRequiredFilter = Detail::EnableableRequiredFilter_t<QueryArgs...>;
         using EnabledOptionalFilter = Detail::FilterEnableable_t<OptionalTypes>;
 
@@ -126,7 +126,7 @@ namespace Astra
         // chunk size; this constant is only the unit the dispatch thresholds below are
         // expressed in. It is not used to size any allocation.
         static constexpr size_t AVG_ENTITIES_PER_CHUNK = 256;
-        static constexpr size_t MIN_CHUNKS_PER_THREAD = 4;                              // Each thread should process at least 4 chunks (64KB)
+        static constexpr size_t MIN_CHUNKS_PER_THREAD = 4;                              // Each thread should process at least 4 chunks
         static constexpr size_t MIN_CHUNKS_FOR_PARALLEL = MIN_CHUNKS_PER_THREAD * 2;    // Need enough for at least 2 threads
 
         // Derive entity thresholds from chunk-based values
@@ -497,7 +497,7 @@ namespace Astra
             {
                 // No required enableable filter: entity count is unaffected by
                 // disabled bits (optional filtering never removes entities), so
-                // this is the pre-existing sum (invariant 1). A view naming a Universal
+                // this is the pre-existing sum. A view naming a Universal
                 // type is on the storage path: a suspended Universal holds
                 // for no entity, so the plain entity count would overcount.
                 for (Archetype* archetype : m_archetypes)
@@ -548,7 +548,7 @@ namespace Astra
             // tracked entity's `changed` tick -- every write through range-for would
             // be an exact-tier false negative. Refuse at compile time (same precedent
             // as the enableable filter below); teaching the iterator to yield Mut<T>
-            // is a recorded follow-up.
+            // is not implemented.
             static_assert(!HasTrackedYield,
                 "range-for over a change-tracked component requested non-const is not supported: the iterator yields T& "
                 "and cannot mark the entity's changed tick. Use ForEach(fn) (yields Mut<T>), or request `const T` for a read-only walk.");
@@ -556,7 +556,7 @@ namespace Astra
             // ViewIterator has no access to the per-chunk disabled words, so
             // `for (auto x : view)` would visit disabled entities that
             // ForEach()/Size() skip -- the two surfaces would silently disagree
-            // (IM-7). Refuse at compile time when a REQUIRED enableable filter is
+            //. Refuse at compile time when a REQUIRED enableable filter is
             // active; the body of this non-template member is only instantiated
             // when begin() is actually used, so ForEach()/Size()-only usage of
             // such a View still compiles. Optional-only enableable filters are
@@ -595,7 +595,7 @@ namespace Astra
                 "and cannot mark the entity's changed tick. Use ForEach(fn) (yields Mut<T>), or request `const T` for a read-only walk.");
             // See begin(): range-for is compile-time refused on required
             // enableable-filtered views so it cannot silently diverge from
-            // ForEach()/Size() (IM-7).
+            // ForEach()/Size().
             static_assert(!HasRequiredFilter,
                 "Range-based for over a View with a required enableable-component filter is not "
                 "supported: it would bypass disabled-bit filtering and disagree with ForEach()/Size(). "
@@ -1095,7 +1095,7 @@ namespace Astra
             {
                 // No enableable (non-IncludeDisabled) type and no Changed/Added term
                 // in the query: the filtered path below is not instantiated at all,
-                // so this is the pre-existing loop (invariant 1) plus, when Stamp,
+                // so this is the pre-existing loop plus, when Stamp,
                 // the coarse change-detection stamp of every non-const yielded
                 // column per visited chunk (all-const: no stamp code). A tracked
                 // non-const yield (Mut<T>) needs the view-owned loop below, which
@@ -1190,7 +1190,7 @@ namespace Astra
         {
             if constexpr (!HasChunkFilter)
             {
-                // Pre-existing chunk walk (invariant 1) plus the coarse change-
+                // Pre-existing chunk walk plus the coarse change-
                 // detection stamp of every non-const yielded column for this chunk.
                 // A tracked non-const yield (Mut<T>) takes the view-owned loop.
                 if (m_anyUniversal) ASTRA_UNLIKELY
@@ -1720,8 +1720,7 @@ namespace Astra
         // Holds word POINTERS into the chunk's blocks, copied before any callback runs, plus
         // the filter's OWN scratch words (Any/OneOf group words, the per-entity change tier),
         // which the pointers may name. No SparseBlock* is kept across a callback: a SetEnabled
-        // or sparse add made inside one may insert a block into the chunk's block list (Task
-        // 15's lifetime rule).
+        // or sparse add made inside one may insert a block into the chunk's block list.
         static constexpr size_t NGroups     = std::tuple_size_v<AnyGroupTypes> + std::tuple_size_v<OneOfGroupTypes>;
         // Sum of the Any/OneOf group arities: a OneOf group whose archetype already holds one
         // member appends one exclude word set per Sparse member, so several groups sharing
@@ -3032,7 +3031,7 @@ namespace Astra
     };
 
     // Compile-time read/write access sets of a View's type args, for the scheduler
-    // (Stage 2). With<T>/Not<T>/Any/OneOf contribute nothing (match-only). Masks are
+    //. With<T>/Not<T>/Any/OneOf contribute nothing (match-only). Masks are
     // built at runtime from the type-lists, mirroring how SystemScheduler harvests
     // component masks today.
     template<typename V> struct ViewAccess;

@@ -944,7 +944,7 @@ namespace Astra
                 writer(static_cast<uint64_t>(desc.alignment));
                 writer(desc.version);
 
-                // IM-9 (format v4): record whether this component carries a per-chunk
+                // Format v4: record whether this component carries a per-chunk
                 // disabled-bit section (written below iff desc.isEnableable). Recording
                 // presence EXPLICITLY makes it a property of the ARCHIVE rather than of
                 // the loading build -- so a component whose ASTRA_ENABLEABLE status
@@ -1086,7 +1086,7 @@ namespace Astra
 
             // Same bound, sized to a descriptor entry's fixed on-disk fields:
             // hash(8) + size(8) + alignment(8) + version(4) = 28 bytes, plus a 1-byte
-            // has-disabled-section flag (IM-9) present only from format v4 onward,
+            // has-disabled-section flag present only from format v4 onward,
             // written unconditionally by Archetype::Serialize for every descriptor.
             const uint64_t kMinBytesPerDescriptor = sizeof(uint64_t) * 3 + sizeof(uint32_t)
                 + (reader.GetVersion() >= 4 ? sizeof(uint8_t) : 0);
@@ -1102,7 +1102,7 @@ namespace Astra
             // written in). `descriptors` above keeps only the ones this registry stores
             // in tables; a diverted one (Table in the archive, Sparse/Universal
             // here) is read straight into ComponentStorage. hasDisabledSection is the
-            // IM-9 disk flag; diskSize > 0 || hasDisabledSection says whether the
+            // disk flag; diskSize > 0 || hasDisabledSection says whether the
             // archive wrote a column for it at all (tags without bits never did). Both
             // drive stream CONSUMPTION, so it depends on the archive, not the local build.
             struct ArchivedColumn
@@ -1122,7 +1122,7 @@ namespace Astra
                 uint32_t version;
                 reader(hash)(size)(alignment)(version);
 
-                // IM-9: format v4+ records a per-descriptor has-disabled-section flag
+                // Format v4+ records a per-descriptor has-disabled-section flag
                 // right after version. Pre-v4 archives have no such byte and never wrote
                 // a disabled section, so it defaults to 0 (absent) for them.
                 uint8_t hasDisabledSection = 0;
@@ -1154,7 +1154,7 @@ namespace Astra
                 }
             }
 
-            // CR-4: the on-disk ComponentMask words (read above into `mask`) hold the
+            // The on-disk ComponentMask words (read above into `mask`) hold the
             // SAVING run's ComponentID bit positions. ComponentIDs are assigned per-run
             // and are NOT stable across processes, so constructing the archetype from
             // those raw bits desyncs Has<T>/queries/the archetype-map key when the
@@ -1226,7 +1226,7 @@ namespace Astra
                 }
             }
 
-            // Create new archetype from the run-local mask rebuilt above (CR-4), not
+            // Create new archetype from the run-local mask rebuilt above, not
             // the untrusted raw disk mask.
             auto archetype = std::make_unique<Archetype>(localMask);
             archetype->m_chunkPool = componentPool;
@@ -1315,7 +1315,7 @@ namespace Astra
                 }
 
                 // Read component arrays (SOA layout), one archived column at a time, in
-                // disk order. Each carries its own disk has-disabled-section flag (IM-9).
+                // disk order. Each carries its own disk has-disabled-section flag.
                 for (const ArchivedColumn& column : archived)
                 {
                     const ComponentDescriptor& desc = column.desc;
@@ -1362,12 +1362,12 @@ namespace Astra
 
                     // A block follows iff the WRITER had a column: every data component, and a
                     // tag only when the writer stored it as an enableable bit-only column --
-                    // which the archive records as the has-disabled-section flag (IM-9). Keyed
+                    // which the archive records as the has-disabled-section flag. Keyed
                     // on the ARCHIVE, never on this build's column, so a tag whose
                     // enableability differs between builds keeps the stream in sync.
                     const bool archiveHasColumn = column.diskSize > 0 || column.hasDisabledSection;
                     if (!archiveHasColumn) continue;
-                    // IM-9: the archive holds values this build's (empty) type cannot hold.
+                    // The archive holds values this build's (empty) type cannot hold.
                     if (column.diskSize > 0 && desc.size == 0)
                         return ResultType::Err(SerializationError::CorruptedData);
 
@@ -1596,8 +1596,8 @@ namespace Astra
             // chunkIndex + 1" convention AllocateEntitySlot/AddEntities already use.
             // GetOrCreateChunk tolerates either (it rescans from this index and
             // appends when nothing is free), but the precise value spares the next
-            // allocation a wasted IsFull() probe. (The brief's literal code used a
-            // flat size()-1; this refinement is documented in the task report.)
+            // allocation a wasted IsFull() probe. (A flat size()-1 would also be
+            // correct, just less precise.)
             m_firstNonFullChunkIndex = m_chunks.back()->IsFull() ? m_chunks.size() : m_chunks.size() - 1;
 
             const size_t freed = oldChunkCount > m_chunks.size() ? oldChunkCount - m_chunks.size() : 0;
@@ -1710,7 +1710,7 @@ namespace Astra
 
             // Enableable-components (format v4): persist this column's
             // per-chunk disabled-bit state immediately after its component data.
-            // Zero-cost for non-enableable columns (invariant 1) -- the branch
+            // Zero-cost for non-enableable columns -- the branch
             // below is skipped entirely unless the descriptor opted into
             // ASTRA_ENABLEABLE, so a zero-enableable archetype's serialized size
             // is unchanged by this feature (beyond the version-constant bump).
@@ -1740,7 +1740,7 @@ namespace Astra
         // One chunk-column archived as Table whose component the loading
         // registry keeps in ComponentStorage. Values are deserialized over the
         // store's element for each of the chunk's entities; the column's disabled
-        // section (IM-9 disk flag) becomes the store's per-element flag. Consumes
+        // section (its disk flag) becomes the store's per-element flag. Consumes
         // the stream exactly as DeserializeColumn does (the shared element-run reader
         // is also the v6 block reader's body). diskHasData is the ARCHIVE's value
         // size: data archived for a type that is a tag here is refused, never skipped.
@@ -1765,7 +1765,7 @@ namespace Astra
         // gates the value loop; when THIS build has no column for the tag (not
         // enableable here) the section is consumed, validated and dropped below.
         // hasDisabledSection is the per-descriptor
-        // disk flag (ArchivedColumn::hasDisabledSection, IM-9), not this build's
+        // disk flag (ArchivedColumn::hasDisabledSection), not this build's
         // desc.isEnableable. Static (like Deserialize itself): archetype is
         // passed explicitly rather than accessed via `this`.
         static Result<std::unique_ptr<Archetype>, SerializationError> DeserializeColumn(BinaryReader& r, ArchetypeChunk* chunk, Archetype* archetype, const ComponentDescriptor& desc, size_t chunkEntityCount, bool diskHasData, bool hasDisabledSection)
@@ -1817,7 +1817,7 @@ namespace Astra
             // for this column (hasDisabledSection -- the per-descriptor flag read
             // from the descriptor block), a disabledCount + word section follows
             // this column's component data. Consume it iff that flag is set --
-            // NOT iff THIS build marks the component enableable (IM-9):
+            // NOT iff THIS build marks the component enableable:
             // recording presence in the stream keeps the reader byte-synchronized
             // even when a component's ASTRA_ENABLEABLE status differs between the
             // saving and loading builds. The flag is only ever set for v4+
@@ -1825,10 +1825,10 @@ namespace Astra
             // version gate; pre-v4 archives never wrote this section for ANY
             // column, so the chunk's word region stays zero-init from
             // AppendChunk/InitializeColumns above and every entity comes back
-            // enabled (invariant 8's "legacy loads all-enabled" contract).
+            // enabled.
             //
-            // The section is always VALIDATED (refuse-not-trust invariant
-            // 8): a disabledCount that doesn't match popcount(words), or any bit
+            // The section is always VALIDATED (refuse, never trust the
+            // archive): a disabledCount that doesn't match popcount(words), or any bit
             // set at or beyond this chunk's live entity count, is corrupted data
             // and fails the whole load rather than loading it silently.
             if (hasDisabledSection)

@@ -51,7 +51,7 @@ namespace Astra
 
         // Position of this system in the topological execution order (filled by
         // BuildExecutionPlan). Equals insertionOrder when no ordering edges
-        // exist. Primary key of the deferred-command SortKey .
+        // exist. Primary key of the deferred-command SortKey.
         size_t scheduleOrder = 0;
 
         // Sync-point segment this system belongs to: the number of

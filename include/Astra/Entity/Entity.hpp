@@ -112,8 +112,7 @@ namespace Astra
         };
 
         // Next entity version, or `nullVersion` once `current` reaches
-        // `versionMask`: the slot RETIRES instead of wrapping (Astra "now"
-        // batch, 2026-09-30). The old wrap to the initial version let a stale
+        // `versionMask`: the slot RETIRES instead of wrapping. The old wrap to the initial version let a stale
         // handle revalidate after versionMask reuses of one slot, and LIFO
         // recycling makes one slot take all the churn. This is the same
         // saturating rule as BasicEntity::NextVersion. Masking keeps it correct

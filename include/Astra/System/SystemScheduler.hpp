@@ -134,7 +134,7 @@ namespace Astra
         requires (!ContextSystem<T>)
         ASTRA_NODISCARD Result<void, SystemError> AddSystem(Args&&... args)
         {
-            // Uniform-graceful misuse policy (decision 2026-07-13): NO
+            // Uniform-graceful misuse policy: NO
             // ASTRA_ASSERT here — the Result channel below IS the contract, so
             // asserting-and-aborting on the same condition would make the error
             // unreachable/untestable in Debug. Return the typed error instead.
@@ -149,7 +149,7 @@ namespace Astra
             if (m_systemIndices.Contains(typeId))
             {
                 // No ASTRA_ASSERT — duplicate registration is a handleable
-                // runtime error (uniform-graceful policy, decision 2026-07-13).
+                // runtime error.
                 return Result<void, SystemError>::Err(SystemError::AlreadyRegistered);
             }
 
@@ -263,7 +263,7 @@ namespace Astra
         // Param-function system: a lambda/functor whose params are
         // View<...>&/Res<T>/ResMut<T>/Commands. Access is derived from the
         // params; a named functor may add ORDERING through
-        // SystemTraits<Before/After/AmbiguousWith> (input-seam).
+        // SystemTraits<Before/After/AmbiguousWith>.
         // Deduces the param pack off operator().
         template<typename Fn>
         requires (ParamFunctor<Fn> && !Detail::ParamOrdering<std::decay_t<Fn>>::HasAccessTraits)
@@ -312,13 +312,13 @@ namespace Astra
         // Number of segments = number of SyncPoint fences + 1.
         ASTRA_NODISCARD size_t GetSegmentCount() const noexcept { return m_currentSegment + 1; }
 
-        // IM-25: constrained by System<T> || ContextSystem<T> so a pure
+        // Constrained by System<T> || ContextSystem<T> so a pure
         // context system (invocable only with SystemContext&, which fails the
         // System<T> concept) can be removed symmetrically with how it was
         // added. The body keys purely on Detail::SystemKey<T>(), so either concept
         // is sufficient; both AddSystem overloads store under the same key.
         // ParamFunctor<T>: a named param functor is keyed by its own type
-        // (KeyOf), so it is removable by that type too (input-seam).
+        // (KeyOf), so it is removable by that type too.
         template<typename T>
         requires (System<T> || ContextSystem<T> || ParamFunctor<T>)
         void RemoveSystem()
@@ -356,7 +356,7 @@ namespace Astra
         }
 
         // Symmetric with AddSystem<FnPtr>() / HasSystem<FnPtr>() (free-function
-        // param-system registration, task 5): FnPtr is a non-type template
+        // param-system registration): FnPtr is a non-type template
         // argument (a function, not a type), so it cannot go through the
         // template<typename T> overload above. Reconstruct the identical
         // FreeFunctionSystemWrapper via RemoveFreeFnParamSystemImpl and erase it
@@ -371,10 +371,10 @@ namespace Astra
             RemoveFreeFnParamSystemImpl<FnPtr>(FnPtr);
         }
 
-        // IM-25: see RemoveSystem above -- relaxed to accept a context system
+        // See RemoveSystem above -- relaxed to accept a context system
         // (invocable only with SystemContext&) so add/remove/has are symmetric.
         // ParamFunctor<T>: a named param functor is keyed by its own type
-        // (KeyOf), so HasSystem<Fn>() finds it (input-seam).
+        // (KeyOf), so HasSystem<Fn>() finds it.
         template<typename T>
         requires (System<T> || ContextSystem<T> || ParamFunctor<T>)
         ASTRA_NODISCARD bool HasSystem() const
@@ -383,7 +383,7 @@ namespace Astra
         }
 
         // Symmetric with AddSystem<FnPtr>() (free-function param-system
-        // registration, task 5): FnPtr is a non-type template argument (a
+        // registration): FnPtr is a non-type template argument (a
         // function, not a type), so it cannot go through the template<typename T>
         // overload above. Reconstruct the identical FreeFunctionSystemWrapper via
         // HasFreeFnParamSystemImpl and key-check it the same way.
@@ -419,7 +419,7 @@ namespace Astra
                 "Reentrant SystemScheduler::Execute is unsupported; if a system must "
                 "re-run systems, do it from an Astra::Exclusive system. (The depth "
                 "counter keeps this safe, but nesting is almost always a design error.)");
-            // IM-22 made m_context shared member state, so a reentrant Execute() would
+            // m_context is shared member state, so a reentrant Execute() would
             // clobber the outer call's context mid-iteration in Release (where the assert
             // above is compiled out). Reentrancy is unsupported regardless -- refuse it
             // gracefully in all configs (a no-op, per the project's graceful-misuse policy)
@@ -492,7 +492,7 @@ namespace Astra
                 // is what makes the flush below safe.
                 ExecutionGuard guard(m_executionDepth);
 
-                // IM-22: the frame-invariant parts of the context
+                // The frame-invariant parts of the context
                 // (systems/contextSystems/metadata) are cached in m_context and
                 // rebuilt only when the plan is rebuilt (RebuildContextCache,
                 // called from BuildExecutionPlan just above). Here we bind only
@@ -557,14 +557,13 @@ namespace Astra
                     // ParallelCommandBuffer::ExecuteSorted()'s documented
                     // precondition.
                     auto flushResult = m_commandBuffer->ExecuteSorted();
-                    // CR-2: ExecuteSorted() now returns Err(AllocationFailed) when a worker
+                    // ExecuteSorted() now returns Err(AllocationFailed) when a worker
                     // buffer was truncated by a record-time allocation failure (a single
                     // command exceeding the command arena's ~32MB ceiling, or OOM). The
                     // buffer is skipped wholesale so state stays consistent, but the dropped
                     // structural changes must not vanish silently -- surface it in ALL build
                     // configs (the Debug-only Allocate() assert compiles out in Release). A
-                    // programmatic failure channel is a follow-up (the uniform
-                    // failure-reporting convention noted for IM-24).
+                    // programmatic failure channel does not exist yet.
                     if (flushResult.IsErr()) ASTRA_UNLIKELY
                     {
                         ASTRA_LOG_ERROR("SystemScheduler::Execute: a deferred command buffer was "
@@ -678,7 +677,7 @@ namespace Astra
             // outlive the scheduler state that produced them.
             m_lastDeferredErrors.clear();
 
-            // IM-22: drop the cached context. Its systems/contextSystems
+            // Drop the cached context. Its systems/contextSystems
             // Delegates captured raw `instance` pointers that the m_systems
             // clear above just deleted -- they must not linger (a later
             // Execute() early-returns on the now-empty m_systems, but keep the
@@ -1027,7 +1026,7 @@ namespace Astra
             m_planGroupSegment.clear();
             if (m_systems.empty())
             {
-                RebuildContextCache();   // IM-22: clears the cached context (no systems)
+                RebuildContextCache();   // Clears the cached context (no systems)
                 m_needsRebuild = false;
                 return;
             }
@@ -1114,7 +1113,7 @@ namespace Astra
                 ASTRA_LOG_ERROR(msg);
             }
 
-            // IM-22: refresh the frame-invariant context cache AFTER
+            // Refresh the frame-invariant context cache AFTER
             // ComputeScheduleOrder has stamped metadata.scheduleOrder above, so
             // the cached metadata carries the current schedule order.
             RebuildContextCache();
@@ -1125,7 +1124,7 @@ namespace Astra
                 ReportAmbiguities();
         }
 
-        // IM-22: rebuild the frame-invariant part of the shared execution
+        // Rebuild the frame-invariant part of the shared execution
         // context (systems/contextSystems/metadata) from m_systems. Called from
         // BuildExecutionPlan on every plan rebuild, so Execute() only sets the
         // frame-varying bits (registry/commandBuffer/parallelGroups). MUST run
@@ -1247,7 +1246,7 @@ namespace Astra
         template<typename SystemType, typename MakeEntry>
         ASTRA_NODISCARD Result<void, SystemError> RegisterSystemImpl(SystemType system, MakeEntry makeEntry)
         {
-            // Uniform-graceful misuse policy (decision 2026-07-13): NO ASTRA_ASSERT
+            // Uniform-graceful misuse policy: NO ASTRA_ASSERT
             // here -- the Result channel below IS the contract.
             if (IsExecuting())
                 return Result<void, SystemError>::Err(SystemError::SchedulerExecuting);
@@ -1257,7 +1256,7 @@ namespace Astra
             // already-registered; astronomically unlikely, but it is a hash, not a
             // dense unique id.
             // Keyed by KeyOf<SystemType>: a param FunctionSystemWrapper keys by
-            // its functor (input-seam), every other system by itself.
+            // its functor, every other system by itself.
             const uint64_t typeId = Detail::SystemKey<typename Detail::KeyOf<SystemType>::type>();
             if (m_systemIndices.Contains(typeId))
                 return Result<void, SystemError>::Err(SystemError::AlreadyRegistered);
@@ -1346,7 +1345,7 @@ namespace Astra
         // GetLastDeferredErrors().
         std::vector<DeferredCommandError> m_lastDeferredErrors;
 
-        // IM-22: frame-invariant execution context reused across Execute()
+        // Frame-invariant execution context reused across Execute()
         // calls. Its stable parts (systems/contextSystems/metadata) are rebuilt
         // only when the plan is rebuilt (RebuildContextCache, from
         // BuildExecutionPlan); Execute() sets registry/commandBuffer and assigns

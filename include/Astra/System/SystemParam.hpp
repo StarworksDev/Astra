@@ -71,7 +71,7 @@ namespace Astra
         };
         template<typename... A> struct ParamAccess<View<A...>&>
         {
-            using Reads    = typename ViewAccess<View<A...>>::Reads;   // consumes Stage 1
+            using Reads    = typename ViewAccess<View<A...>>::Reads;
             using Writes   = typename ViewAccess<View<A...>>::Writes;
             using ResReads = std::tuple<>;  using ResWrites = std::tuple<>;
         };
@@ -121,7 +121,7 @@ namespace Astra
         template<typename R, typename... A>
         struct FnSignature<R(*)(A...)>          { using Params = std::tuple<A...>; };
 
-        // ---- Ordering on a param functor (Arcane input-seam) ------
+        // ---- Ordering on a param functor ------
         // A param functor may derive SystemTraits<...> carrying ONLY ordering
         // (Before/After/AmbiguousWith). Its ACCESS comes from its parameters;
         // traits that also declare access (Reads/Writes/ReadsResources/
@@ -205,7 +205,7 @@ namespace Astra
         void Run(SystemContext& ctx, Invoke invoke)
         {
             Registry& reg = ctx.GetRegistry();
-            if (m_viewRegistry != &reg)   // IM-23 parity: rebuild views on registry switch
+            if (m_viewRegistry != &reg)   // Rebuild views on registry switch
             {
                 ResetViews(std::index_sequence_for<Params...>{});
                 m_viewRegistry = &reg;
@@ -283,7 +283,7 @@ namespace Astra
         }
 
         // One cache slot per parameter, index-aligned with Params (monostate for
-        // non-View params). IM-23 view caching, generalized to N views.
+        // non-View params). View caching, generalized to N views.
         std::tuple<typename Detail::ViewSlot<Params>::type...> m_views{};
         Registry* m_viewRegistry = nullptr;
         bool m_loggedMissing = false;
@@ -296,7 +296,7 @@ namespace Astra
     {
         Fn m_fn;
     public:
-        // Keyed by the FUNCTOR, not the wrapper (input-seam): a named
+        // Keyed by the FUNCTOR, not the wrapper: a named
         // param system is then HasSystem<Fn>/RemoveSystem<Fn>-addressable and a
         // valid Before<Fn>/After<Fn> target, exactly like a typed system. A
         // lambda's closure type still keys by its per-image anchor (SystemKey).

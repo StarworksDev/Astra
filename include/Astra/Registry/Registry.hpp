@@ -333,7 +333,7 @@ namespace Astra
                 }
             }
 
-            // IM-1: a duplicated live entity in the span would be removed twice by the
+            // A duplicated live entity in the span would be removed twice by the
             // archetype swap-with-last path. The first removal swaps the former tail into
             // the freed slot; the second removal of the same (still < count) slot index
             // evicts that swapped-in bystander -- an entity never in the destroy list --
@@ -386,7 +386,7 @@ namespace Astra
             return m_entityManager.IsValid(entity);
         }
 
-        // IM-24: a stale/destroyed handle makes ArchetypeManager return nullptr, which a
+        // A stale/destroyed handle makes ArchetypeManager return nullptr, which a
         // void return would swallow silently -- an undetectable write to a dead handle
         // (data loss). Report it via a bool (matching RemoveComponent/SetEnabled) rather
         // than a silent no-op OR a Debug abort: the project's misuse policy is a graceful,
@@ -456,7 +456,7 @@ namespace Astra
         bool EmplaceComponent(Entity entity, Args&&... args)
         {
             AssertContextAffinity();
-            // See AddComponent (IM-24): stale/invalid handle -> graceful false, no abort.
+            // See AddComponent: stale/invalid handle -> graceful false, no abort.
             if (!m_entityManager.IsValid(entity))
                 return false;
             if (IsUniversalT<T>()) ASTRA_UNLIKELY
@@ -563,7 +563,7 @@ namespace Astra
                     validEntities.push_back(entity);
                 }
             }
-            // IM-1: de-duplicate before the archetype layer -- a repeated entity would be
+            // De-duplicate before the archetype layer -- a repeated entity would be
             // migrated twice (second move operates on a stale source slot, corrupting an
             // unrelated entity). See DestroyEntities for the full mechanism.
             std::sort(validEntities.begin(), validEntities.end());
@@ -618,7 +618,7 @@ namespace Astra
                 }
             }
 
-            // IM-1: de-duplicate before the archetype layer (see DestroyEntities/AddComponents).
+            // De-duplicate before the archetype layer (see DestroyEntities/AddComponents).
             std::sort(validEntities.begin(), validEntities.end());
             validEntities.erase(std::unique(validEntities.begin(), validEntities.end()), validEntities.end());
 
@@ -699,12 +699,12 @@ namespace Astra
                 }
             }
 
-            // IM-1: de-duplicate before the archetype layer -- a repeated entity would be
+            // De-duplicate before the archetype layer -- a repeated entity would be
             // migrated twice, the second move corrupting the bystander swapped into its
             // freed slot. See DestroyEntities for the full mechanism. (Note: in the
             // signal-enabled branch above, a duplicated entity still emits ComponentRemoved
-            // once per occurrence -- a cosmetic double-signal, not the corruption IM-1
-            // targets; see the follow-up flag in the report.)
+            // once per occurrence -- a cosmetic double-signal, not the corruption this
+            // de-duplication prevents.)
             std::sort(validEntities.begin(), validEntities.end());
             validEntities.erase(std::unique(validEntities.begin(), validEntities.end()), validEntities.end());
 
@@ -1589,7 +1589,7 @@ namespace Astra
         ASTRA_NODISCARD EntityManager& GetEntityManager() noexcept { return m_entityManager; }
         ASTRA_NODISCARD const EntityManager& GetEntityManager() const noexcept { return m_entityManager; }
 
-        // A per-construction id (Astra "now" batch, 2026-09-30) from a static
+        // A per-construction id from a static
         // atomic starting at 1, ParallelCommandBuffer's idiom. Load constructs
         // through the shared_ptr ctor, so a loaded registry gets a FRESH id.
         // Registry is non-copyable and non-movable, so an id is never
@@ -2539,7 +2539,7 @@ namespace Astra
         // row). Sparse/Universal members are in no archetype mask, so every reflection API
         // asks the store when the mask misses. Sets `present`; returns the data pointer, or
         // EmptyComponentSentinel() for a present tag. A Table id (or an absent/stale
-        // handle): nullptr, present == false. Delegates to StoreLookup (non-creating, G2).
+        // handle): nullptr, present == false. Delegates to StoreLookup (non-creating).
         ASTRA_NODISCARD void* StoredElementByID(Entity entity, ComponentID id, bool& present) const noexcept
         {
             void* p = StoreLookup(entity, id);
@@ -2698,8 +2698,8 @@ namespace Astra
         // Typed batch add over de-duplicated live entities. Absent -> attach a fresh value
         // from make(); present -> untouched. Then ComponentAdded for every entity HOLDING
         // T: the exact post-pass rule of Registry::AddComponents for Table. A slot-cap
-        // refusal is dropped in Release (AcquireSparseSlot asserts in Debug; the batch
-        // add is void).
+        // refusal is dropped (AcquireSparseSlot asserts in Debug and logs once per id in
+        // Release; the batch add is void).
         template<Component T, typename MakeFn>
         void SparseBatchAdd(std::span<const Entity> entities, MakeFn&& make)
         {
@@ -2897,9 +2897,9 @@ namespace Astra
             const ComponentID id = TypeID<C>::Value();
             if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY
                 return;
-            // Release: a Sparse member past the 32-slot cap is dropped here (Sparse() returns
-            // nullptr). Debug asserts in AcquireSparseSlot; a creator has no return channel
-            // to report the Release refusal.
+            // A Sparse member past the 32-slot cap is dropped here (Sparse() returns nullptr).
+            // Debug asserts in AcquireSparseSlot; Release logs an error once per refused id. A
+            // creator has no return channel to report the refusal.
             switch (PackMemberKind<C>(id))
             {
                 case StorageKind::Table:   // the live descriptor says Table (a rebound registration)
@@ -3476,7 +3476,7 @@ namespace Astra
         // One stored component's payload, read into whatever storage the
         // LOADING registry assigns. Entities are untrusted: each must be live
         // in the registry being loaded, ascending and unique. The archive's flags decide
-        // the stream layout, never this build's descriptor (IM-9): values the loading
+        // the stream layout, never this build's descriptor: values the loading
         // build cannot decode (it registers a tag) are refused.
         inline bool ReadStoredPayload(BinaryReader& r, ComponentStorage& storage, const Registry& registry,
                                       const ComponentDescriptor& desc, uint8_t flags, uint32_t count)

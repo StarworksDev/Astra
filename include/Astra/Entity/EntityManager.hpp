@@ -219,7 +219,7 @@ namespace Astra
         ASTRA_NODISCARD EntityTable&       GetRecordTable()       noexcept { return m_table; }
         ASTRA_NODISCARD const EntityTable& GetRecordTable() const noexcept { return m_table; }
 
-        // Clear() RECYCLES (Astra "now" batch, 2026-09-30). Every live id goes
+        // Clear() RECYCLES. Every live id goes
         // back on the free list at its next version, and an exhausted one
         // retires. The free list and m_nextID are KEPT, then the table empties.
         // Ids freed before Clear stay free and are reused after it; LIFO hands
