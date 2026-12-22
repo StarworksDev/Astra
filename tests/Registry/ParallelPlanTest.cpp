@@ -185,7 +185,9 @@ namespace
                 ASSERT_EQ(r.begin, covered[r.chunkSlot]) << layout;   // contiguous, ascending
                 ASSERT_EQ(r.begin % 64, 0u) << layout;
                 if (r.end != counts[r.chunkSlot])
+                {
                     ASSERT_EQ(r.end % 64, 0u) << layout;
+                }
                 covered[r.chunkSlot] = r.end;
             }
             for (size_t s = 0; s < counts.size(); ++s)
@@ -197,7 +199,9 @@ namespace
                 ASSERT_GT(totals[k], 0u) << layout;
                 ASSERT_LE(totals[k], plan.grain) << layout;
                 if (k + 1 < totals.size())
+                {
                     ASSERT_GT(totals[k] + totals[k + 1], plan.grain) << layout;
+                }
             }
             if (total > 0)
             {

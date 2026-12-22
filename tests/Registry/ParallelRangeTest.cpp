@@ -842,11 +842,17 @@ namespace
         {
             const Astra::Entity e = all[i];
             if (Pick(i + 4, 3))
+            {
                 EXPECT_TRUE(reg.Modified<TrackedPos>(e));
+            }
             if (Pick(i + 2, 2) && Pick(i + 5, 3))
+            {
                 EXPECT_TRUE(reg.Modified<SpE>(e));
+            }
             if (Pick(e.GetID() / Astra::UNIVERSAL_PAGE_SLOTS + 6, 2))
+            {
                 EXPECT_TRUE(reg.Modified<Health>(e));
+            }
         }
         reg.AdvanceTick();
         return t - 1;
