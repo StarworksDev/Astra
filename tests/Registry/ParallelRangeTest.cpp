@@ -14,6 +14,7 @@
 #include "../Support/TestWorkerPool.hpp"
 #include "../Support/WorkDistribution.hpp"
 #include "../TestComponents.hpp"
+#include "StorageQueryComponents.hpp"
 
 // Parallel walks cut their work into 64-aligned entity ranges, grouped into items of at
 // most one grain. The chunk-level verdict and stamp run on the calling thread before any
@@ -21,6 +22,8 @@
 namespace
 {
     using namespace Astra::Test;
+    using Astra::Test::StorageQ::SpB;
+    using Astra::Test::StorageQ::SpE;
     using Astra::Testing::MeasureWorkDistribution;
     using Astra::Testing::RecordingScheduler;
     using Astra::Testing::TestWorkerPool;
@@ -386,9 +389,10 @@ namespace
     // than anything populate wrote. `serial` and `parallel` run the walk and collect the
     // visited entities. Compares the visited sets, every chunk's column versions, and
     // IsChanged/IsAdded of every probed type Ts for every entity at the walk tick.
+    // `expectDispatch` false: the shape must run serially (no ParallelFor call).
     template<typename... Ts, typename Populate, typename Serial, typename Parallel>
     void ExpectSerialParallelParity(Populate populate, Serial serial, Parallel parallel, uint32_t workers,
-                                    const Astra::Registry::Config& base = {})
+                                    const Astra::Registry::Config& base = {}, bool expectDispatch = true)
     {
         Astra::Registry::Config serialConfig = base;
         serialConfig.workScheduler = nullptr;
@@ -408,7 +412,10 @@ namespace
         std::vector<Astra::Entity> va, vb;
         serial(a, since, va);
         parallel(b, since, vb);
-        EXPECT_GE(rec->DispatchCount(), 1u) << "the parallel walk did not dispatch";
+        if (expectDispatch)
+            EXPECT_GE(rec->DispatchCount(), 1u) << "the parallel walk did not dispatch";
+        else
+            EXPECT_EQ(rec->DispatchCount(), 0u) << "the walk must run serially";
         EXPECT_FALSE(va.empty());
 
         std::sort(va.begin(), va.end());
@@ -658,5 +665,190 @@ namespace
         const Astra::Tick walk = reg->CurrentTick();
         for (const Astra::Entity e : parallel)
             ASSERT_TRUE(reg->IsChanged<TrackedPos>(e, walk - 1));
+    }
+
+    // ---- Storage path: a Sparse argument, or a Universal member in this registry ----
+
+    // The StorageViewDriver world at `n` entities: Position, Velocity or nothing in turn; PosS
+    // on every 7th entity, SpB on every 11th, SpE on every 5th (disabled on every other holder).
+    std::vector<Astra::Entity> PopulateStorageWorld(Astra::Registry& reg, size_t n)
+    {
+        std::vector<Astra::Entity> all;
+        all.reserve(n);
+        size_t speHolders = 0;
+        for (size_t i = 0; i < n; ++i)
+        {
+            const Astra::Entity e = (i % 3 == 0) ? reg.CreateEntity<Position>()
+                                  : (i % 3 == 1) ? reg.CreateEntity<Velocity>()
+                                                 : reg.CreateEntity();
+            all.push_back(e);
+            if (i % 7 == 0)  (void)reg.AddComponent(e, PosS{float(i), 0.0f, 0.0f});
+            if (i % 11 == 0) (void)reg.AddComponent(e, SpB{int(i)});
+            if (i % 5 == 0)
+            {
+                (void)reg.AddComponent(e, SpE{});
+                if (speHolders++ % 2 == 0)
+                    (void)reg.SetEnabled<SpE>(e, false);
+            }
+        }
+        return all;
+    }
+
+    Astra::Tick PopulateStorage(Astra::Registry& reg, size_t n)
+    {
+        PopulateStorageWorld(reg, n);
+        return reg.AdvanceTick() - 1;
+    }
+
+    // The storage world, then PosS written through Modified<PosS> on every 4th holder.
+    Astra::Tick PopulateSparseWritten(Astra::Registry& reg, size_t n)
+    {
+        const std::vector<Astra::Entity> all = PopulateStorageWorld(reg, n);
+        const Astra::Tick t = reg.AdvanceTick();
+        for (size_t i = 0; i < all.size(); i += 28)
+            EXPECT_TRUE(reg.Modified<PosS>(all[i]));
+        reg.AdvanceTick();
+        return t - 1;
+    }
+
+    // The storage world, then Health (Universal here) written through Modified<Health> on
+    // every 3rd entity.
+    Astra::Tick PopulateHealthWritten(Astra::Registry& reg, size_t n)
+    {
+        const std::vector<Astra::Entity> all = PopulateStorageWorld(reg, n);
+        const Astra::Tick t = reg.AdvanceTick();
+        for (size_t i = 0; i < all.size(); i += 3)
+            EXPECT_TRUE(reg.Modified<Health>(all[i]));
+        reg.AdvanceTick();
+        return t - 1;
+    }
+
+    Astra::Registry::Config UniversalHealth()
+    {
+        Astra::Registry::Config cfg;
+        cfg.AddUniversal<Health>();
+        return cfg;
+    }
+
+    TEST(ParallelRangeParity, SparseArgArchetypeDriven)
+    {
+        ExpectSerialParallelParity<Position, PosS>(
+            [](Astra::Registry& r) { return PopulateStorage(r, kParityEntities); },
+            SerialWalk<Position, PosS>([](Position& p, PosS& s) { p.x += 1.0f; s.y += 1.0f; }),
+            ParallelWalk<Position, PosS>([](Position& p, PosS& s) { p.x += 1.0f; s.y += 1.0f; }), 8);
+    }
+
+    TEST(ParallelRangeParity, SparseNotFilter)
+    {
+        ExpectSerialParallelParity<Position, PosS>(
+            [](Astra::Registry& r) { return PopulateStorage(r, kParityEntities); },
+            SerialWalk<Position, Astra::Not<PosS>>([](Position& p) { p.x += 1.0f; }),
+            ParallelWalk<Position, Astra::Not<PosS>>([](Position& p) { p.x += 1.0f; }), 8);
+    }
+
+    TEST(ParallelRangeParity, SparseAnyGroup)
+    {
+        ExpectSerialParallelParity<Position, PosS, SpB>(
+            [](Astra::Registry& r) { return PopulateStorage(r, kParityEntities); },
+            SerialWalk<Position, Astra::Any<PosS, SpB>>([](Position& p) { p.x += 1.0f; }),
+            ParallelWalk<Position, Astra::Any<PosS, SpB>>([](Position& p) { p.x += 1.0f; }), 8);
+    }
+
+    TEST(ParallelRangeParity, SparseChangedUntracked)
+    {
+        ExpectSerialParallelParity<Position, PosS>(
+            [](Astra::Registry& r) { return PopulateSparseWritten(r, kParityEntities); },
+            SerialWalk<Position, PosS, Astra::Changed<PosS>>([](Position& p, PosS& s) { p.x += 1.0f; s.y += 1.0f; }),
+            ParallelWalk<Position, PosS, Astra::Changed<PosS>>([](Position& p, PosS& s) { p.x += 1.0f; s.y += 1.0f; }), 8);
+    }
+
+    TEST(ParallelRangeParity, UniversalMemberYielded)
+    {
+        ExpectSerialParallelParity<Position, Health>(
+            [](Astra::Registry& r) { return PopulateStorage(r, kParityEntities); },
+            SerialWalk<Position, Health>([](Position& p, Health& h) { p.x += 1.0f; h.current += 1; }),
+            ParallelWalk<Position, Health>([](Position& p, Health& h) { p.x += 1.0f; h.current += 1; }), 8,
+            UniversalHealth());
+    }
+
+    TEST(ParallelRangeParity, UniversalFilterOnly)
+    {
+        ExpectSerialParallelParity<Position, Health>(
+            [](Astra::Registry& r) { return PopulateStorage(r, kParityEntities); },
+            SerialWalk<Position, Astra::With<Health>>([](Position& p) { p.x += 1.0f; }),
+            ParallelWalk<Position, Astra::With<Health>>([](Position& p) { p.x += 1.0f; }), 8,
+            UniversalHealth());
+    }
+
+    TEST(ParallelRangeParity, SparseEnableable)
+    {
+        ExpectSerialParallelParity<Position, SpE>(
+            [](Astra::Registry& r) { return PopulateStorage(r, kParityEntities); },
+            SerialWalk<Position, SpE>([](Position& p, SpE& s) { p.x += 1.0f; s.v += 1.0f; }),
+            ParallelWalk<Position, SpE>([](Position& p, SpE& s) { p.x += 1.0f; s.v += 1.0f; }), 8);
+    }
+
+    TEST(ParallelRangeParity, UniversalChangedAndYieldedMutable)
+    {
+        ExpectSerialParallelParity<Position, Health>(
+            [](Astra::Registry& r) { return PopulateHealthWritten(r, kParityEntities); },
+            SerialWalk<Position, Health, Astra::Changed<Health>>([](Position& p, Health& h) { p.x += 1.0f; h.current += 1; }),
+            ParallelWalk<Position, Health, Astra::Changed<Health>>([](Position& p, Health& h) { p.x += 1.0f; h.current += 1; }), 8,
+            UniversalHealth(), /*expectDispatch=*/false);
+    }
+
+    TEST(ParallelRange, StorageLargestUnitIsAtMostOneGrain)
+    {
+        auto rec = std::make_shared<RecordingScheduler>(8);
+        auto reg = MakeRegistry(rec);
+        PopulateStorageWorld(*reg, 100000);
+        auto view = reg->CreateView<Position, PosS>();
+        const size_t slots = reg->CreateView<Position>().Size();   // every Position chunk holds some PosS
+
+        const size_t matching = view.Size();
+        const auto d = MeasureWorkDistribution(view, *rec);
+        ASSERT_FALSE(d.overflow);
+        EXPECT_EQ(d.total, matching);
+        EXPECT_GE(d.units, 2u);
+        EXPECT_LE(d.maxUnit, Astra::Detail::ParallelGrain(slots, 8));
+    }
+
+    TEST(ParallelRange, RealPoolUniversalWritesAreRaceFree)
+    {
+        Astra::Registry::Config cfg = UniversalHealth();
+        cfg.workScheduler = std::make_shared<TestWorkerPool>(4);
+        Astra::Registry reg(cfg);
+        const std::vector<Astra::Entity> all = PopulateStorageWorld(reg, 100000);
+        const Astra::Tick t = reg.AdvanceTick();
+        reg.CreateView<Position, Health>().ParallelForEach([](Position& p, Health& h) { p.x = 1.0f; h.current = 7; });
+        for (size_t i = 0; i < all.size(); i += 3)
+        {
+            ASSERT_EQ(std::as_const(reg).GetComponent<Health>(all[i])->current, 7) << i;
+            ASSERT_TRUE(reg.IsChanged<Health>(all[i], t - 1)) << i;
+        }
+    }
+
+    TEST(ParallelRange, UniversalChangedMutableShapeRunsSerially)
+    {
+        auto rec = std::make_shared<RecordingScheduler>(8);
+        Astra::Registry::Config cfg = UniversalHealth();
+        cfg.workScheduler = rec;
+        Astra::Registry reg(cfg);
+        const Astra::Tick since = PopulateHealthWritten(reg, 100000);
+        auto view = reg.CreateView<Position, Health, Astra::Changed<Health>>();
+
+        size_t visits = 0;
+        view.Since(since).ParallelForEach([&](Position&, Health&) { ++visits; });
+        EXPECT_EQ(rec->DispatchCount(), 0u);
+        EXPECT_GT(visits, 0u);
+
+        std::vector<uint32_t> factoryCalls;
+        const size_t n = view.ParallelForEachWithContext(since,
+            [&](uint32_t w) { factoryCalls.push_back(w); return w; },
+            [](Astra::Entity, Position&, Health&, uint32_t) {});
+        EXPECT_EQ(rec->DispatchCount(), 0u);
+        EXPECT_EQ(n, 1u);
+        ASSERT_EQ(factoryCalls.size(), 1u);
+        EXPECT_EQ(factoryCalls[0], 0u);
     }
 }

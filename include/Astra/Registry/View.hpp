@@ -122,15 +122,6 @@ namespace Astra
         using NamedRequiredTypes = decltype(std::tuple_cat(
             std::declval<RequiredTypes>(), std::declval<WithTypes>()));
 
-        // Parallel execution thresholds - based on empirical testing
-        static constexpr size_t AVG_ENTITIES_PER_CHUNK = 256;                           // Typical for 16KB chunks with ~50 byte entities
-        static constexpr size_t MIN_CHUNKS_PER_THREAD = 4;                              // Each thread should process at least 4 chunks (64KB)
-        static constexpr size_t MIN_CHUNKS_FOR_PARALLEL = MIN_CHUNKS_PER_THREAD * 2;    // Need enough for at least 2 threads
-
-        // Derive entity thresholds from chunk-based values
-        static constexpr size_t MIN_ENTITIES_QUICK_CHECK = AVG_ENTITIES_PER_CHUNK / 2;  // Less than half a chunk = definitely sequential
-        static constexpr size_t MIN_ENTITIES_FOR_PARALLEL = MIN_CHUNKS_FOR_PARALLEL * AVG_ENTITIES_PER_CHUNK / 2;  // ~4 chunks worth
-
     public:
         explicit View(std::shared_ptr<ArchetypeManager> manager,
                       std::shared_ptr<IWorkScheduler> scheduler = nullptr) :
@@ -290,81 +281,32 @@ namespace Astra
                 quickCount += archetype->GetEntityCount();
             }
 
-            if constexpr (!HasSparseArg)
-            {
-                if (!m_anyUniversal)
-                {
-                    // Entity ranges. Serial (the stamped ForEach walk, before any planning, so
-                    // no chunk is stamped twice) without a scheduler, with one worker, or
-                    // below kParallelMinEntities.
-                    const uint32_t workers = m_scheduler ? m_scheduler->WorkerCount() : 0;
-                    if (workers <= 1 || quickCount < Detail::kParallelMinEntities)
-                        return ForEachSince(since, adapted);
-
-                    const Tick now = m_archetypeManager->CurrentTick();
-                    ParallelWork work;
-                    PlanParallelWork(now, since, workers, work);
-                    const size_t items = work.plan.ItemCount();
-                    if (items < 2)
-                    {
-                        for (size_t w = 0; w < items; ++w)
-                            RunParallelItem<false>(work, w, adapted, now, since);
-                        return;
-                    }
-                    // Items are already sized: minBatch 1, so the scheduler does not group them again.
-                    m_scheduler->ParallelFor(items, 1,
-                        [&](size_t begin, size_t end, uint32_t /*worker*/)
-                        {
-                            for (size_t w = begin; w < end; ++w)
-                                RunParallelItem<true>(work, w, adapted, now, since);
-                        });
-                    return;
-                }
-            }
-
-            if (quickCount < MIN_ENTITIES_QUICK_CHECK)
-            {
-                return ForEachSince(since, adapted);
-            }
-
-            // No scheduler injected: Astra spawns no threads — run sequentially inline.
-            if (!m_scheduler)
+            // One view shape must run serially: see RunsSeriallyOnly.
+            if (RunsSeriallyOnly())
                 return ForEachSince(since, adapted);
 
-            std::vector<std::pair<Archetype*, size_t>> chunkWork;
-            // Better estimation based on typical entities per 16KB chunk
-            size_t estimatedChunks = (quickCount / AVG_ENTITIES_PER_CHUNK) + m_archetypes.size();
-            chunkWork.reserve(estimatedChunks);
-            size_t totalMatchingEntities = 0;
-            
-            for (Archetype* archetype : m_archetypes)
-            {
-                size_t chunkCount = archetype->GetChunkCount();
-                for (size_t i = 0; i < chunkCount; ++i)
-                {
-                    size_t chunkEntityCount = archetype->GetChunkEntityCount(i);
-                    if (chunkEntityCount > 0)
-                    {
-                        chunkWork.emplace_back(archetype, i);
-                        totalMatchingEntities += chunkEntityCount;
-                    }
-                }
-            }
-            
-            // Fall back to sequential for tiny workloads
-            if (chunkWork.empty() || totalMatchingEntities < MIN_ENTITIES_FOR_PARALLEL || chunkWork.size() < MIN_CHUNKS_FOR_PARALLEL)
-            {
+            // Entity ranges. Serial (the stamped ForEach walk, before any planning, so no chunk
+            // is stamped twice) without a scheduler, with one worker, or below kParallelMinEntities.
+            const uint32_t workers = m_scheduler ? m_scheduler->WorkerCount() : 0;
+            if (workers <= 1 || quickCount < Detail::kParallelMinEntities)
                 return ForEachSince(since, adapted);
-            }
 
-            m_scheduler->ParallelFor(chunkWork.size(), MIN_CHUNKS_PER_THREAD,
+            const Tick now = m_archetypeManager->CurrentTick();
+            ParallelWork work;
+            PlanParallelWork(now, since, workers, work);
+            const size_t items = work.plan.ItemCount();
+            if (items < 2)
+            {
+                for (size_t w = 0; w < items; ++w)
+                    RunParallelItem<false>(work, w, adapted, now, since);
+                return;
+            }
+            // Items are already sized: minBatch 1, so the scheduler does not group them again.
+            m_scheduler->ParallelFor(items, 1,
                 [&](size_t begin, size_t end, uint32_t /*worker*/)
                 {
                     for (size_t w = begin; w < end; ++w)
-                    {
-                        auto [archetype, chunkIndex] = chunkWork[w];
-                        ParallelForEachChunkImpl(archetype, chunkIndex, adapted, since, RequiredTypes{}, OptionalTypes{});
-                    }
+                        RunParallelItem<true>(work, w, adapted, now, since);
                 });
         }
 
@@ -489,112 +431,52 @@ namespace Astra
                 quickCount += archetype->GetEntityCount();
             }
 
-            if constexpr (!HasSparseArg)
+            // The serial-only shape (see RunsSeriallyOnly): one sub-context, the serial walk.
+            if (RunsSeriallyOnly())
             {
-                if (!m_anyUniversal)
+                auto sub = factory(0u);
+                auto wrapped = [&body, &sub](Astra::Entity e, auto&&... comps)
                 {
-                    // Entity ranges. The plan is always built (one worker without a scheduler),
-                    // so the inline path and the dispatch path walk the same items.
-                    const uint32_t schedulerWorkers = m_scheduler ? m_scheduler->WorkerCount() : 1;
-                    const uint32_t workers = schedulerWorkers == 0 ? 1 : schedulerWorkers;
-                    const Tick now = m_archetypeManager->CurrentTick();
-                    ParallelWork work;
-                    PlanParallelWork(now, since, workers, work);
-                    const size_t items = work.plan.ItemCount();
-
-                    // `par`: the item runs on a worker beside others (shared locations take
-                    // their relaxed-atomic arm), or inline on the calling thread.
-                    auto runItem = [&](size_t w, auto par)
-                    {
-                        auto sub = factory(static_cast<uint32_t>(w));
-                        auto wrapped = [&body, &sub](Astra::Entity e, auto&&... comps)
-                        {
-                            body(e, std::forward<decltype(comps)>(comps)..., sub);
-                        };
-                        RunParallelItem<decltype(par)::value>(work, w, wrapped, now, since);
-                    };
-
-                    if (workers <= 1 || quickCount < Detail::kParallelMinEntities || items < 2)
-                    {
-                        for (size_t w = 0; w < items; ++w)
-                            runItem(w, std::false_type{});
-                        return items;
-                    }
-                    m_scheduler->ParallelFor(items, 1,
-                        [&](size_t begin, size_t end, uint32_t /*worker*/)
-                        {
-                            for (size_t w = begin; w < end; ++w)
-                                runItem(w, std::true_type{});
-                        });
-                    return items;
-                }
+                    body(e, std::forward<decltype(comps)>(comps)..., sub);
+                };
+                ForEachSince(since, wrapped);
+                return 1;
             }
 
-            // Build the chunk work list unconditionally (see method doc): both
-            // the parallel-dispatch and the inline fallback path need it, and
-            // the per-archetype chunk index it carries.
-            std::vector<std::pair<Archetype*, size_t>> chunkWork;
-            size_t estimatedChunks = (quickCount / AVG_ENTITIES_PER_CHUNK) + m_archetypes.size();
-            chunkWork.reserve(estimatedChunks);
-            size_t totalMatchingEntities = 0;
+            // Entity ranges. The plan is always built (one worker without a scheduler), so the
+            // inline path and the dispatch path walk the same items.
+            const uint32_t schedulerWorkers = m_scheduler ? m_scheduler->WorkerCount() : 1;
+            const uint32_t workers = schedulerWorkers == 0 ? 1 : schedulerWorkers;
+            const Tick now = m_archetypeManager->CurrentTick();
+            ParallelWork work;
+            PlanParallelWork(now, since, workers, work);
+            const size_t items = work.plan.ItemCount();
 
-            for (Archetype* archetype : m_archetypes)
+            // `par`: the item runs on a worker beside others (shared locations take their
+            // relaxed-atomic arm), or inline on the calling thread.
+            auto runItem = [&](size_t w, auto par)
             {
-                size_t chunkCount = archetype->GetChunkCount();
-                for (size_t i = 0; i < chunkCount; ++i)
-                {
-                    size_t chunkEntityCount = archetype->GetChunkEntityCount(i);
-                    if (chunkEntityCount > 0)
-                    {
-                        chunkWork.emplace_back(archetype, i);
-                        totalMatchingEntities += chunkEntityCount;
-                    }
-                }
-            }
-
-            if (chunkWork.empty()) ASTRA_UNLIKELY
-                return 0;
-
-            // Per-chunk work, shared by the scheduler-dispatch and inline paths
-            // so they can't drift. `w` is the FLAT chunkWork index -- the
-            // iterationIndex stamped into the sub-context; chunkWork[w].second is
-            // the per-archetype chunk index selecting the actual chunk.
-            auto runChunk = [&](size_t w)
-            {
-                auto [archetype, chunkIndex] = chunkWork[w];
                 auto sub = factory(static_cast<uint32_t>(w));
                 auto wrapped = [&body, &sub](Astra::Entity e, auto&&... comps)
                 {
                     body(e, std::forward<decltype(comps)>(comps)..., sub);
                 };
-                ParallelForEachChunkImpl(archetype, chunkIndex, wrapped, since, RequiredTypes{}, OptionalTypes{});
+                RunParallelItem<decltype(par)::value>(work, w, wrapped, now, since);
             };
 
-            // No scheduler, or workload below the parallel thresholds: walk every
-            // chunk inline, in flat order -- deterministic, no thread fan-out.
-            // (This archetype-driven inline path still runs ParallelForEachChunkImpl, i.e. Par=true
-            // atomics on one thread: harmless. Only the sparse-driven inline path uses Par=false.)
-            if (!m_scheduler ||
-                quickCount < MIN_ENTITIES_QUICK_CHECK ||
-                totalMatchingEntities < MIN_ENTITIES_FOR_PARALLEL ||
-                chunkWork.size() < MIN_CHUNKS_FOR_PARALLEL)
+            if (workers <= 1 || quickCount < Detail::kParallelMinEntities || items < 2)
             {
-                for (size_t w = 0; w < chunkWork.size(); ++w)
-                {
-                    runChunk(w);
-                }
-                return chunkWork.size();
+                for (size_t w = 0; w < items; ++w)
+                    runItem(w, std::false_type{});
+                return items;
             }
-
-            m_scheduler->ParallelFor(chunkWork.size(), MIN_CHUNKS_PER_THREAD,
+            m_scheduler->ParallelFor(items, 1,
                 [&](size_t begin, size_t end, uint32_t /*worker*/)
                 {
                     for (size_t w = begin; w < end; ++w)
-                    {
-                        runChunk(w);
-                    }
+                        runItem(w, std::true_type{});
                 });
-            return chunkWork.size();
+            return items;
         }
 
     public:
@@ -1297,96 +1179,6 @@ namespace Astra
                 InvokeEntityCallback<Stamp>(entities, requiredPtrs, optionalPtrs, count, std::forward<Func>(func), std::make_index_sequence<sizeof...(RequiredTs)>{}, std::make_index_sequence<sizeof...(OptionalTs)>{},
                                             reqTicks, optTicks, now);
             }
-        }
-
-        template<typename Func, typename... Required, typename... Optional>
-        ASTRA_FORCEINLINE void ParallelForEachChunkImpl(Archetype* archetype, size_t chunkIndex, Func&& func, Tick since, std::tuple<Required...>, std::tuple<Optional...>)
-        {
-            if constexpr (!HasChunkFilter)
-            {
-                // Pre-existing chunk walk (invariant 1) plus the coarse change-
-                // detection stamp of every non-const yielded column for this chunk.
-                // A tracked non-const yield (Mut<T>) takes the view-owned loop.
-                if (m_anyUniversal) ASTRA_UNLIKELY
-                {
-                    // A Universal member has no chunk column: route the one chunk through
-                    // the storage walk. Workers on different chunks can share a Universal
-                    // page and a coarse version slot, hence Par=true (relaxed atomic_ref).
-                    const auto& uchunks = archetype->GetChunks();
-                    if (chunkIndex < uchunks.size())
-                        VisitChunkStorage<true, true>(archetype, uchunks[chunkIndex].get(), func, m_archetypeManager->CurrentTick(), since,
-                                                std::make_index_sequence<sizeof...(Required)>{},
-                                                std::make_index_sequence<sizeof...(Optional)>{});
-                    return;
-                }
-                (void)since;
-                if constexpr (sizeof...(Optional) == 0 && !HasTrackedYield)
-                {
-                    archetype->ForEachChunkStamped<Required...>(chunkIndex, std::forward<Func>(func));
-                }
-                else
-                {
-                    ParallelForEachChunkWithOptional<Required..., Optional...>(archetype, chunkIndex, std::forward<Func>(func), std::make_index_sequence<sizeof...(Required)>{}, std::make_index_sequence<sizeof...(Optional)>{});
-                }
-            }
-            else
-            {
-                // Same per-chunk three-tier filter as the serial path; partitioning
-                // (which chunk this worker got) is unchanged.
-                const auto& chunks = archetype->GetChunks();
-                if (chunkIndex >= chunks.size()) ASTRA_UNLIKELY
-                    return;
-                VisitChunkFiltered<true, true>(archetype, chunks[chunkIndex].get(), func, m_archetypeManager->CurrentTick(), since,
-                                         std::make_index_sequence<sizeof...(Required)>{},
-                                         std::make_index_sequence<sizeof...(Optional)>{});
-            }
-        }
-        
-        template<typename... Components, typename Func, size_t... RequiredTs, size_t... OptionalTs>
-        ASTRA_FORCEINLINE void ParallelForEachChunkWithOptional(Archetype* archetype, size_t chunkIndex, Func&& func, std::index_sequence<RequiredTs...>, std::index_sequence<OptionalTs...>)
-        {
-            constexpr size_t OptionalCount = sizeof...(OptionalTs);
-            std::array<bool, OptionalCount> hasOptional =
-            {
-                archetype->HasComponent<std::tuple_element_t<OptionalTs, OptionalTypes>>()...
-            };
-            
-            const auto& chunks = archetype->GetChunks();
-            if (chunkIndex >= chunks.size()) ASTRA_UNLIKELY
-                return;
-
-            auto& chunk = chunks[chunkIndex];
-            size_t count = chunk->GetCount();
-            if (count == 0) ASTRA_UNLIKELY
-                return;
-
-            // One tick read per chunk: the coarse stamp and the Mut<T> marks agree.
-            [[maybe_unused]] const Tick now = m_archetypeManager->CurrentTick();
-            [[maybe_unused]] const auto& cm = archetype->GetColumnMeta();
-
-            StampChunkForYields(chunk.get(), cm, hasOptional, now,
-                                std::index_sequence<RequiredTs...>{}, std::index_sequence<OptionalTs...>{});
-
-            std::tuple<std::tuple_element_t<RequiredTs, RequiredTypes>*...> requiredPtrs =
-            {
-                chunk->GetComponentArray<std::tuple_element_t<RequiredTs, RequiredTypes>>()...
-            };
-            std::tuple<std::tuple_element_t<OptionalTs, OptionalTypes>*...> optionalPtrs =
-            {
-                (hasOptional[OptionalTs] ? chunk->GetComponentArray<std::tuple_element_t<OptionalTs, OptionalTypes>>() : nullptr)...
-            };
-
-            // Tick columns for Mut<T> / optional marks (tracked yields only).
-            [[maybe_unused]] EntityTicks* reqTicks[sizeof...(RequiredTs) == 0 ? 1 : sizeof...(RequiredTs)] = {};
-            [[maybe_unused]] EntityTicks* optTicks[sizeof...(OptionalTs) == 0 ? 1 : sizeof...(OptionalTs)] = {};
-            if constexpr (HasTrackedYield)
-                ResolveTrackedTicks(chunk.get(), cm, hasOptional, reqTicks, optTicks,
-                                    std::index_sequence<RequiredTs...>{}, std::index_sequence<OptionalTs...>{});
-
-            const auto& entities = chunk->GetEntities();
-
-            InvokeEntityCallback<true>(entities, requiredPtrs, optionalPtrs, count, std::forward<Func>(func), std::make_index_sequence<sizeof...(RequiredTs)>{}, std::make_index_sequence<sizeof...(OptionalTs)>{},
-                                       reqTicks, optTicks, now);
         }
 
         // Empty (tag) required components have no storage, so
@@ -2231,7 +2023,7 @@ namespace Astra
         void ParallelSparseDriven(SparseSet* set, Func& adapted, Tick since)
         {
             const size_t n = set->Size();
-            if (!m_scheduler || n < MIN_ENTITIES_FOR_PARALLEL)
+            if (!m_scheduler || n < Detail::kParallelMinEntities)
             {
                 ForEachSince(since, adapted);
                 return;
@@ -2256,7 +2048,7 @@ namespace Astra
                 return 0;
             const size_t items = (n + SPARSE_WORK_ITEM - 1) / SPARSE_WORK_ITEM;
             const Tick now = m_archetypeManager->CurrentTick();
-            const bool dispatch = m_scheduler && n >= MIN_ENTITIES_FOR_PARALLEL && items >= 2;
+            const bool dispatch = m_scheduler && n >= Detail::kParallelMinEntities && items >= 2;
             auto runItem = [&](size_t w)
             {
                 auto sub = factory(static_cast<uint32_t>(w));
@@ -2338,11 +2130,27 @@ namespace Astra
             if (count == 0)
                 return false;
             const ArchetypeColumnMeta& cm = archetype->GetColumnMeta();
+            if (UsesStoragePath())
+            {
+                // The order BeginStorageChunk uses: the change reject before the stamp, then
+                // every per-chunk constraint, then the visit stamp.
+                if constexpr (HasChangeFilter)
+                {
+                    if (!ChangeChunkPassesStorage<false>(chunk, cm, since))
+                        return false;
+                }
+                scratch.nExclude = 0;   // BuildChunkFilter appends
+                scratch.nRequire = 0;
+                if (!BuildChunkFilter(archetype, chunk, count, scratch))
+                    return false;
+                StampVisit<false>(chunk, cm, now,
+                                  std::make_index_sequence<std::tuple_size_v<RequiredTypes>>{},
+                                  std::make_index_sequence<NOpt>{});
+                return true;
+            }
             if constexpr (HasSparseArg)
             {
-                static_assert(NOpt == ~size_t{0},
-                    "ChunkVerdictAndStamp: a view with a Sparse argument is walked by the chunk-list dispatch");
-                return false;
+                return false;   // UsesStoragePath() is always true here
             }
             else
             {
@@ -2423,28 +2231,41 @@ namespace Astra
                                                 [[maybe_unused]] Tick now, [[maybe_unused]] Tick since,
                                                 std::tuple<Required...>, std::tuple<Optional...>)
         {
+            // The dispatch of VisitChunkFiltered: a Sparse argument takes the inline storage walk
+            // (its hot path), a Universal member the split one, every other view a Table walk.
+            constexpr auto reqSeq = std::make_index_sequence<sizeof...(Required)>{};
+            constexpr auto optSeq = std::make_index_sequence<sizeof...(Optional)>{};
             if constexpr (HasSparseArg)
-            {
-                static_assert(sizeof(Func) == 0,
-                    "RunParallelRange: a view with a Sparse argument is walked by the chunk-list dispatch");
-            }
-            else if constexpr (!HasChunkFilter)
-            {
-                if constexpr (sizeof...(Optional) == 0 && !HasTrackedYield)
-                    archetype->template ForEachRange<Required...>(chunkIndex, begin, end, func);
-                else
-                    RangeWithOptional(archetype, chunkIndex, begin, end, func, now,
-                                      std::make_index_sequence<sizeof...(Required)>{},
-                                      std::make_index_sequence<sizeof...(Optional)>{});
-            }
-            else
             {
                 const auto& chunks = archetype->GetChunks();
                 if (chunkIndex >= chunks.size()) ASTRA_UNLIKELY
                     return;
-                VisitRangeTable(archetype, chunks[chunkIndex].get(), begin, end, func, now, since,
-                                std::make_index_sequence<sizeof...(Required)>{},
-                                std::make_index_sequence<sizeof...(Optional)>{});
+                VisitRangeStorageInline<Par>(archetype, chunks[chunkIndex].get(), begin, end, func, now, since, reqSeq, optSeq);
+            }
+            else
+            {
+                if (m_anyUniversal) ASTRA_UNLIKELY
+                {
+                    const auto& chunks = archetype->GetChunks();
+                    if (chunkIndex >= chunks.size()) ASTRA_UNLIKELY
+                        return;
+                    VisitRangeStorage<Par>(archetype, chunks[chunkIndex].get(), begin, end, func, now, since, reqSeq, optSeq);
+                    return;
+                }
+                if constexpr (!HasChunkFilter)
+                {
+                    if constexpr (sizeof...(Optional) == 0 && !HasTrackedYield)
+                        archetype->template ForEachRange<Required...>(chunkIndex, begin, end, func);
+                    else
+                        RangeWithOptional(archetype, chunkIndex, begin, end, func, now, reqSeq, optSeq);
+                }
+                else
+                {
+                    const auto& chunks = archetype->GetChunks();
+                    if (chunkIndex >= chunks.size()) ASTRA_UNLIKELY
+                        return;
+                    VisitRangeTable(archetype, chunks[chunkIndex].get(), begin, end, func, now, since, reqSeq, optSeq);
+                }
             }
         }
 
@@ -3223,6 +3044,219 @@ namespace Astra
                 for (size_t i = begin; i < end; ++i)
                     InvokeStorageEntity<Stamp, Par>(w.entities[i], i, w.req, w.opt, func, now, reqSeq, optSeq);
             }
+        }
+
+        // ---- The storage-path range walk (phase 2 of a parallel walk) ----
+        // BeginStorageChunk / NextStorageEntity / VisitChunkStorage(Inline) over the slots
+        // [lo, hi) of a chunk phase 1 already decided and stamped: no change reject, no
+        // StampVisit. Split the same way, so no out-of-line function receives the user's functor.
+
+        // Per-entity change tier of one term over the slots [lo, lo + n): local bit i of
+        // `excluded` is slot lo + i. Reads only the range's own entities.
+        template<bool UseAdded, bool Par, typename T>
+        void ExcludeNotNewerStorageRange([[maybe_unused]] ArchetypeChunk* chunk, [[maybe_unused]] const ArchetypeColumnMeta& cm,
+                                         [[maybe_unused]] size_t lo, [[maybe_unused]] size_t n, [[maybe_unused]] Tick since,
+                                         [[maybe_unused]] uint64_t* excluded, [[maybe_unused]] bool& anyExcluded) const
+        {
+            using Bare = std::remove_const_t<T>;
+            const Entity* es = chunk->GetEntities().data() + lo;
+            switch (m_kinds[PlanIndex<Bare>])
+            {
+            case StorageKind::Table:
+                if constexpr (IsChangeTrackedV<Bare>)
+                    ExcludeNotNewer<UseAdded>(chunk->GetTicks(cm.idToColumn[TypeID<Bare>::Value()]) + lo, n, since, excluded, anyExcluded);
+                break;
+            case StorageKind::Sparse:
+                if constexpr (IsChangeTrackedV<Bare>)
+                {
+                    const SparseSet* set = m_stores[PlanIndex<Bare>].sparse;
+                    for (size_t i = 0; i < n; ++i)
+                    {
+                        const EntityTicks* t = set ? set->Ticks(es[i]) : nullptr;
+                        const bool fails = !t || !IsNewer(UseAdded ? t->added : t->changed, since);
+                        excluded[i >> 6] |= static_cast<uint64_t>(fails) << (i & 63);
+                        anyExcluded |= fails;
+                    }
+                }
+                break;
+            case StorageKind::Universal:
+            {
+                const UniversalColumn* col = m_stores[PlanIndex<Bare>].universal;
+                for (size_t i = 0; i < n; ++i)
+                {
+                    const Tick t = col ? (UseAdded ? col->template AddedTick<Par>(es[i]) : col->template ChangedTick<Par>(es[i])) : Tick{0};
+                    const bool fails = !IsNewer(t, since);
+                    excluded[i >> 6] |= static_cast<uint64_t>(fails) << (i & 63);
+                    anyExcluded |= fails;
+                }
+                break;
+            }
+            }
+        }
+        template<bool UseAdded, bool Par, typename... Ts>
+        void BuildChangeExcludedStorageRange([[maybe_unused]] ArchetypeChunk* chunk, [[maybe_unused]] const ArchetypeColumnMeta& cm,
+                                             [[maybe_unused]] size_t lo, [[maybe_unused]] size_t n, [[maybe_unused]] Tick since,
+                                             [[maybe_unused]] uint64_t* excluded, [[maybe_unused]] bool& anyExcluded, std::tuple<Ts...>*) const
+        {
+            (ExcludeNotNewerStorageRange<UseAdded, Par, Ts>(chunk, cm, lo, n, since, excluded, anyExcluded), ...);
+        }
+
+        // StorageChunkWalk over a range: the cursor yields indices local to [lo, hi), and the
+        // walk adds `lo` back. f.changeExcluded holds this range's own change-exclude words,
+        // indexed from 0. The cursor points into `f`, so the walk never moves once begun.
+        struct StorageRangeWalk : StorageChunkWalk
+        {
+            size_t lo = 0;
+        };
+
+        // Out of line, before the first entity of the range: the chunk's match words (rebuilt
+        // with the phase-1 code, then every word pointer offset by lo / 64 whole words, exact
+        // because lo is a multiple of 64), the range's change-exclude words and the fetchers.
+        // False when the range is empty.
+        template<bool Par, size_t... ReqIs, size_t... OptIs>
+        ASTRA_NOINLINE bool BeginStorageRange(Archetype* archetype, ArchetypeChunk* chunk, size_t lo, size_t hi,
+                                              [[maybe_unused]] Tick now, [[maybe_unused]] Tick since, StorageRangeWalk& w,
+                                              std::index_sequence<ReqIs...>, std::index_sequence<OptIs...>)
+        {
+            const size_t count = chunk->GetCount();
+            if (hi > count)
+                hi = count;
+            if (lo >= hi)
+                return false;
+            ASTRA_ASSERT(lo % Detail::kParallelAlign == 0, "View: a range inside a chunk must start on a 64-slot boundary");
+            const ArchetypeColumnMeta& cm = archetype->GetColumnMeta();
+
+            ChunkFilter& f = w.f;
+            const bool pass = BuildChunkFilter(archetype, chunk, count, f);
+            ASTRA_ASSERT(pass,
+                "View::ParallelForEach: a chunk chosen before the walk no longer passes the view's filter. A parallel body "
+                "must not change enabled state or structure: record SetEnabled and structural changes into "
+                "sub.Commands() or a CommandBuffer and apply them after the walk.");
+            if (!pass) ASTRA_UNLIKELY
+                return false;
+            const size_t wordOffset = lo >> 6;
+            for (size_t k = 0; k < f.nExclude; ++k)
+                f.exclude[k] += wordOffset;
+            for (size_t k = 0; k < f.nRequire; ++k)
+                f.require[k] += wordOffset;
+
+            const size_t n = hi - lo;
+            if constexpr (HasChangeFilter)
+            {
+                f.changeExcluded.assign((n + 63) >> 6, 0ull);
+                bool anyExcluded = false;
+                BuildChangeExcludedStorageRange<false, Par>(chunk, cm, lo, n, since, f.changeExcluded.data(), anyExcluded, static_cast<ChangedTypes*>(nullptr));
+                BuildChangeExcludedStorageRange<true , Par>(chunk, cm, lo, n, since, f.changeExcluded.data(), anyExcluded, static_cast<AddedTypes*>(nullptr));
+                if (anyExcluded)
+                {
+                    ASTRA_ASSERT(f.nExclude < MaxWordSets, "View::ChunkFilter: exclude word-set capacity exceeded");
+                    f.exclude[f.nExclude++] = f.changeExcluded.data();
+                }
+            }
+
+            w.req = { MakeFetch<std::tuple_element_t<ReqIs, RequiredTypes>>(chunk, cm, m_stores)... };
+            w.opt = { MakeFetch<std::tuple_element_t<OptIs, OptionalTypes>>(chunk, cm, m_stores)... };
+            w.entities = chunk->GetEntities().data();
+            w.runs = Detail::MatchingRunCursor(f.exclude, f.nExclude, f.require, f.nRequire, n);
+            w.lo = lo;
+            w.next = 0;
+            w.end = 0;
+            return true;
+        }
+
+        // Out of line, per entity: NextStorageEntity with the cursor's local runs shifted by lo.
+        template<bool Par, size_t... ReqIs, size_t... OptIs>
+        ASTRA_NOINLINE bool NextStorageRangeEntity(StorageRangeWalk& w, StorageEntitySlot& s, [[maybe_unused]] Tick now,
+                                                   std::index_sequence<ReqIs...> reqSeq, std::index_sequence<OptIs...> optSeq)
+        {
+            for (;;)
+            {
+                if (w.next >= w.end)
+                {
+                    size_t begin = 0;
+                    size_t end = 0;
+                    if (!w.runs.Next(begin, end))
+                        return false;
+                    w.next = w.lo + begin;
+                    w.end = w.lo + end;
+                    continue;
+                }
+                const size_t i = w.next++;
+                const Entity e = w.entities[i];
+                if (!FetchAndStampEntity<true, Par>(e, i, w.req, w.opt, now, s.rp, s.op, reqSeq, optSeq))
+                    continue;
+                s.e = e;
+                s.i = i;
+                return true;
+            }
+        }
+
+        // Range form of VisitChunkStorage (a Table-only view with a Universal member).
+        template<bool Par, typename Func, size_t... ReqIs, size_t... OptIs>
+        ASTRA_FORCEINLINE void VisitRangeStorage(Archetype* archetype, ArchetypeChunk* chunk, size_t lo, size_t hi, Func& func,
+                                                 Tick now, Tick since,
+                                                 std::index_sequence<ReqIs...> reqSeq, std::index_sequence<OptIs...> optSeq)
+        {
+            StorageRangeWalk w;
+            if (!BeginStorageRange<Par>(archetype, chunk, lo, hi, now, since, w, reqSeq, optSeq))
+                return;
+            StorageEntitySlot s;
+            while (NextStorageRangeEntity<Par>(w, s, now, reqSeq, optSeq))
+            {
+                std::tuple<typename YieldType<std::tuple_element_t<ReqIs, RequiredTypes>>::type...> y{
+                    MakeStorageYield<ReqIs>(std::get<ReqIs>(w.req), std::get<ReqIs>(s.rp), s.e, s.i, now)... };
+                func(s.e, std::get<ReqIs>(y)..., static_cast<std::tuple_element_t<OptIs, OptionalTypes>*>(std::get<OptIs>(s.op))...);
+            }
+        }
+
+        // Range form of VisitChunkStorageInline (a view with a Sparse argument).
+        template<bool Par, typename Func, size_t... ReqIs, size_t... OptIs>
+        ASTRA_FORCEINLINE void VisitRangeStorageInline(Archetype* archetype, ArchetypeChunk* chunk, size_t lo, size_t hi, Func& func,
+                                                       Tick now, Tick since,
+                                                       std::index_sequence<ReqIs...> reqSeq, std::index_sequence<OptIs...> optSeq)
+        {
+            static_assert(HasSparseArg, "View: the inline storage range walk is for Sparse-argument views only (see VisitRangeStorage)");
+            StorageRangeWalk w;
+            if (!BeginStorageRange<Par>(archetype, chunk, lo, hi, now, since, w, reqSeq, optSeq))
+                return;
+            size_t begin = 0;
+            size_t end = 0;
+            while (w.runs.Next(begin, end))
+            {
+                for (size_t i = w.lo + begin; i < w.lo + end; ++i)
+                    InvokeStorageEntity<true, Par>(w.entities[i], i, w.req, w.opt, func, now, reqSeq, optSeq);
+            }
+        }
+
+        // ---- The one view shape a parallel walk runs serially ----
+        // An untracked type U that this registry declares Universal, named in a Changed<U> or
+        // Added<U> term and yielded non-const: the walk's own per-entity MarkWritten bumps U's
+        // page version, and the change tier of every entity on that page reads it. Pages follow
+        // entity ids, not chunks, so ranges on different workers share pages and the answer
+        // would depend on timing. Only types that are both change-term types and non-const
+        // yields are candidates; a view with none compiles the test to false.
+        template<typename U, typename Tuple> struct AnyMutableYieldOf;
+        template<typename U, typename... Ts> struct AnyMutableYieldOf<U, std::tuple<Ts...>>
+            : std::bool_constant<((Detail::IsMutableYield<Ts> && std::is_same_v<std::remove_const_t<Ts>, U>) || ...)> {};
+
+        template<typename T>
+        ASTRA_NODISCARD bool IsSerialOnlyChangeTerm() const noexcept
+        {
+            using U = std::remove_const_t<T>;
+            if constexpr (!IsChangeTrackedV<U> && (AnyMutableYieldOf<U, RequiredTypes>::value || AnyMutableYieldOf<U, OptionalTypes>::value))
+                return m_kinds[PlanIndex<U>] == StorageKind::Universal;
+            else
+                return false;
+        }
+
+        ASTRA_NODISCARD bool RunsSeriallyOnly() const noexcept
+        {
+            bool serial = false;
+            [&]<typename... Ts>(std::tuple<Ts...>*)
+            {
+                ((serial = serial || IsSerialOnlyChangeTerm<Ts>()), ...);
+            }(static_cast<decltype(std::tuple_cat(std::declval<ChangedTypes>(), std::declval<AddedTypes>()))*>(nullptr));
+            return serial;
         }
 
         // ---- Random access (spec s6.5): Get / Single / Contains ----
