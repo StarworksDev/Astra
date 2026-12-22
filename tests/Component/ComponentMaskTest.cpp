@@ -240,7 +240,9 @@ namespace
             const bool equal = s[a] == s[b];
             ASSERT_EQ(m[a] == m[b], equal) << round;
             if (equal)
+            {
                 ASSERT_EQ(m[a].GetHash(), m[b].GetHash()) << round;
+            }
         };
 
         for (int round = 0; round < 20000; ++round)
