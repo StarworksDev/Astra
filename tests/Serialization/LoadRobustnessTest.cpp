@@ -1199,3 +1199,104 @@ TEST(LoadRobustness, ArchetypeTrailingEntityCountDisagreeingWithChunksIsRejected
     EXPECT_EQ(*r.GetError(), Astra::SerializationError::CorruptedData)
         << "must be refused by the manager's trailing-count check, not caught later by the checksum";
 }
+
+// The entity map must describe the chunks exactly: every row names the entity its
+// slot holds, and every slot is named by one row. A map that disagrees with the
+// chunks used to load, leaving a slot no record points to (or two records on one
+// slot); the next structural change on such an entity dereferenced a null record or
+// underflowed a chunk count. These archives are rewritten with a valid checksum, so
+// only the reader's own checks can refuse them.
+namespace
+{
+    using Astra::TestSupport::EntityMapRow;
+
+    std::shared_ptr<Astra::ComponentRegistry> PositionOnlyRegistry()
+    {
+        auto cr = std::make_shared<Astra::ComponentRegistry>();
+        cr->RegisterComponents<Astra::Test::Position>();
+        return cr;
+    }
+
+    // Two entities, a and b, in one Position chunk (slots 0 and 1), and one in the root.
+    struct TwoSlotWorld
+    {
+        Astra::Registry reg{PositionOnlyRegistry()};
+        Astra::Entity a = reg.CreateEntityWith(Astra::Test::Position{1, 2, 3});
+        Astra::Entity b = reg.CreateEntityWith(Astra::Test::Position{4, 5, 6});
+        Astra::Entity root = reg.CreateEntity();
+
+        std::vector<EntityMapRow> rows = Astra::TestSupport::EntityMapRows(reg);
+
+        EntityMapRow& RowOf(Astra::Entity e)
+        {
+            for (auto& row : rows)
+                if (row.entity == e) return row;
+            ADD_FAILURE() << "no map row for the entity";
+            return rows.front();
+        }
+
+        std::vector<std::byte> Archive()
+        {
+            const auto records = Astra::TestSupport::ArchetypeRecords(reg);
+            return Astra::TestSupport::RewriteArchive(reg, [&](Astra::BinaryWriter& w)
+            {
+                Astra::TestSupport::WriteManagerBlock(w, records, rows);
+            });
+        }
+    };
+
+    void ExpectRefusedAsCorrupt(const std::vector<std::byte>& archive)
+    {
+        auto r = Astra::Registry::Load(std::span<const std::byte>(archive), PositionOnlyRegistry());
+        ASSERT_TRUE(r.IsErr()) << "Load accepted the crafted archive";
+        EXPECT_EQ(*r.GetError(), Astra::SerializationError::CorruptedData);
+    }
+}
+
+// The rewrite helper reproduces Registry::Save byte for byte (checksum included),
+// so the tests below differ from a real archive only where they say.
+TEST(LoadRobustness, RewrittenArchiveMatchesSave)
+{
+    TwoSlotWorld w;
+    Astra::Registry::SaveConfig sc;
+    sc.compressionMode = Astra::CompressionMode::None;
+    auto saved = w.reg.Save(sc);
+    ASSERT_TRUE(saved.IsOk());
+
+    const std::vector<std::byte> rewritten = w.Archive();
+    EXPECT_EQ(rewritten, *saved.GetValue());
+
+    auto r = Astra::Registry::Load(std::span<const std::byte>(rewritten), PositionOnlyRegistry());
+    ASSERT_TRUE(r.IsOk()) << "error " << static_cast<int>(*r.GetError());
+    EXPECT_EQ((*r.GetValue())->ValidateStorageInvariants(), "");
+}
+
+// b's row names a's slot: two rows on one slot, and b's own slot named by none.
+TEST(LoadRobustness, EntityMapRowNamingAnotherEntitysSlotIsRefused)
+{
+    TwoSlotWorld w;
+    const EntityMapRow aRow = w.RowOf(w.a);
+    EntityMapRow& bRow = w.RowOf(w.b);
+    ASSERT_EQ(aRow.archetype, bRow.archetype);
+    bRow.chunk = aRow.chunk;
+    bRow.index = aRow.index;
+    ExpectRefusedAsCorrupt(w.Archive());
+}
+
+// a is mapped twice (b's row replaced by a copy of a's), so b's slot has no row.
+TEST(LoadRobustness, EntityMappedTwiceIsRefused)
+{
+    TwoSlotWorld w;
+    const EntityMapRow aRow = w.RowOf(w.a);
+    w.RowOf(w.b) = aRow;
+    ExpectRefusedAsCorrupt(w.Archive());
+}
+
+// b's row is dropped: every row is right, but b's slot is named by none.
+TEST(LoadRobustness, EntityMapMissingASlottedEntityIsRefused)
+{
+    TwoSlotWorld w;
+    const Astra::Entity b = w.b;
+    std::erase_if(w.rows, [b](const EntityMapRow& row) { return row.entity == b; });
+    ExpectRefusedAsCorrupt(w.Archive());
+}

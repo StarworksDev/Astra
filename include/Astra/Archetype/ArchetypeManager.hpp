@@ -1203,10 +1203,29 @@ namespace Astra
                 EntityRecord* rec = m_records->GetRecord(entity.GetID());
                 if (!rec || rec->version == 0 || rec->version != entity.GetVersion())
                     return false;
+
+                // The map must match the chunks one to one: a row names the entity its
+                // slot holds, each entity is named once, and (checked after the loop)
+                // there are as many rows as occupied slots. Otherwise a slot is left
+                // that no record points at, and the next move or destroy of its entity
+                // follows a null record or underflows the chunk's count. Every record
+                // starts unlocated here (EntityManager::Deserialize just rebuilt the
+                // table), so a record that already has an archetype was named by an
+                // earlier row.
+                if (arch->GetChunks()[chunkIndex]->GetEntities()[entityIndex] != entity)
+                    return false;
+                if (rec->archetype != nullptr)
+                    return false;
                 SetRecordLocation(rec, arch, EntityLocation::Create(chunkIndex, entityIndex));
             }
 
             if (reader.HasError())
+                return false;
+
+            uint64_t occupiedSlots = 0;
+            for (const auto& entry : m_archetypes)
+                occupiedSlots += entry.archetype->GetEntityCount();
+            if (occupiedSlots != entityCount)
                 return false;
             return duplicates.empty() || MergeDuplicateArchetypes(duplicates);
         }
