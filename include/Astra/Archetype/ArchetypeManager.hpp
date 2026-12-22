@@ -9,6 +9,7 @@
 #include <memory>
 #include <ranges>
 #include <span>
+#include <string>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -1059,9 +1060,30 @@ namespace Astra
             // unconditional fixed fields (entityCount, entitiesPerChunk, chunkCount,
             // descriptorCount), and the trailing per-archetype entityCount written
             // after it; the chunks/descriptors themselves are variable-length.
-            const uint64_t legacyMaskBytes = reader.GetVersion() < kArchetypeCountRecordVersion
-                ? kLegacyArchiveMaskWords * sizeof(uint64_t)
-                : 0;
+            const bool legacyRecords = reader.GetVersion() < kArchetypeCountRecordVersion;
+            const uint64_t legacyMaskBytes = legacyRecords ? kLegacyArchiveMaskWords * sizeof(uint64_t) : 0;
+
+            // A legacy record holds the saving build's whole component mask, so its size
+            // follows that build's component ceiling, which this build only knows from
+            // ASTRA_LEGACY_ARCHIVE_MASK_WORDS. When such records do not parse, say so: a
+            // mis-set macro otherwise looks exactly like a corrupt file.
+            const auto refuseRecords = [&reader, legacyRecords]
+            {
+                if (legacyRecords) ASTRA_UNLIKELY
+                {
+                    const std::string msg = "Astra: an archetype record of this format-v"
+                        + std::to_string(reader.GetVersion())
+                        + " archive does not parse. Records older than format v"
+                        + std::to_string(kArchetypeCountRecordVersion)
+                        + " start with the saving build's component mask in ASTRA_LEGACY_ARCHIVE_MASK_WORDS"
+                          " 64-bit words; this build reads "
+                        + std::to_string(kLegacyArchiveMaskWords)
+                        + ". If the archive came from a build with a different component ceiling, define"
+                          " ASTRA_LEGACY_ARCHIVE_MASK_WORDS as that ceiling / 64; otherwise the archive is corrupt.";
+                    ASTRA_LOG_ERROR(msg);
+                }
+                return false;
+            };
             const uint64_t minBytesPerArchetype =
                 sizeof(uint32_t) +                                        // archetype index
                 legacyMaskBytes +                                         // mask (older records)
@@ -1069,7 +1091,7 @@ namespace Astra
                 sizeof(uint32_t) + sizeof(uint32_t) +                     // chunkCount, descriptorCount
                 sizeof(uint64_t);                                         // trailing per-archetype entity count
             if (reader.CountExceedsRemaining(archetypeCount, minBytesPerArchetype))
-                return false;
+                return refuseRecords();
 
             // Same bound for entityCount, sized to an entity-map record's fixed
             // on-disk fields: entity + archetypeIndex(4) + chunkIndex(4) +
@@ -1123,7 +1145,7 @@ namespace Astra
                 auto archetypeResult = Archetype::Deserialize(reader, registryDescriptors, &m_chunkPool, &m_tick, hooks);
                 if (archetypeResult.IsErr() || reader.HasError())
                 {
-                    return false;
+                    return refuseRecords();
                 }
                 auto archetype = std::move(*archetypeResult.GetValue());
 
@@ -1136,7 +1158,7 @@ namespace Astra
                 // sum, verified in Archetype::Deserialize); refuse the load otherwise.
                 if (reader.HasError() || entityCount != archetype->GetEntityCount()) ASTRA_UNLIKELY
                 {
-                    return false;
+                    return refuseRecords();
                 }
 
                 if (i == 0)
