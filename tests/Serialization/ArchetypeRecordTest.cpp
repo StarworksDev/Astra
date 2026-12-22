@@ -11,9 +11,12 @@
 #include <cstring>
 #include <memory>
 #include <span>
+#include <string>
+#include <string_view>
 #include <vector>
 #include "../TestComponents.hpp"
 #include "../Support/ArchiveRecord.hpp"
+#include "../Support/DiagnosticsTestGuards.hpp"
 #include "../Support/RawDescriptors.hpp"
 
 using Astra::Test::EnTag;
@@ -391,4 +394,59 @@ TEST(ArchetypeRecord, OldLayoutV7ArchiveIsRefused)
     auto r = Astra::Registry::Load(std::span<const std::byte>(old), makeCreg());
     ASSERT_TRUE(r.IsErr()) << "an archive with mask words in its v7 records loaded";
     EXPECT_NE(*r.GetError(), Astra::SerializationError::ChecksumMismatch) << "the checksum is valid; the record must be refused";
+}
+
+// A current record that does not parse is refused with an error log that names the
+// archive's format version (and nothing read from the file), whether the
+// archetype-count bound or the record parse refuses it.
+namespace
+{
+    void CountRecordLogs(const Astra::LogRecord& r, void* user) noexcept
+    {
+        if (r.level == Astra::LogLevel::Error && r.message.find("archetype record") != std::string_view::npos &&
+            r.message.find("format-v" + std::to_string(Astra::BINARY_FORMAT_VERSION)) != std::string_view::npos)
+            ++*static_cast<int*>(user);
+    }
+
+    struct RecordLoad { bool loaded; int logs; };
+
+    RecordLoad DeserializeManagerStream(const std::vector<std::byte>& buf)
+    {
+        RecordLoad out{false, 0};
+        Astra::Testing::ScopedLogSink sink(&CountRecordLogs, &out.logs);
+        auto cr = std::make_shared<Astra::ComponentRegistry>();
+        Astra::EntityTable table;
+        Astra::ArchetypeManager manager(cr, Astra::ArchetypeChunkPool::Config{}, &table);
+        Astra::BinaryReader reader{std::span<const std::byte>(buf)};
+        out.loaded = manager.Deserialize(reader);
+        return out;
+    }
+}
+
+TEST(ArchetypeRecord, UnparsableRecordIsLogged)
+{
+#if MOSAIC_ACTIVE_LEVEL <= MOSAIC_LEVEL_ERROR
+    constexpr int kLogged = 1;
+#else
+    constexpr int kLogged = 0;
+#endif
+    {
+        const auto out = DeserializeManagerStream(ManagerStream(1));
+        EXPECT_TRUE(out.loaded);
+        EXPECT_EQ(out.logs, 0);
+    }
+    {   // one more archetype than the bytes hold: the count bound refuses
+        const auto out = DeserializeManagerStream(ManagerStream(2));
+        EXPECT_FALSE(out.loaded);
+        EXPECT_EQ(out.logs, kLogged);
+    }
+    {   // the record claims more descriptors than the bytes hold: the record parse refuses
+        auto buf = ManagerStream(1);
+        constexpr size_t kDescriptorCount = 2 * sizeof(uint32_t) + sizeof(uint32_t) + 2 * sizeof(uint64_t) + sizeof(uint32_t);
+        const uint32_t huge = 1'000'000;
+        std::memcpy(buf.data() + kDescriptorCount, &huge, sizeof(huge));
+        const auto out = DeserializeManagerStream(buf);
+        EXPECT_FALSE(out.loaded);
+        EXPECT_EQ(out.logs, kLogged);
+    }
 }

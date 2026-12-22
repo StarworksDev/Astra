@@ -1063,13 +1063,22 @@ namespace Astra
             const bool legacyRecords = reader.GetVersion() < kArchetypeCountRecordVersion;
             const uint64_t legacyMaskBytes = legacyRecords ? kLegacyArchiveMaskWords * sizeof(uint64_t) : 0;
 
-            // A legacy record holds the saving build's whole component mask, so its size
-            // follows that build's component ceiling, which this build only knows from
-            // ASTRA_LEGACY_ARCHIVE_MASK_WORDS. When such records do not parse, say so: a
+            // Every refusal of the archetype records is logged with the archive's version
+            // (nothing read from the file goes into the message). A legacy record holds
+            // the saving build's whole component mask, so its size follows that build's
+            // component ceiling, which this build only knows from
+            // ASTRA_LEGACY_ARCHIVE_MASK_WORDS; for those the log names the macro, since a
             // mis-set macro otherwise looks exactly like a corrupt file.
             const auto refuseRecords = [&reader, legacyRecords]
             {
-                if (legacyRecords) ASTRA_UNLIKELY
+                if (!legacyRecords)
+                {
+                    const std::string msg = "Astra: an archetype record of this format-v"
+                        + std::to_string(reader.GetVersion())
+                        + " archive does not parse; the archive is corrupt or was not written by a compatible build.";
+                    ASTRA_LOG_ERROR(msg);
+                }
+                else
                 {
                     const std::string msg = "Astra: an archetype record of this format-v"
                         + std::to_string(reader.GetVersion())
