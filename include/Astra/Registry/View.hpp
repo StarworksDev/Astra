@@ -298,11 +298,38 @@ namespace Astra
                 return;
             }
             // Items are already sized: minBatch 1, so the scheduler does not group them again.
+            DispatchItems(items, [&](size_t w) { RunParallelItem<true>(work, w, adapted, now, since); });
+        }
+
+        // RESEARCH: runs run(w) for every w in [0, items) on the scheduler. Scheduler policy:
+        // ParallelFor(items, 1). Cursor policy: ParallelFor(lanes, 1), each lane claims the
+        // next item from one atomic cursor, so items start in index order whatever the
+        // scheduler's partitioning.
+        template<typename Run>
+        void DispatchItems(size_t items, Run&& run)
+        {
+            if (Detail::Research::g_dispatchPolicy.load(std::memory_order_relaxed) == Detail::Research::DispatchCursor)
+            {
+                const size_t workers = m_scheduler->WorkerCount();
+                const size_t lanes = items < workers ? items : workers;
+                std::atomic<size_t> cursor{0};
+                m_scheduler->ParallelFor(lanes, 1,
+                    [&](size_t begin, size_t end, uint32_t /*worker*/)
+                    {
+                        for (size_t lane = begin; lane < end; ++lane)
+                        {
+                            size_t w;
+                            while ((w = cursor.fetch_add(1, std::memory_order_relaxed)) < items)
+                                run(w);
+                        }
+                    });
+                return;
+            }
             m_scheduler->ParallelFor(items, 1,
                 [&](size_t begin, size_t end, uint32_t /*worker*/)
                 {
                     for (size_t w = begin; w < end; ++w)
-                        RunParallelItem<true>(work, w, adapted, now, since);
+                        run(w);
                 });
         }
 
@@ -455,12 +482,7 @@ namespace Astra
                     runItem(w, std::false_type{});
                 return items;
             }
-            m_scheduler->ParallelFor(items, 1,
-                [&](size_t begin, size_t end, uint32_t /*worker*/)
-                {
-                    for (size_t w = begin; w < end; ++w)
-                        runItem(w, std::true_type{});
-                });
+            DispatchItems(items, [&](size_t w) { runItem(w, std::true_type{}); });
             return items;
         }
 
@@ -2014,11 +2036,12 @@ namespace Astra
                 return;
             }
             const Tick now = m_archetypeManager->CurrentTick();
-            const size_t items = (n + SPARSE_WORK_ITEM - 1) / SPARSE_WORK_ITEM;
-            m_scheduler->ParallelFor(items, 1, [&](size_t begin, size_t end, uint32_t /*worker*/)
+            std::vector<size_t> itemBegin;
+            Detail::Research::SparseItems(n, m_scheduler->WorkerCount(), itemBegin);
+            const size_t items = itemBegin.size() - 1;
+            DispatchItems(items, [&](size_t w)
             {
-                for (size_t w = begin; w < end; ++w)
-                    VisitSparseRange<true, true>(set, w * SPARSE_WORK_ITEM, (std::min)(n, (w + 1) * SPARSE_WORK_ITEM), adapted, now, since);
+                VisitSparseRange<true, true>(set, itemBegin[w], itemBegin[w + 1], adapted, now, since);
             });
         }
 
@@ -2031,7 +2054,10 @@ namespace Astra
             const size_t n = set->Size();
             if (n == 0)
                 return 0;
-            const size_t items = (n + SPARSE_WORK_ITEM - 1) / SPARSE_WORK_ITEM;
+            std::vector<size_t> itemBegin;
+            const uint32_t schedulerWorkers = m_scheduler ? m_scheduler->WorkerCount() : 1;
+            Detail::Research::SparseItems(n, schedulerWorkers == 0 ? 1 : schedulerWorkers, itemBegin);
+            const size_t items = itemBegin.size() - 1;
             const Tick now = m_archetypeManager->CurrentTick();
             const bool dispatch = m_scheduler && n >= Detail::kParallelMinEntities && items >= 2;
             auto runItem = [&](size_t w)
@@ -2041,11 +2067,10 @@ namespace Astra
                 {
                     body(e, std::forward<decltype(comps)>(comps)..., sub);
                 };
-                const size_t hi = (std::min)(n, (w + 1) * SPARSE_WORK_ITEM);
                 if (dispatch)
-                    VisitSparseRange<true, true>(set, w * SPARSE_WORK_ITEM, hi, wrapped, now, since);
+                    VisitSparseRange<true, true>(set, itemBegin[w], itemBegin[w + 1], wrapped, now, since);
                 else
-                    VisitSparseRange<true, false>(set, w * SPARSE_WORK_ITEM, hi, wrapped, now, since);
+                    VisitSparseRange<true, false>(set, itemBegin[w], itemBegin[w + 1], wrapped, now, since);
             };
             if (!dispatch)
             {
@@ -2053,11 +2078,7 @@ namespace Astra
                     runItem(w);
                 return items;
             }
-            m_scheduler->ParallelFor(items, 1, [&](size_t begin, size_t end, uint32_t /*worker*/)
-            {
-                for (size_t w = begin; w < end; ++w)
-                    runItem(w);
-            });
+            DispatchItems(items, runItem);
             return items;
         }
 
@@ -2188,7 +2209,7 @@ namespace Astra
                     out.counts.push_back(static_cast<uint32_t>(chunk->GetCount()));
                 }
             }
-            Detail::BuildParallelRangePlan(out.counts, workers, out.plan);
+            Detail::Research::BuildPlan(out.counts, workers, out.plan);
         }
 
         // Phase 2: the ranges of one item, in order. `Par`: the item runs on a worker while

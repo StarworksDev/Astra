@@ -3,6 +3,10 @@
 #include <Support/WorkDistribution.hpp>
 #include <benchmark/benchmark.h>
 #include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -10,8 +14,59 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <type_traits>
 #include <vector>
+
+namespace
+{
+    // RESEARCH (research/parallel-distribution): bench variant -> plan / dispatch policy.
+    //   0 baseline, 1 even, 2 factoring, 3 factoring + cursor, 4 baseline + cursor
+    constexpr int kVariantPolicies[][2] = {{0, 0}, {1, 0}, {2, 0}, {2, 1}, {0, 1}};
+    constexpr int kVariantCount = 5;
+
+    void ApplyVariant(int64_t v)
+    {
+        namespace R = Astra::Detail::Research;
+        R::g_planPolicy.store(kVariantPolicies[v][0]);
+        R::g_dispatchPolicy.store(kVariantPolicies[v][1]);
+        R::g_sparsePolicy.store(R::SparseFixed1024);
+    }
+
+    // Sparse variant: 0 fixed 1024, 1 grain rule, 2 factoring; 3 grain + cursor, 4 factoring + cursor.
+    void ApplySparseVariant(int64_t v)
+    {
+        namespace R = Astra::Detail::Research;
+        R::g_planPolicy.store(R::PlanBaseline);
+        R::g_sparsePolicy.store(static_cast<int>(v <= 2 ? v : v - 2));
+        R::g_dispatchPolicy.store(v >= 3 ? R::DispatchCursor : R::DispatchScheduler);
+    }
+
+    FILE* DumpFile()
+    {
+        static FILE* f = []() -> FILE*
+        {
+            const char* path = std::getenv("PARDIST_DUMP");
+            return path ? std::fopen(path, "w") : nullptr;
+        }();
+        return f;
+    }
+
+    void DumpPlan(const std::string& tag, int policy, const Astra::Detail::ParallelRangePlan& plan)
+    {
+        FILE* f = DumpFile();
+        std::fprintf(f, "%s;%d;", tag.c_str(), policy);
+        for (size_t k = 0; k < plan.ItemCount(); ++k)
+        {
+            size_t n = 0;
+            for (uint32_t r = plan.itemStarts[k]; r < plan.itemStarts[k + 1]; ++r)
+                n += plan.ranges[r].end - plan.ranges[r].begin;
+            std::fprintf(f, "%s%zu:%u", k ? " " : "", n, plan.itemStarts[k + 1] - plan.itemStarts[k]);
+        }
+        std::fprintf(f, "\n");
+        std::fflush(f);
+    }
+}
 
 namespace
 {
@@ -31,10 +86,10 @@ namespace
     void ReportWorkDistribution(benchmark::State& state, Populate&& populate, MakeView&& makeView,
                                 Astra::Tick since = 0)
     {
-        using Key = std::pair<std::string, int64_t>;
+        using Key = std::tuple<std::string, int64_t, int64_t>;
         static std::map<Key, Astra::Testing::WorkDistribution> s_cache;
 
-        const Key key{state.name(), state.range(0)};
+        const Key key{state.name(), state.range(0), state.range(1)};
         auto it = s_cache.find(key);
         if (it == s_cache.end())
         {
@@ -45,6 +100,45 @@ namespace
             populate(registry);
             auto view = makeView(registry);
             it = s_cache.emplace(key, Astra::Testing::MeasureWorkDistribution(view, *recorder, since)).first;
+
+            if (DumpFile())
+            {
+                // Visited chunk counts in walk order (one item per chunk), then every plan built from them.
+                namespace R = Astra::Detail::Research;
+                const int saved = R::g_planPolicy.load();
+                std::vector<uint32_t> counts;
+                R::g_captureCounts = &counts;   // the exact plan input of one more walk
+                auto chunkView = makeView(registry);
+                (void)Astra::Testing::MeasureWorkDistribution(chunkView, *recorder, since);
+                R::g_captureCounts = nullptr;
+                const std::string tag = std::string(state.name()) + "/" + std::to_string(state.range(0));
+                const uint32_t workers = BenchPool()->WorkerCount();
+                for (int policy : {0, 1, 2, 9})
+                {
+                    R::g_planPolicy.store(policy);
+                    Astra::Detail::ParallelRangePlan plan;
+                    R::BuildPlan(counts, workers, plan);
+                    DumpPlan(tag, policy, plan);
+                }
+                R::g_planPolicy.store(saved);
+                // Cross-check: the in-view plan under the current policy has the same item totals.
+                Astra::Detail::ParallelRangePlan check;
+                R::BuildPlan(counts, workers, check);
+                std::vector<size_t> want;
+                for (size_t k = 0; k < check.ItemCount(); ++k)
+                {
+                    size_t n = 0;
+                    for (uint32_t r = check.itemStarts[k]; r < check.itemStarts[k + 1]; ++r)
+                        n += check.ranges[r].end - check.ranges[r].begin;
+                    want.push_back(n);
+                }
+                // Filtered views visit fewer entities than the plan's slots: compare totals only
+                // when every slot was visited, the item count always.
+                size_t visited = 0;
+                for (size_t n : it->second.itemEntities) visited += n;
+                if (want.size() != it->second.itemEntities.size() || (visited == check.totalEntities && want != it->second.itemEntities))
+                    std::fprintf(DumpFile(), "MISMATCH;%s\n", tag.c_str());
+            }
         }
 
         const Astra::Testing::WorkDistribution& d = it->second;
@@ -699,6 +793,7 @@ static void BM_RangeForFiveComponents(benchmark::State& state)
 static void BM_ParallelIterateSingleComponent(benchmark::State& state)
 {
     const size_t count = state.range(0);
+    ApplyVariant(state.range(1));
     Astra::Registry::Config config;
     config.workScheduler = BenchPool();
     Astra::Registry registry(config);
@@ -731,6 +826,7 @@ static void BM_ParallelIterateSingleComponent(benchmark::State& state)
 static void BM_ParallelIterateTwoComponents(benchmark::State& state)
 {
     const size_t count = state.range(0);
+    ApplyVariant(state.range(1));
     Astra::Registry::Config config;
     config.workScheduler = BenchPool();
     Astra::Registry registry(config);
@@ -765,6 +861,7 @@ static void BM_ParallelIterateTwoComponents(benchmark::State& state)
 static void BM_ParallelIterateTwoComponentsHalf(benchmark::State& state)
 {
     const size_t count = state.range(0);
+    ApplyVariant(state.range(1));
     Astra::Registry::Config config;
     config.workScheduler = BenchPool();
     Astra::Registry registry(config);
@@ -804,6 +901,7 @@ static void BM_ParallelIterateTwoComponentsHalf(benchmark::State& state)
 static void BM_ParallelIterateTwoComponentsOne(benchmark::State& state)
 {
     const size_t count = state.range(0);
+    ApplyVariant(state.range(1));
     Astra::Registry::Config config;
     config.workScheduler = BenchPool();
     Astra::Registry registry(config);
@@ -842,6 +940,7 @@ static void BM_ParallelIterateTwoComponentsOne(benchmark::State& state)
 static void BM_ParallelIterateThreeComponents(benchmark::State& state)
 {
     const size_t count = state.range(0);
+    ApplyVariant(state.range(1));
     Astra::Registry::Config config;
     config.workScheduler = BenchPool();
     Astra::Registry registry(config);
@@ -878,6 +977,7 @@ static void BM_ParallelIterateThreeComponents(benchmark::State& state)
 static void BM_ParallelIterateFiveComponents(benchmark::State& state)
 {
     const size_t count = state.range(0);
+    ApplyVariant(state.range(1));
     Astra::Registry::Config config;
     config.workScheduler = BenchPool();
     Astra::Registry registry(config);
@@ -921,6 +1021,7 @@ static void BM_ParallelIterateFiveComponents(benchmark::State& state)
 static void BM_ParIter_Skewed(benchmark::State& state)
 {
     const size_t count = state.range(0);
+    ApplyVariant(state.range(1));
     Astra::Registry::Config config;
     config.workScheduler = BenchPool();
     Astra::Registry registry(config);
@@ -964,6 +1065,7 @@ static void BM_ParIter_Skewed(benchmark::State& state)
 static void BM_ParIter_HeavyBody(benchmark::State& state)
 {
     const size_t count = state.range(0);
+    ApplyVariant(state.range(1));
     Astra::Registry::Config config;
     config.workScheduler = BenchPool();
     Astra::Registry registry(config);
@@ -1002,6 +1104,7 @@ static void BM_ParIter_HeavyBody(benchmark::State& state)
 static void BM_ParIter_HalfDisabled(benchmark::State& state)
 {
     const size_t count = state.range(0);
+    ApplyVariant(state.range(1));
     Astra::Registry::Config config;
     config.workScheduler = BenchPool();
     Astra::Registry registry(config);
@@ -1039,6 +1142,7 @@ static void BM_ParIter_HalfDisabled(benchmark::State& state)
 static void BM_ParIter_ChangedTracked(benchmark::State& state)
 {
     const size_t count = state.range(0);
+    ApplyVariant(state.range(1));
     Astra::Registry::Config config;
     config.workScheduler = BenchPool();
     Astra::Registry registry(config);
@@ -1593,16 +1697,16 @@ BENCHMARK(BM_RangeForThreeComponents)->Arg(10'000)->Arg(100'000)->Arg(1'000'000)
 BENCHMARK(BM_RangeForFiveComponents)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
 
 // Parallel iteration benchmarks
-BENCHMARK(BM_ParallelIterateSingleComponent)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
-BENCHMARK(BM_ParallelIterateTwoComponents)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
-BENCHMARK(BM_ParallelIterateTwoComponentsHalf)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
-BENCHMARK(BM_ParallelIterateTwoComponentsOne)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
-BENCHMARK(BM_ParallelIterateThreeComponents)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
-BENCHMARK(BM_ParallelIterateFiveComponents)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
-BENCHMARK(BM_ParIter_Skewed)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
-BENCHMARK(BM_ParIter_HeavyBody)->Arg(1'000)->Arg(4'000)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
-BENCHMARK(BM_ParIter_HalfDisabled)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
-BENCHMARK(BM_ParIter_ChangedTracked)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
+BENCHMARK(BM_ParallelIterateSingleComponent)->ArgsProduct({{10'000, 100'000, 1'000'000}, {0, 1, 2, 3, 4}});
+BENCHMARK(BM_ParallelIterateTwoComponents)->ArgsProduct({{10'000, 100'000, 1'000'000}, {0, 1, 2, 3, 4}});
+BENCHMARK(BM_ParallelIterateTwoComponentsHalf)->ArgsProduct({{10'000, 100'000, 1'000'000}, {0, 1, 2, 3, 4}});
+BENCHMARK(BM_ParallelIterateTwoComponentsOne)->ArgsProduct({{10'000, 100'000, 1'000'000}, {0, 1, 2, 3, 4}});
+BENCHMARK(BM_ParallelIterateThreeComponents)->ArgsProduct({{10'000, 100'000, 1'000'000}, {0, 1, 2, 3, 4}});
+BENCHMARK(BM_ParallelIterateFiveComponents)->ArgsProduct({{10'000, 100'000, 1'000'000}, {0, 1, 2, 3, 4}});
+BENCHMARK(BM_ParIter_Skewed)->ArgsProduct({{10'000, 100'000, 1'000'000}, {0, 1, 2, 3, 4}});
+BENCHMARK(BM_ParIter_HeavyBody)->ArgsProduct({{1'000, 4'000, 10'000, 100'000, 1'000'000}, {0, 1, 2, 3, 4}});
+BENCHMARK(BM_ParIter_HalfDisabled)->ArgsProduct({{10'000, 100'000, 1'000'000}, {0, 1, 2, 3, 4}});
+BENCHMARK(BM_ParIter_ChangedTracked)->ArgsProduct({{10'000, 100'000, 1'000'000}, {0, 1, 2, 3, 4}});
 
 // Random access
 BENCHMARK(BM_GetComponent)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
@@ -1827,7 +1931,27 @@ namespace StorageBench
         const size_t count = static_cast<size_t>(state.range(0));
         const int pct = static_cast<int>(state.range(1));
         Astra::Registry::Config cfg;
-        if constexpr (Parallel) cfg.workScheduler = BenchPool();
+        if constexpr (Parallel)
+        {
+            cfg.workScheduler = BenchPool();
+            ApplySparseVariant(state.range(2));
+            if (FILE* f = DumpFile())
+            {
+                const size_t n = [&] { size_t m = 0; for (size_t i = 0; i < count; ++i) m += Holds(i, pct) ? 1 : 0; return m; }();
+                for (int policy : {0, 1, 2})
+                {
+                    Astra::Detail::Research::g_sparsePolicy.store(policy);
+                    std::vector<size_t> begins;
+                    Astra::Detail::Research::SparseItems(n, BenchPool()->WorkerCount(), begins);
+                    std::fprintf(f, "SPARSE/%zu;%d;", count, policy);
+                    for (size_t k = 0; k + 1 < begins.size(); ++k)
+                        std::fprintf(f, "%s%zu:1", k ? " " : "", begins[k + 1] - begins[k]);
+                    std::fprintf(f, "\n");
+                }
+                std::fflush(f);
+                ApplySparseVariant(state.range(2));
+            }
+        }
         Astra::Registry registry(Components<Position, C>(), cfg);
         size_t matched = 0;
         for (size_t i = 0; i < count; ++i)
@@ -1892,10 +2016,178 @@ BENCHMARK(BM_Storage_FilteredIter_Table)->Args({100'000, 1})->Args({100'000, 50}
 BENCHMARK(BM_Storage_FilteredIter_Sparse)->Args({100'000, 1})->Args({100'000, 50})->Args({100'000, 99});
 BENCHMARK(BM_Storage_SoleIter_Table)->Args({100'000, 1})->Args({100'000, 50})->Args({100'000, 99});
 BENCHMARK(BM_Storage_SoleIter_Sparse)->Args({100'000, 1})->Args({100'000, 50})->Args({100'000, 99});
-BENCHMARK(BM_Storage_SparseDrivenWrite_Serial)->Args({100'000, 50})->Args({1'000'000, 50})->UseRealTime();
-BENCHMARK(BM_Storage_SparseDrivenWrite_Parallel)->Args({100'000, 50})->Args({1'000'000, 50})->UseRealTime();
+BENCHMARK(BM_Storage_SparseDrivenWrite_Serial)->Args({10'000, 50})->Args({100'000, 50})->Args({1'000'000, 50})->UseRealTime();
+BENCHMARK(BM_Storage_SparseDrivenWrite_Parallel)->ArgsProduct({{10'000, 100'000, 1'000'000}, {50}, {0, 1, 2, 3, 4}})->UseRealTime();
 BENCHMARK(BM_Storage_RandomGet_Table)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
 BENCHMARK(BM_Storage_RandomGet_Sparse)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
 BENCHMARK(BM_Storage_RandomGet_Universal)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
+
+// ---- RESEARCH: paired A/B timing in one process ----
+// Each pair runs the walk under variant 0 (baseline) and under variant `cand`, back to back,
+// in ABBA order, and records log(t_cand / t_base). The median over many pairs is reported
+// (ratio counter) with a bootstrap 90 % interval (lo/hi). cand == 0 is the A/A control.
+namespace PairedAB
+{
+    using Clock = std::chrono::steady_clock;
+
+    template<typename Walk>
+    void Run(benchmark::State& state, Walk&& walk, int64_t pairs, bool sparse)
+    {
+        const int64_t cand = state.range(1);
+        auto apply = [&](int64_t v) { if (sparse) ApplySparseVariant(v); else ApplyVariant(v); };
+        auto timed = [&](int64_t v)
+        {
+            apply(v);
+            const auto t0 = Clock::now();
+            walk();
+            return std::chrono::duration<double, std::nano>(Clock::now() - t0).count();
+        };
+        std::vector<double> logs;
+        for (auto _ : state)
+        {
+            logs.clear();
+            for (int i = 0; i < 3; ++i) { timed(0); timed(cand); }   // warm-up
+            for (int64_t p = 0; p < pairs; ++p)
+            {
+                double a, b;
+                if (p % 2 == 0) { a = timed(0); b = timed(cand); }
+                else            { b = timed(cand); a = timed(0); }
+                logs.push_back(std::log(b / a));
+            }
+        }
+        apply(0);
+        std::vector<double> sorted = logs;
+        std::sort(sorted.begin(), sorted.end());
+        auto median = [](std::vector<double>& v) { return v[v.size() / 2]; };
+        std::mt19937 rng(17);
+        std::uniform_int_distribution<size_t> pick(0, logs.size() - 1);
+        std::vector<double> boots;
+        std::vector<double> sample(logs.size());
+        for (int b = 0; b < 400; ++b)
+        {
+            for (double& x : sample) x = logs[pick(rng)];
+            std::nth_element(sample.begin(), sample.begin() + sample.size() / 2, sample.end());
+            boots.push_back(sample[sample.size() / 2]);
+        }
+        std::sort(boots.begin(), boots.end());
+        state.counters["ratio"] = std::exp(median(sorted));
+        state.counters["lo"] = std::exp(boots[20]);
+        state.counters["hi"] = std::exp(boots[380]);
+        state.counters["pairs"] = static_cast<double>(logs.size());
+    }
+
+    template<typename... Cs>
+    void Fill(Astra::Registry& reg, size_t count)
+    {
+        for (size_t i = 0; i < count; ++i)
+        {
+            auto e = reg.CreateEntity();
+            (reg.EmplaceComponent<Cs>(e), ...);
+        }
+    }
+
+    int64_t PairsFor(size_t count) { return count >= 1'000'000 ? 150 : count >= 100'000 ? 600 : 3000; }
+}
+
+static void BM_AB_Two(benchmark::State& state)
+{
+    const size_t count = state.range(0);
+    Astra::Registry::Config config; config.workScheduler = BenchPool();
+    Astra::Registry registry(config);
+    PairedAB::Fill<Position, Velocity>(registry, count);
+    auto view = registry.CreateView<Position, Velocity>();
+    PairedAB::Run(state, [&] { view.ParallelForEach([](Astra::Entity, Position& p, Velocity& v) { benchmark::DoNotOptimize(p.x = 0); benchmark::DoNotOptimize(v.x = 0); }); },
+                  PairedAB::PairsFor(count), false);
+}
+
+static void BM_AB_Three(benchmark::State& state)
+{
+    const size_t count = state.range(0);
+    Astra::Registry::Config config; config.workScheduler = BenchPool();
+    Astra::Registry registry(config);
+    PairedAB::Fill<Position, Velocity, Comp<0>>(registry, count);
+    auto view = registry.CreateView<Position, Velocity, Comp<0>>();
+    PairedAB::Run(state, [&] { view.ParallelForEach([](Astra::Entity, Position& p, Velocity& v, Comp<0>& c) { benchmark::DoNotOptimize(p.x = 0); benchmark::DoNotOptimize(v.x = 0); benchmark::DoNotOptimize(c.data[0] = 0); }); },
+                  PairedAB::PairsFor(count), false);
+}
+
+static void BM_AB_Skewed(benchmark::State& state)
+{
+    const size_t count = state.range(0);
+    Astra::Registry::Config config; config.workScheduler = BenchPool();
+    Astra::Registry registry(config);
+    PairedAB::Fill<Position>(registry, count);
+    [&]<size_t... K>(std::index_sequence<K...>)
+    {
+        (PairedAB::Fill<Position, Comp2<static_cast<int>(K)>>(registry, 100), ...);
+    }(std::make_index_sequence<32>{});
+    auto view = registry.CreateView<Position>();
+    PairedAB::Run(state, [&] { view.ParallelForEach([](Astra::Entity, Position& p) { benchmark::DoNotOptimize(p.x = 0); }); },
+                  PairedAB::PairsFor(count), false);
+}
+
+static void BM_AB_HeavyBody(benchmark::State& state)
+{
+    const size_t count = state.range(0);
+    Astra::Registry::Config config; config.workScheduler = BenchPool();
+    Astra::Registry registry(config);
+    for (size_t i = 0; i < count; ++i)
+    {
+        auto e = registry.CreateEntity();
+        registry.EmplaceComponent<Position>(e, Position{i, i});
+        registry.EmplaceComponent<Velocity>(e);
+    }
+    auto view = registry.CreateView<Position, Velocity>();
+    PairedAB::Run(state, [&]
+    {
+        view.ParallelForEach([](Astra::Entity, Position& pos, Velocity&)
+        {
+            std::uint64_t h = pos.x;
+            for (int round = 0; round < 64; ++round) { h ^= h >> 33; h *= 0xff51afd7ed558ccdULL; }
+            benchmark::DoNotOptimize(h);
+        });
+    }, count >= 1'000'000 ? 40 : PairedAB::PairsFor(count), false);
+}
+
+static void BM_AB_HalfDisabled(benchmark::State& state)
+{
+    const size_t count = state.range(0);
+    Astra::Registry::Config config; config.workScheduler = BenchPool();
+    Astra::Registry registry(config);
+    for (size_t i = 0; i < count; ++i)
+    {
+        auto e = registry.CreateEntity();
+        registry.EmplaceComponent<Position>(e);
+        registry.EmplaceComponent<EnPos>(e);
+        if (i % 2 == 0) (void)registry.SetEnabled<EnPos>(e, false);
+    }
+    auto view = registry.CreateView<Position, EnPos>();
+    PairedAB::Run(state, [&] { view.ParallelForEach([](Astra::Entity, Position& p, EnPos& en) { benchmark::DoNotOptimize(p.x = 0); benchmark::DoNotOptimize(en.x = 0); }); },
+                  PairedAB::PairsFor(count), false);
+}
+
+static void BM_AB_SparseWrite(benchmark::State& state)
+{
+    const size_t count = state.range(0);
+    Astra::Registry::Config cfg; cfg.workScheduler = BenchPool();
+    Astra::Registry registry(StorageBench::Components<Position, StorageBench::ChurnS>(), cfg);
+    for (size_t i = 0; i < count; ++i)
+    {
+        Astra::Entity e = registry.CreateEntityWith(Position{i, i});
+        if (StorageBench::Holds(i, 50)) registry.AddComponent(e, StorageBench::ChurnS{i, i});
+    }
+    auto view = registry.CreateView<StorageBench::ChurnS>();
+    PairedAB::Run(state, [&] { view.ParallelForEach([](Astra::Entity, StorageBench::ChurnS& c) { c.a += 1; }); },
+                  PairedAB::PairsFor(count), true);
+}
+
+// Variants: 0 = A/A control, 1 even, 2 factoring, 3 factoring + cursor, 4 baseline + cursor
+// (sparse: 0 A/A, 1 grain, 2 factoring, 3 grain + cursor, 4 factoring + cursor).
+BENCHMARK(BM_AB_Two)->ArgsProduct({{10'000, 100'000, 1'000'000}, {0, 1, 2, 3, 4}})->Iterations(1)->Unit(benchmark::kMillisecond);
+BENCHMARK(BM_AB_Three)->ArgsProduct({{10'000, 100'000, 1'000'000}, {0, 1, 2, 3, 4}})->Iterations(1)->Unit(benchmark::kMillisecond);
+BENCHMARK(BM_AB_Skewed)->ArgsProduct({{10'000, 100'000, 1'000'000}, {0, 1, 2, 3, 4}})->Iterations(1)->Unit(benchmark::kMillisecond);
+BENCHMARK(BM_AB_HeavyBody)->ArgsProduct({{4'000, 10'000, 100'000, 1'000'000}, {0, 1, 2, 3, 4}})->Iterations(1)->Unit(benchmark::kMillisecond);
+BENCHMARK(BM_AB_HalfDisabled)->ArgsProduct({{10'000, 100'000, 1'000'000}, {0, 1, 2, 3, 4}})->Iterations(1)->Unit(benchmark::kMillisecond);
+BENCHMARK(BM_AB_SparseWrite)->ArgsProduct({{10'000, 100'000, 1'000'000}, {0, 1, 2, 3, 4}})->Iterations(1)->Unit(benchmark::kMillisecond);
 
 BENCHMARK_MAIN();
