@@ -7,6 +7,7 @@
 #include <span>
 #include <vector>
 #include "../TestComponents.hpp"
+#include "../Support/ArchiveRecord.hpp"
 
 namespace
 {
@@ -937,10 +938,7 @@ TEST_F(BinarySerializationTests, CorruptDisabledBitsRefused)
 
         Astra::ComponentMask mask;
         mask.Set(hierId);
-        for (size_t i = 0; i < Astra::ComponentMask::WORD_COUNT; ++i)
-        {
-            writer(mask.Data()[i]);
-        }
+        Astra::TestSupport::WriteArchetypeMaskField(writer, mask);
 
         writer(static_cast<uint64_t>(chunkEntityCount));   // archetype entityCount
         writer(entitiesPerChunk);

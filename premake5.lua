@@ -490,8 +490,9 @@ workspace "Astra"
         -- width can run (a slot driven to VERSION_MASK needs a narrow version
         -- field; hand-stamped pre-v7 archives need the legacy width) live under
         -- tests/Variant/<dir> and build here with the same settings as AstraTest
-        -- but their own ASTRA_ENTITY_BITS / ASTRA_ENTITY_VERSION_BITS.
-        local function astraTestVariant(name, entityBits, versionBits, dir)
+        -- but their own ASTRA_ENTITY_BITS / ASTRA_ENTITY_VERSION_BITS, plus any
+        -- extraDefines the variant needs.
+        local function astraTestVariant(name, entityBits, versionBits, dir, extraDefines)
             project(name)
                 kind "ConsoleApp"
                 language "C++"
@@ -512,10 +513,16 @@ workspace "Astra"
                     "ASTRA_ENTITY_BITS=" .. entityBits,
                     "ASTRA_ENTITY_VERSION_BITS=" .. versionBits
                 }
+                if extraDefines then
+                    defines(extraDefines)
+                end
                 astraTestSettings()
         end
         astraTestVariant("AstraTestNarrow", 16, 8, "tests/Variant/Narrow")
-        astraTestVariant("AstraTestLegacy", 32, 8, "tests/Variant/Legacy")
+        -- Its checked-in v6 blobs were written by a build whose component mask had
+        -- 3 words (192 ids), so its archetype records carry 3 mask words.
+        astraTestVariant("AstraTestLegacy", 32, 8, "tests/Variant/Legacy",
+            { "ASTRA_LEGACY_ARCHIVE_MASK_WORDS=3" })
 
     group ""
     

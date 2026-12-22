@@ -16,6 +16,7 @@
 #include "Astra/Registry/RelationshipGraph.hpp"
 #include "Astra/Serialization/BinaryReader.hpp"
 #include "../TestComponents.hpp"
+#include "../Support/ArchiveRecord.hpp"
 
 namespace
 {
@@ -172,10 +173,7 @@ TEST(LoadRobustness, ChunkEntityCountOverCapacityIsRejected)
 
         Astra::ComponentMask mask;
         mask.Set(posId);
-        for (size_t i = 0; i < Astra::ComponentMask::WORD_COUNT; ++i)
-        {
-            writer(mask.Data()[i]);
-        }
+        Astra::TestSupport::WriteArchetypeMaskField(writer, mask);
 
         const uint64_t entitiesPerChunk = 4;          // real chunk capacity
         const uint32_t chunkEntityCount = 1'000'000;   // corrupted: far over capacity
@@ -241,11 +239,7 @@ TEST(LoadRobustness, EntityMapChunkIndexOutOfRangeIsRejected)
         // one entity, no components.
         writer(static_cast<uint32_t>(0));   // archetype index
 
-        Astra::ComponentMask mask;          // default-constructed -> all-zero (empty) mask
-        for (size_t i = 0; i < Astra::ComponentMask::WORD_COUNT; ++i)
-        {
-            writer(mask.Data()[i]);
-        }
+        Astra::TestSupport::WriteArchetypeMaskField(writer, Astra::ComponentMask{});   // empty mask
 
         writer(static_cast<uint64_t>(1));   // archetype entityCount
         writer(static_cast<uint64_t>(4));   // entitiesPerChunk (real chunk capacity)
@@ -325,11 +319,7 @@ TEST(LoadRobustness, EntityMapHugeEntityIdIsRejected)
         // one entity, no components.
         writer(static_cast<uint32_t>(0));   // archetype index
 
-        Astra::ComponentMask mask;          // default-constructed -> all-zero (empty) mask
-        for (size_t i = 0; i < Astra::ComponentMask::WORD_COUNT; ++i)
-        {
-            writer(mask.Data()[i]);
-        }
+        Astra::TestSupport::WriteArchetypeMaskField(writer, Astra::ComponentMask{});   // empty mask
 
         writer(static_cast<uint64_t>(1));   // archetype entityCount
         writer(static_cast<uint64_t>(4));   // entitiesPerChunk (real chunk capacity)
@@ -404,11 +394,7 @@ TEST(LoadRobustness, EntityMapDeadEntityIdIsRejected)
 
         writer(static_cast<uint32_t>(0));   // archetype index
 
-        Astra::ComponentMask mask;
-        for (size_t i = 0; i < Astra::ComponentMask::WORD_COUNT; ++i)
-        {
-            writer(mask.Data()[i]);
-        }
+        Astra::TestSupport::WriteArchetypeMaskField(writer, Astra::ComponentMask{});   // empty mask
 
         writer(static_cast<uint64_t>(1));   // archetype entityCount
         writer(static_cast<uint64_t>(4));   // entitiesPerChunk (real chunk capacity)
@@ -843,9 +829,8 @@ TEST(LoadRobustness, RootArchetypeEntitiesPerChunkUnboundedIsRejected)
     //   ArchetypeManager::Serialize:
     //     archetypeCount(uint32_t)=1 (root only) + entityMapCount(uint32_t)=0
     //   Archetype record 0 (the root archetype):
-    //     archetype index(uint32_t)=0, then Archetype::Serialize:
-    //       ComponentMask (Astra::ComponentMask::WORD_COUNT * uint64_t words,
-    //       all zero for the root archetype) + m_entityCount(uint64_t)=0 +
+    //     archetype index(uint32_t)=0, then Archetype::Serialize (a current
+    //       record holds no mask words): m_entityCount(uint64_t)=0 +
     //       maxChunkEntityCount(uint64_t)  <-- target field
     constexpr size_t kHeaderSize = 32;
     constexpr size_t kEntityManagerBlockSize =
@@ -853,10 +838,9 @@ TEST(LoadRobustness, RootArchetypeEntitiesPerChunkUnboundedIsRejected)
         sizeof(IDType) + sizeof(uint32_t) + sizeof(uint32_t);
     constexpr size_t kArchetypeManagerHeaderSize = sizeof(uint32_t) + sizeof(uint32_t);
     constexpr size_t kArchetypeIndexSize = sizeof(uint32_t);
-    constexpr size_t kMaskSize = Astra::ComponentMask::WORD_COUNT * sizeof(uint64_t);
     constexpr size_t kEntitiesPerChunkOffset =
         kHeaderSize + kEntityManagerBlockSize + kArchetypeManagerHeaderSize +
-        kArchetypeIndexSize + kMaskSize + sizeof(uint64_t) /* m_entityCount */;
+        kArchetypeIndexSize + sizeof(uint64_t) /* m_entityCount */;
 
     ASSERT_GE(full.size(), kEntitiesPerChunkOffset + sizeof(uint64_t));
 
@@ -1116,7 +1100,7 @@ TEST(LoadRobustness, EntityManagerRecycledNullNextVersionIsRejected)
 // the load is refused.
 //
 // Layout: same empty-registry buffer as RootArchetypeEntitiesPerChunkUnboundedIsRejected.
-// The root archetype record is: index(u32), mask, m_entityCount(u64)  <-- header count,
+// The root archetype record is: index(u32), m_entityCount(u64)  <-- header count,
 // maxChunkEntityCount(u64), chunkCount(u32)=1, descriptorCount(u32)=0,
 // chunk[0].entityCount(u32)=0, then the manager's trailing entityCount(u64).
 namespace
@@ -1136,9 +1120,8 @@ namespace
             sizeof(IDType) + sizeof(uint32_t) + sizeof(uint32_t);
         constexpr size_t kArchetypeManagerHeaderSize = sizeof(uint32_t) + sizeof(uint32_t);
         constexpr size_t kArchetypeIndexSize = sizeof(uint32_t);
-        constexpr size_t kMaskSize = Astra::ComponentMask::WORD_COUNT * sizeof(uint64_t);
         const size_t headerCount = kHeaderSize + kEntityManagerBlockSize + kArchetypeManagerHeaderSize +
-                                   kArchetypeIndexSize + kMaskSize;
+                                   kArchetypeIndexSize;
         const size_t maxChunk    = headerCount + sizeof(uint64_t);
         const size_t chunkCount  = maxChunk + sizeof(uint64_t);
         const size_t descCount   = chunkCount + sizeof(uint32_t);

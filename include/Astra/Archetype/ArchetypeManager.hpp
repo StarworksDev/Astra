@@ -1054,18 +1054,21 @@ namespace Astra
             // width-agnostic count-bound helper (archetypeCount is a uint32_t on
             // disk; Serialize above writes it via writer.WriteCount32(
             // m_archetypes.size()), which refuses a count above UINT32_MAX). Each archetype record's guaranteed fixed
-            // prefix: a uint32_t index, the ComponentMask words,
-            // Archetype::Serialize's own unconditional fixed fields (entityCount,
-            // entitiesPerChunk, chunkCount, descriptorCount), and the trailing
-            // per-archetype entityCount written after it; the chunks/descriptors
-            // themselves are variable-length.
-            constexpr uint64_t kMinBytesPerArchetype =
+            // prefix: a uint32_t index, the mask words (records older than
+            // kArchetypeCountRecordVersion only), Archetype::Serialize's own
+            // unconditional fixed fields (entityCount, entitiesPerChunk, chunkCount,
+            // descriptorCount), and the trailing per-archetype entityCount written
+            // after it; the chunks/descriptors themselves are variable-length.
+            const uint64_t legacyMaskBytes = reader.GetVersion() < kArchetypeCountRecordVersion
+                ? kLegacyArchiveMaskWords * sizeof(uint64_t)
+                : 0;
+            const uint64_t minBytesPerArchetype =
                 sizeof(uint32_t) +                                        // archetype index
-                ComponentMask::WORD_COUNT * sizeof(ComponentMask::Word) + // mask
+                legacyMaskBytes +                                         // mask (older records)
                 sizeof(uint64_t) + sizeof(uint64_t) +                     // entityCount, entitiesPerChunk
                 sizeof(uint32_t) + sizeof(uint32_t) +                     // chunkCount, descriptorCount
                 sizeof(uint64_t);                                         // trailing per-archetype entity count
-            if (reader.CountExceedsRemaining(archetypeCount, kMinBytesPerArchetype))
+            if (reader.CountExceedsRemaining(archetypeCount, minBytesPerArchetype))
                 return false;
 
             // Same bound for entityCount, sized to an entity-map record's fixed

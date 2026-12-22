@@ -49,7 +49,30 @@ namespace Astra
         ((mask.Set(TypeID<Components>::Value())), ...);
         return mask;
     }
-    
+
+    namespace Detail
+    {
+        // Word `w` of `mask` as an archetype record older than kArchetypeCountRecordVersion
+        // stores it: bit i of word w is component id 64 * w + i. Words past the mask's own
+        // width are 0.
+        ASTRA_NODISCARD inline uint64_t LegacyMaskWord(const ComponentMask& mask, std::size_t w) noexcept
+        {
+            return w < ComponentMask::WORD_COUNT ? mask.Data()[w] : 0;
+        }
+
+        // True when every id in `mask` fits in the kLegacyArchiveMaskWords words a legacy
+        // archetype record holds.
+        ASTRA_NODISCARD inline bool MaskFitsLegacyWords(const ComponentMask& mask) noexcept
+        {
+            for (std::size_t w = kLegacyArchiveMaskWords; w < ComponentMask::WORD_COUNT; ++w)
+            {
+                if (mask.Data()[w] != 0)
+                    return false;
+            }
+            return true;
+        }
+    }
+
     class Archetype
     {
     public:
@@ -912,10 +935,22 @@ namespace Astra
         
         void Serialize(BinaryWriter& writer) const
         {
-            // Write archetype metadata - serialize the bitmap's words
-            for (size_t i = 0; i < ComponentMask::WORD_COUNT; ++i)
+            // Records older than kArchetypeCountRecordVersion start with the component
+            // mask, in the fixed word count those archives were written with. A mask with
+            // an id past those words cannot be written there: refuse the save rather than
+            // drop the id. Newer records carry no mask; the reader rebuilds it from the
+            // descriptors.
+            if (writer.GetVersion() < kArchetypeCountRecordVersion)
             {
-                writer(m_mask.Data()[i]);
+                if (!Detail::MaskFitsLegacyWords(m_mask)) ASTRA_UNLIKELY
+                {
+                    writer.SetError(SerializationError::SizeMismatch);
+                    return;
+                }
+                for (size_t w = 0; w < kLegacyArchiveMaskWords; ++w)
+                {
+                    writer(Detail::LegacyMaskWord(m_mask, w));
+                }
             }
             writer(static_cast<uint64_t>(m_entityCount));
 
@@ -1042,16 +1077,24 @@ namespace Astra
         {
             using ResultType = Result<std::unique_ptr<Archetype>, SerializationError>;
 
-            // Read archetype metadata - deserialize the bitmap's words
-            ComponentMask mask;
-            for (size_t i = 0; i < ComponentMask::WORD_COUNT; ++i)
+            // Records older than kArchetypeCountRecordVersion start with the saving run's
+            // mask words. Only their popcount is used (checked against the descriptor count
+            // below); newer records have no mask field.
+            const bool legacyRecord = reader.GetVersion() < kArchetypeCountRecordVersion;
+            size_t legacyMaskCount = 0;
+            if (legacyRecord)
             {
-                reader(mask.Data()[i]);
-            }
+                for (size_t w = 0; w < kLegacyArchiveMaskWords; ++w)
+                {
+                    uint64_t word = 0;
+                    reader(word);
+                    legacyMaskCount += static_cast<size_t>(std::popcount(word));
+                }
 
-            if (reader.HasError())
-            {
-                return ResultType::Err(reader.GetError());
+                if (reader.HasError())
+                {
+                    return ResultType::Err(reader.GetError());
+                }
             }
 
             uint64_t entityCount;
@@ -1115,6 +1158,7 @@ namespace Astra
             };
             std::vector<ArchivedColumn> archived;
             archived.reserve(descriptorCount);
+            ComponentMask archivedIds;   // ids resolved so far, to refuse a repeated descriptor
 
             for (uint32_t i = 0; i < descriptorCount; ++i)
             {
@@ -1142,6 +1186,15 @@ namespace Astra
 
                 if (it != registryDescriptors.end())
                 {
+                    // A component named twice would build two columns for one id.
+                    // Hashes resolve to distinct ids, so a repeated id is a repeated
+                    // descriptor: corrupt input.
+                    if (archivedIds.Test(it->id))
+                    {
+                        return ResultType::Err(SerializationError::CorruptedData);
+                    }
+                    archivedIds.Set(it->id);
+
                     const bool diverted = hooks && hooks->IsDiverted(it->id);
                     archived.push_back(ArchivedColumn{*it, size, hasDisabledSection != 0, diverted});
                     if (!diverted)
@@ -1155,30 +1208,23 @@ namespace Astra
                 }
             }
 
-            // CR-4: the on-disk ComponentMask words (read above into `mask`) hold the
-            // SAVING run's ComponentID bit positions. ComponentIDs are assigned per-run
-            // and are NOT stable across processes, so constructing the archetype from
-            // those raw bits desyncs Has<T>/queries/the archetype-map key when the
-            // archive is loaded in a different run. The per-descriptor block, by
-            // contrast, is keyed on the stable TypeID::Hash() and was just resolved to
-            // THIS run's descriptors (each carrying this run's desc.id, tags included).
-            // Rebuild the mask from those resolved ids so it is correct in the loading
-            // run; the raw disk words are consumed off the wire but their VALUES are not
-            // trusted.
+            // The mask is always rebuilt from the descriptors, which are keyed on the
+            // stable TypeID::Hash() and were just resolved to THIS run's descriptors (each
+            // carrying this run's desc.id, tags included). ComponentIDs are assigned per
+            // run, so the mask words an older record carries hold the SAVING run's bit
+            // positions and are never used as the mask.
             ComponentMask localMask;
             for (const auto& d : descriptors)
             {
                 localMask.Set(d.id);
             }
 
-            // Cross-process integrity check: the saved mask's popcount is run-
-            // independent (it counts how many components the archetype has, not which
-            // ids), so it must equal the descriptor count regardless of process. A
-            // mismatch means the mask half and the descriptor half of the record
-            // disagree -> corrupt/crafted input.
-            // s8.3: the disk mask counts every ARCHIVED component (run-independent,
-            // archive-internal); the rebuilt localMask counts only the Table ones.
-            if (mask.Count() != archived.size())
+            // Older records only: their mask's popcount is run-independent (it counts the
+            // archetype's components, not which ids), so it must equal the descriptor
+            // count. A mismatch means the two halves of the record disagree -> corrupt
+            // input. The disk mask counts every ARCHIVED component; the rebuilt localMask
+            // counts only the ones this registry stores in tables.
+            if (legacyRecord && legacyMaskCount != archived.size())
             {
                 return ResultType::Err(SerializationError::CorruptedData);
             }

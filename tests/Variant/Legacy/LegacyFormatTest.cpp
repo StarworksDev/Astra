@@ -8,13 +8,16 @@
 
 #include <gtest/gtest.h>
 #include <Astra/Astra.hpp>
+#include <bit>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <memory>
 #include <span>
 #include <vector>
 #include "../../TestComponents.hpp"
 #include "../../Support/ArchetypeManagerFixture.hpp"
+#include "../../Support/ArchiveRecord.hpp"
 #include "../../Support/NamedWorld.hpp"
 #include "../../Support/StorageOverride.hpp"
 
@@ -183,10 +186,7 @@ TEST_F(BinarySerializationTests, LegacyFormatLoadsAllEnabled)
 
         Astra::ComponentMask mask;
         mask.Set(hierId);
-        for (size_t i = 0; i < Astra::ComponentMask::WORD_COUNT; ++i)
-        {
-            writer(mask.Data()[i]);
-        }
+        Astra::TestSupport::WriteArchetypeMaskField(writer, mask, header.version);   // the writer itself reports the current version
 
         writer(static_cast<uint64_t>(chunkEntityCount));   // archetype entityCount
         writer(entitiesPerChunk);
@@ -327,8 +327,7 @@ namespace
             Astra::ComponentMask mask;
             mask.Set(tag.id);
             mask.Set(pos.id);
-            for (size_t i = 0; i < Astra::ComponentMask::WORD_COUNT; ++i)
-                writer(mask.Data()[i]);
+            Astra::TestSupport::WriteArchetypeMaskField(writer, mask, header.version);   // the writer itself reports the current version
             writer(static_cast<uint64_t>(kTagArchiveCount));      // archetype entityCount
             writer(static_cast<uint64_t>(8));                     // entitiesPerChunk bound
             writer(static_cast<uint32_t>(1));                     // chunkCount
@@ -450,4 +449,123 @@ TEST(EnableableTagSerialization, BitOnlySectionIsConsumedWhenThisBuildHasNoColum
     Astra::ArchetypeChunk& chunk = *archetype->GetChunks()[0];
     for (uint32_t i = 0; i < kTagArchiveCount; ++i)
         EXPECT_EQ(chunk.GetComponent<Position>(i)->x, static_cast<float>(i)) << "stream desync at " << i;
+}
+
+// Archetype records older than kArchetypeCountRecordVersion keep their mask words.
+// This binary reads the checked-in v6 blobs, which a 192-id build wrote with three.
+static_assert(Astra::kLegacyArchiveMaskWords == 3, "AstraTestLegacy reads archives written with 3 mask words");
+
+namespace
+{
+    uint64_t ReadU64At(const std::vector<std::byte>& buf, size_t offset)
+    {
+        uint64_t v = 0;
+        std::memcpy(&v, buf.data() + offset, sizeof(v));
+        return v;
+    }
+}
+
+TEST(LegacyFormat, V6RecordKeepsMaskWords)
+{
+    Astra::Registry reg;
+    (void)reg.CreateEntity<Position, Velocity>();
+    Astra::Archetype* arch = reg.GetArchetypeManager()->FindArchetype<Position, Velocity>();
+    ASSERT_NE(arch, nullptr);
+
+    std::vector<std::byte> buf;
+    {
+        Astra::BinaryWriter writer(buf);   // memory mode: compression None
+        Astra::BinaryHeader header;
+        header.version = 6;
+        writer.WriteHeader(header);        // the writer's version follows the stamp
+        arch->Serialize(writer);
+        ASSERT_FALSE(writer.HasError());
+    }
+
+    constexpr size_t kHeader = sizeof(Astra::BinaryHeader);
+    ASSERT_GE(buf.size(), kHeader + (Astra::kLegacyArchiveMaskWords + 1) * sizeof(uint64_t));
+    size_t bits = 0;
+    for (size_t w = 0; w < Astra::kLegacyArchiveMaskWords; ++w)
+        bits += static_cast<size_t>(std::popcount(ReadU64At(buf, kHeader + w * sizeof(uint64_t))));
+    EXPECT_EQ(bits, 2u);
+    EXPECT_EQ(ReadU64At(buf, kHeader + Astra::kLegacyArchiveMaskWords * sizeof(uint64_t)), 1u);   // entity count
+
+    // And a v6 reader takes the words back off.
+    std::vector<Astra::ComponentDescriptor> descriptors;
+    reg.GetComponentRegistry()->GetAllDescriptors(descriptors);
+    Astra::BinaryReader reader{std::span<const std::byte>(buf)};
+    ASSERT_TRUE(reader.ReadHeader().IsOk());
+    ASSERT_EQ(reader.GetVersion(), 6u);
+    Astra::ArchetypeChunkPool pool;
+    auto loaded = Astra::Archetype::Deserialize(reader, descriptors, &pool);
+    ASSERT_TRUE(loaded.IsOk()) << "error " << static_cast<int>(*loaded.GetError());
+    EXPECT_EQ((*loaded.GetValue())->GetEntityCount(), 1u);
+}
+
+TEST(LegacyFormat, V6MaskPopcountMismatchIsCorrupt)
+{
+    auto cr = std::make_shared<Astra::ComponentRegistry>();
+    cr->RegisterComponents<Position, Velocity>();
+    const Astra::ComponentDescriptor* posDesc = cr->GetComponentDescriptor(Astra::TypeID<Position>::Value());
+    ASSERT_NE(posDesc, nullptr);
+    std::vector<Astra::ComponentDescriptor> descriptors;
+    cr->GetAllDescriptors(descriptors);
+
+    // A v6 record naming one descriptor, Position, under the given mask.
+    auto build = [&](const Astra::ComponentMask& mask)
+    {
+        std::vector<std::byte> buf;
+        Astra::BinaryHeader header;
+        header.version = 6;
+        const auto* raw = reinterpret_cast<const std::byte*>(&header);
+        buf.insert(buf.end(), raw, raw + sizeof(header));
+        {
+            Astra::BinaryWriter writer(buf);   // memory mode appends after the header bytes
+            Astra::TestSupport::WriteArchetypeMaskField(writer, mask, header.version);
+            writer(static_cast<uint64_t>(0));               // archetype entityCount
+            writer(static_cast<uint64_t>(1));               // max chunk entity count
+            writer(static_cast<uint32_t>(0));               // chunkCount
+            writer(static_cast<uint32_t>(1));               // descriptorCount
+            writer(posDesc->hash);
+            writer(static_cast<uint64_t>(posDesc->size));
+            writer(static_cast<uint64_t>(posDesc->alignment));
+            writer(posDesc->version);
+            writer(static_cast<uint8_t>(0));                // has-disabled-section flag
+            EXPECT_FALSE(writer.HasError());
+        }
+        return buf;
+    };
+
+    Astra::ArchetypeChunkPool pool;
+    {
+        Astra::ComponentMask honest;
+        honest.Set(posDesc->id);
+        const auto buf = build(honest);
+        Astra::BinaryReader reader{std::span<const std::byte>(buf)};
+        ASSERT_TRUE(reader.ReadHeader().IsOk());
+        auto ok = Astra::Archetype::Deserialize(reader, descriptors, &pool);
+        ASSERT_TRUE(ok.IsOk()) << "the matching-popcount control must load";
+    }
+    {
+        Astra::ComponentMask twoBits;
+        twoBits.Set(posDesc->id);
+        twoBits.Set(Astra::TypeID<Velocity>::Value());
+        const auto buf = build(twoBits);
+        Astra::BinaryReader reader{std::span<const std::byte>(buf)};
+        ASSERT_TRUE(reader.ReadHeader().IsOk());
+        auto bad = Astra::Archetype::Deserialize(reader, descriptors, &pool);
+        ASSERT_TRUE(bad.IsErr());
+        EXPECT_EQ(*bad.GetError(), Astra::SerializationError::CorruptedData);
+    }
+}
+
+// The legacy word helpers: bit i of word w is id 64 * w + i, and words past the
+// mask's own width read 0.
+TEST(LegacyFormat, LegacyMaskWordsHelpers)
+{
+    Astra::ComponentMask mask;
+    mask.Set(static_cast<Astra::ComponentID>(64 * Astra::kLegacyArchiveMaskWords - 1));
+    EXPECT_TRUE(Astra::Detail::MaskFitsLegacyWords(mask));
+    EXPECT_EQ(Astra::Detail::LegacyMaskWord(mask, Astra::kLegacyArchiveMaskWords - 1), 1ull << 63);
+    EXPECT_EQ(Astra::Detail::LegacyMaskWord(mask, Astra::kLegacyArchiveMaskWords + 5), 0u);
 }
