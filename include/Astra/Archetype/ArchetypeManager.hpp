@@ -1141,6 +1141,12 @@ namespace Astra
 
                 if (i == 0)
                 {
+                    // Record 0 is the root: the zero-component archetype every plain
+                    // CreateEntity() is placed in. A root holding a component would
+                    // hand it to every entity created after the load.
+                    if (archetype->GetMask().Any()) ASTRA_UNLIKELY
+                        return false;
+
                     // Repopulate the pre-existing root archetype entry instead of
                     // appending a new one.
                     m_archetypes[0].archetype = std::move(archetype);

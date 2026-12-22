@@ -5,6 +5,7 @@
 #include <limits>
 #include <memory>
 #include <span>
+#include <utility>
 #include <vector>
 #include "Astra/Archetype/Archetype.hpp"
 #include "Astra/Archetype/ArchetypeManager.hpp"
@@ -1358,4 +1359,26 @@ TEST(LoadRobustness, ManyDuplicateArchetypeRecordsMergeIntoOne)
     }
     EXPECT_EQ(out.Size(), static_cast<size_t>(kEntities / 2));
     EXPECT_EQ(out.ValidateStorageInvariants(), "");
+}
+
+// Record 0 is the root: the zero-component archetype every plain CreateEntity()
+// is placed in. An archive whose record 0 holds a component used to load, and every
+// entity created afterwards silently got that component.
+TEST(LoadRobustness, RootRecordWithAComponentIsRefused)
+{
+    TwoSlotWorld w;
+    std::vector<Astra::Archetype*> records = Astra::TestSupport::ArchetypeRecords(w.reg);
+    ASSERT_EQ(records.size(), 2u);
+    ASSERT_FALSE(records[0]->GetMask().Any());
+    ASSERT_TRUE(records[1]->GetMask().Any());
+
+    // Swap the root and the Position record, and the rows with them.
+    std::swap(records[0], records[1]);
+    for (EntityMapRow& row : w.rows)
+        row.archetype = 1u - row.archetype;
+    const auto archive = Astra::TestSupport::RewriteArchive(w.reg, [&](Astra::BinaryWriter& out)
+    {
+        Astra::TestSupport::WriteManagerBlock(out, records, w.rows);
+    });
+    ExpectRefusedAsCorrupt(archive);
 }
