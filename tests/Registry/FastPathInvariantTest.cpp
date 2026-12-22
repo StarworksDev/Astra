@@ -188,7 +188,11 @@ TEST(FastPathValidity, MutableTableReadThroughADeadHandleStampsNothing)
     {
         EXPECT_EQ(reg.GetComponent<Position>(h), nullptr) << what;
         EXPECT_EQ(reg.GetComponent<TrackedPos>(h), nullptr) << what;
+        EXPECT_FALSE(reg.Modified<Position>(h)) << what;
+        EXPECT_FALSE(reg.Modified(h, Astra::TypeID<TrackedPos>::Value())) << what;
+        EXPECT_FALSE(reg.SetIfNeq(h, Position{5, 5, 5})) << what;
     }
+    EXPECT_EQ(std::as_const(reg).GetComponent<Position>(dh.occupant)->x, 0.0f);   // SetIfNeq never reached it
     EXPECT_EQ(ColumnVersionOf<Position>(reg, dh.occupant), before);
     EXPECT_EQ(TicksOf<TrackedPos>(reg, dh.occupant).changed, trackedBefore);
 }
@@ -216,6 +220,12 @@ TEST(FastPathValidity, SparseReadsAndAddsMissForEveryDeadHandle)
         return e;
     });
     ExpectReadsMiss<PosS>(reg, dh);
+    EXPECT_EQ(reg.GetComponent<PosS>(dh.occupant)->y, 5.0f);
+    for (const auto& [what, h] : dh.handles)
+    {
+        EXPECT_FALSE(reg.Modified<PosS>(h)) << what;
+        EXPECT_FALSE(reg.SetIfNeq(h, PosS{9, 9, 9})) << what;
+    }
     EXPECT_EQ(reg.GetComponent<PosS>(dh.occupant)->y, 5.0f);
 
     // The sparse add path: the occupant already holds PosS, so take it off first.

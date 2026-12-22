@@ -411,7 +411,9 @@ namespace Astra
         bool AddComponent(Entity entity, const T& component)
         {
             AssertContextAffinity();
-            if (!m_entityManager.IsValid(entity))
+            // One lookup validates the handle and hands the Table path its record.
+            EntityRecord* live = m_entityManager.GetLiveRecord(entity);
+            if (!live)
                 return false;
             if (IsUniversalT<T>()) ASTRA_UNLIKELY
                 return UniversalAddAnswer(entity, TypeID<T>::Value());   // always present: today's present-component rule, no signal (s3.3, s12.2)
@@ -443,7 +445,7 @@ namespace Astra
                 }
             }
 
-            T* newComponent = m_archetypeManager->AddComponent<T>(entity, component);
+            T* newComponent = m_archetypeManager->AddComponentToRecord<T>(entity, *live, component);
 
             if (newComponent)
             {
@@ -457,7 +459,8 @@ namespace Astra
         {
             AssertContextAffinity();
             // See AddComponent (IM-24): stale/invalid handle -> graceful false, no abort.
-            if (!m_entityManager.IsValid(entity))
+            EntityRecord* live = m_entityManager.GetLiveRecord(entity);
+            if (!live)
                 return false;
             if (IsUniversalT<T>()) ASTRA_UNLIKELY
                 return UniversalAddAnswer(entity, TypeID<T>::Value());   // always present: see AddComponent
@@ -489,7 +492,7 @@ namespace Astra
                 }
             }
 
-            T* component = m_archetypeManager->AddComponent<T>(entity, std::forward<Args>(args)...);
+            T* component = m_archetypeManager->AddComponentToRecord<T>(entity, *live, std::forward<Args>(args)...);
 
             if (component)
             {
@@ -718,14 +721,21 @@ namespace Astra
         // Non-const access counts as a write for change detection (spec §3.3):
         // T's chunk column is stamped with the current tick. Use the const
         // overload (e.g. via std::as_const) for a read that must not stamp.
+        //
+        // Handle validation (this, the const twin, HasComponent, SetIfNeq): the archetype
+        // route validates the handle against the record it reads anyway, version match
+        // plus a located archetype. That refuses every handle IsValid refuses, because a
+        // dead slot holds version 0 and no archetype (the location is cleared before the
+        // version, and a fresh or reset segment is zeroed). The store route checks
+        // IsValid before it reaches the store.
         template<Component T>
         ASTRA_NODISCARD T* GetComponent(Entity entity)
         {
             AssertContextAffinity();
-            if (!m_entityManager.IsValid(entity))
-                return nullptr;
             if (RoutesToStore<T>()) ASTRA_UNLIKELY
             {
+                if (!m_entityManager.IsValid(entity)) ASTRA_UNLIKELY
+                    return nullptr;
                 // A mutable fetch is a write (spec s3.3), as for a chunk column. A tag has
                 // no value to stamp.
                 T* component = StoreGet<T>(entity);
@@ -743,22 +753,18 @@ namespace Astra
         ASTRA_NODISCARD const T* GetComponent(Entity entity) const
         {
             AssertContextAffinity();
-            if (!m_entityManager.IsValid(entity))
-                return nullptr;
             if (RoutesToStore<T>()) ASTRA_UNLIKELY
-                return StoreGet<T>(entity);
-            return m_archetypeManager->GetComponent<T>(entity);
+                return m_entityManager.IsValid(entity) ? StoreGet<T>(entity) : nullptr;
+            return m_archetypeManager->GetComponent<T>(entity);   // validates the handle (see above)
         }
 
         template<Component T>
         ASTRA_NODISCARD bool HasComponent(Entity entity) const
         {
             AssertContextAffinity();
-            if (!m_entityManager.IsValid(entity))
-                return false;
             if (RoutesToStore<T>()) ASTRA_UNLIKELY
-                return StoreLookup(entity, TypeID<T>::Value()) != nullptr;
-            return m_archetypeManager->HasComponent<T>(entity);
+                return m_entityManager.IsValid(entity) && StoreLookup(entity, TypeID<T>::Value()) != nullptr;
+            return m_archetypeManager->HasComponent<T>(entity);   // validates the handle (see GetComponent)
         }
 
         // ---- Change detection, explicit write side (spec §3.3) ----
@@ -768,8 +774,7 @@ namespace Astra
         bool Modified(Entity entity)
         {
             AssertContextAffinity();
-            if (!m_entityManager.IsValid(entity)) return false;
-            return MarkWrittenRouted(entity, TypeID<T>::Value());
+            return MarkWrittenRouted(entity, TypeID<T>::Value());   // validates the handle on every route
         }
 
         // Type-erased twin of Modified<T>: for hash/descriptor-driven writers (an
@@ -781,8 +786,7 @@ namespace Astra
         bool Modified(Entity entity, ComponentID id)
         {
             AssertContextAffinity();
-            if (!m_entityManager.IsValid(entity)) return false;
-            return MarkWrittenRouted(entity, id);
+            return MarkWrittenRouted(entity, id);   // validates the handle on every route
         }
 
         // Per-entity change query OUTSIDE a view (spec 2026-09-11 Arcane adoption
@@ -836,9 +840,11 @@ namespace Astra
         bool SetIfNeq(Entity entity, const T& value)
         {
             AssertContextAffinity();
-            if (!m_entityManager.IsValid(entity)) return false;
-            T* current = RoutesToStore<T>() ? StoreGet<T>(entity)                       // non-stamping fetch,
-                                            : m_archetypeManager->GetComponent<T>(entity);   // either storage
+            // Non-stamping fetch from either storage; each route validates the handle
+            // (see GetComponent).
+            T* current = RoutesToStore<T>()
+                ? (m_entityManager.IsValid(entity) ? StoreGet<T>(entity) : nullptr)
+                : m_archetypeManager->GetComponent<T>(entity);
             if (!current) return false;
             if (*current == value) return false;
             *current = value;
