@@ -342,7 +342,7 @@ TEST(ComponentModule, ReflectedOverAlignedTypeNeverTouchesMetaRegistry)
     // a reflected + over-aligned type used to commit a live, component-LINKED
     // TypeMeta and only then have its descriptor refused. The meta and its
     // hash<->id link then outlived the module forever -- ReleaseModule skips an
-    // id whose m_present bit was never set, and the guarded MetaRegistry::Erase
+    // id whose `present` flag was never set, and the guarded MetaRegistry::Erase
     // permanently refuses a component-linked hash. The alignment refusal is now
     // hoisted above every side effect.
     InstalledContext ctx;

@@ -21,6 +21,7 @@
 #include "../Serialization/BinaryReader.hpp"
 #include "../Serialization/BinaryWriter.hpp"
 #include "Component.hpp"
+#include "ComponentIdTable.hpp"
 
 namespace Astra
 {
@@ -32,13 +33,13 @@ namespace Astra
     public:
         ComponentRegistry()
         {
-            // m_hashToID (hash -> id) holds at most MAX_COMPONENTS entries and is
-            // never erased; reserve past the ceiling so registration never
-            // rehashes it. Descriptor POINTER stability is guaranteed structurally
-            // by m_components being a fixed directly-indexed array (see the member
-            // declaration), so GetComponentDescriptor() pointers stay valid for the
-            // registry's life no matter how many types register.
-            m_hashToID.Reserve(MAX_COMPONENTS * 2);
+            // m_hashToID (hash -> id) gains one entry per registered type and is
+            // never erased; reserving for twice the hot ids keeps ordinary
+            // registration from rehashing it. Descriptor POINTER stability does not
+            // depend on this: slots live in m_slots, whose slots never move (see the
+            // member declaration), so GetComponentDescriptor() pointers stay valid
+            // for the registry's life no matter how many types register.
+            m_hashToID.Reserve(std::size_t(kHotComponentThreshold) * 2);
         }
 
         // A type whose identity collided with an already-registered type (see
@@ -58,17 +59,18 @@ namespace Astra
                     "in the calling module first"))
                 return;
             const ComponentID id = TypeID<T>::Value();
-            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY  // guard before indexing m_registered
+            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY  // the component ceiling; removed with it
                 return;
-            if (m_registered[id].load(std::memory_order_acquire))
+            if (const Slot* warm = m_slots.Find(id); warm && warm->registered.load(std::memory_order_acquire))
                 return;                                // warm path: lock-free
             ModuleToken rebuildAs = nullptr;
             {
                 std::lock_guard<std::mutex> lock(m_registrationMutex);
-                if (m_registered[id].load(std::memory_order_relaxed))
+                Slot& slot = m_slots.GetOrCreate(id);
+                if (slot.registered.load(std::memory_order_relaxed))
                     return;                            // double-check under lock
                 rebuildAs = RegisterComponentImpl<T>(id);   // may refuse (over-aligned) -- that's fine
-                m_registered[id].store(true, std::memory_order_release);  // "attempt resolved for id"
+                slot.registered.store(true, std::memory_order_release);  // "attempt resolved for id"
             }
             if (rebuildAs != nullptr)
             {
@@ -105,7 +107,7 @@ namespace Astra
         // range purge is the fallback net for modules that never adopted it.
         // When that module is unloaded, every such descriptor is left aiming at
         // freed code. Worse, the first-registration guard in RegisterComponent
-        // means the type can never be rebuilt: m_registered[id] is still true, so
+        // means the type can never be rebuilt: the slot's `registered` is still true, so
         // a reloaded module's RegisterComponent<T> early-returns and the stale
         // pointers survive. The next call through one is an access violation.
         //
@@ -138,7 +140,7 @@ namespace Astra
         // first double-faults here -- that ordering is the documented contract.
         //
         // m_hashToID is intentionally left alone -- GetComponentDescriptorByHash
-        // resolves through GetComponentDescriptor, which is gated on m_present, so
+        // resolves through GetComponentDescriptor, which is gated on `present`, so
         // clearing the presence bit already makes the lookup miss. Re-registration
         // simply overwrites the same hash -> id entry with the same id.
         //
@@ -189,11 +191,11 @@ namespace Astra
             size_t dropped = 0;
             {
                 std::lock_guard<std::mutex> lock(m_registrationMutex);
-                for (size_t id = 0; id < MAX_COMPONENTS; ++id)
+                m_slots.ForEachAllocated([&](ComponentID id, Slot& slot)
                 {
                     // Strip in-range SHADOW entries for this id first, regardless
                     // of whether the live entry is owned by this range.
-                    if (auto it = m_shadow.Find(static_cast<ComponentID>(id)); it != m_shadow.end())
+                    if (auto it = m_shadow.Find(id); it != m_shadow.end())
                     {
                         auto& list = it->second;
                         for (size_t i = list.size(); i-- > 0;)
@@ -209,16 +211,16 @@ namespace Astra
                         if (list.empty()) m_shadow.Erase(it);
                     }
 
-                    if (!m_present.Test(id) || !isOwned(m_components[id]))
-                        continue;
+                    if (!slot.present.load(std::memory_order_relaxed) || !isOwned(slot.desc))
+                        return;
 
                     // Live entry is in range: replace it via the same
                     // restore-newest-shadow-or-clear path ReleaseModule uses
-                    // (rather than unconditionally blanking). m_owner[id] and
-                    // m_metaModule[id] are updated inside RestoreOrClearSlot.
-                    RestoreOrClearSlot(static_cast<ComponentID>(id), metaWork);
+                    // (rather than unconditionally blanking). The slot's owner and
+                    // metaModule are updated inside RestoreOrClearSlot.
+                    RestoreOrClearSlot(id, metaWork);
                     ++dropped;
-                }
+                });
             }
 
             for (const auto& w : metaWork)         // outside the lock: may run user reflection code
@@ -237,9 +239,11 @@ namespace Astra
 
         ASTRA_NODISCARD const ComponentDescriptor* GetComponentDescriptor(ComponentID id) const
         {
-            // Directly-indexed, pointer-stable: &m_components[id] never moves for
-            // the registry's lifetime, so callers may cache it safely.
-            return (id < MAX_COMPONENTS && m_present.Test(id)) ? &m_components[id] : nullptr;
+            // Lock-free and pointer-stable: a slot never moves for the registry's
+            // lifetime, so callers may cache the pointer. `present` is published with
+            // release order after the descriptor is written.
+            const Slot* slot = m_slots.Find(id);
+            return (slot && slot->present.load(std::memory_order_acquire)) ? &slot->desc : nullptr;
         }
         
         ASTRA_NODISCARD const ComponentDescriptor* GetComponentDescriptorByHash(uint64_t hash) const
@@ -264,9 +268,11 @@ namespace Astra
         template<typename Fn>
         void ForEachComponent(Fn&& fn) const
         {
-            for (size_t id = 0; id < MAX_COMPONENTS; ++id)
-                if (m_present.Test(id))
-                    fn(static_cast<ComponentID>(id), m_components[id]);
+            m_slots.ForEachAllocated([&fn](ComponentID id, const Slot& slot)
+            {
+                if (slot.present.load(std::memory_order_acquire))
+                    fn(id, slot.desc);
+            });
         }
 
         // Birth-context affinity anchor: the TypeContext this registry's ids
@@ -277,7 +283,7 @@ namespace Astra
 
         ASTRA_NODISCARD size_t Size() const
         {
-            return m_present.Count();
+            return m_presentCount.load(std::memory_order_relaxed);
         }
 
         // Introduced for registration-lifecycle tests + AstraStudio's registry
@@ -290,10 +296,8 @@ namespace Astra
         void GetAllDescriptors(std::vector<ComponentDescriptor>& descriptors) const
         {
             descriptors.clear();
-            descriptors.reserve(m_present.Count());
-            for (size_t id = 0; id < MAX_COMPONENTS; ++id)
-                if (m_present.Test(id))
-                    descriptors.push_back(m_components[id]);
+            descriptors.reserve(Size());
+            ForEachComponent([&descriptors](ComponentID, const ComponentDescriptor& desc) { descriptors.push_back(desc); });
         }
 
         // ==== ComponentModule plumbing (spec 2026-08-09) ====================
@@ -310,7 +314,7 @@ namespace Astra
         // Pure descriptor build: size/alignment/triviality/hash/version/fn-pointers,
         // extracted from RegisterComponentImpl so ComponentModule can build the
         // same descriptor for an OWNED registration. Static (no `this`): does not
-        // touch m_componentNames/m_components/m_present/m_hashToID -- desc.name
+        // touch m_componentNames/m_slots/m_hashToID -- desc.name
         // is left unset; the caller stores it via StoreComponentName. `meta` is
         // whatever the caller already resolved (may be null); this function never
         // queries MetaRegistry itself, so it has no opinion on which TypeContext
@@ -417,7 +421,8 @@ namespace Astra
 
         ASTRA_NODISCARD uint32_t GetOwner(ComponentID id) const
         {
-            return (id < MAX_COMPONENTS) ? m_owner[id] : 0u;
+            const Slot* slot = m_slots.Find(id);
+            return slot ? slot->owner : 0u;
         }
 
         // Snapshot of a slot's previously-live entry, taken when a different
@@ -473,7 +478,7 @@ namespace Astra
             if (!ASTRA_ENSURE_ALWAYS(GetTypeContext() == m_birthContext,
                     "ComponentRegistry: InstallOwned from a foreign-context module"))
                 return InstallResult::Refused;
-            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY
+            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY   // the component ceiling; removed with it
             {
                 return InstallResult::Refused;
             }
@@ -502,14 +507,15 @@ namespace Astra
                 // std::string_view from a null pointer is UB, and a hand-built
                 // descriptor may legitimately arrive with desc.name unset.
                 desc.name = StoreComponentName(desc.name ? desc.name : "");
+                Slot& slot = m_slots.GetOrCreate(id);
 
-                if (m_present.Test(id))
+                if (slot.present.load(std::memory_order_relaxed))
                 {
-                    if (m_owner[id] != owner)
+                    if (slot.owner != owner)
                     {
-                        overrideNotice = DescribeOverride(owner, m_owner[id], m_components[id].name);
-                        overrideSameName = (ModuleNameOf(owner) == ModuleNameOf(m_owner[id]));
-                        m_shadow[id].push_back(ShadowEntry{m_owner[id], m_components[id], m_metaModule[id]});
+                        overrideNotice = DescribeOverride(owner, slot.owner, slot.desc.name);
+                        overrideSameName = (ModuleNameOf(owner) == ModuleNameOf(slot.owner));
+                        m_shadow[id].push_back(ShadowEntry{slot.owner, slot.desc, slot.metaModule});
                         result = InstallResult::Overrode;
                     }
                     else
@@ -521,20 +527,20 @@ namespace Astra
                         // that reports it runs after the lock scope closes --
                         // its failure handler is user code, exactly like the
                         // override notice's log sink.
-                        refusedReplace = ((m_components[id].meta != nullptr) != (desc.meta != nullptr));
+                        refusedReplace = ((slot.desc.meta != nullptr) != (desc.meta != nullptr));
                         result = InstallResult::Replaced;
                     }
                 }
 
                 if (!refusedReplace)   // refused: the slot is left untouched
                 {
-                    m_components[id] = desc;
+                    slot.desc = desc;
                     NoteStorage(desc);
-                    m_present.Set(id);
+                    MarkPresent(slot);
                     m_hashToID[desc.hash] = id;
-                    m_owner[id] = owner;
-                    m_metaModule[id] = module;
-                    m_registered[id].store(true, std::memory_order_release);
+                    slot.owner = owner;
+                    slot.metaModule = module;
+                    slot.registered.store(true, std::memory_order_release);
                 }
             }
             if (refusedReplace)
@@ -576,10 +582,10 @@ namespace Astra
 
             SmallVector<MetaRelease, 4> metaWork;
             std::lock_guard<std::mutex> lock(m_registrationMutex);
-            for (size_t id = 0; id < MAX_COMPONENTS; ++id)
+            m_slots.ForEachAllocated([&](ComponentID id, Slot& slot)
             {
                 // Drop this owner's SHADOWED entries wherever they sit.
-                if (auto it = m_shadow.Find(static_cast<ComponentID>(id)); it != m_shadow.end())
+                if (auto it = m_shadow.Find(id); it != m_shadow.end())
                 {
                     auto& list = it->second;
                     for (size_t i = list.size(); i-- > 0;)
@@ -593,11 +599,11 @@ namespace Astra
                     }
                     if (list.empty()) m_shadow.Erase(it);
                 }
-                if (!m_present.Test(id) || m_owner[id] != owner)
-                    continue;
+                if (!slot.present.load(std::memory_order_relaxed) || slot.owner != owner)
+                    return;
                 // This owner's entry is LIVE: restore newest shadow, or clear.
-                RestoreOrClearSlot(static_cast<ComponentID>(id), metaWork);
-            }
+                RestoreOrClearSlot(id, metaWork);
+            });
             return metaWork;
         }
 
@@ -646,15 +652,14 @@ namespace Astra
         {
             DepartingEntries out;
             std::lock_guard<std::mutex> lock(m_registrationMutex);
-            for (size_t raw = 0; raw < MAX_COMPONENTS; ++raw)
+            m_slots.ForEachAllocated([&](ComponentID id, const Slot& slot)
             {
-                const auto id = static_cast<ComponentID>(raw);
                 if (auto it = m_shadow.Find(id); it != m_shadow.end())
                     for (const auto& entry : it->second)
                         if (departs(entry.owner, entry.desc)) out.push_back({id, entry.desc});
-                if (m_present.Test(raw) && departs(m_owner[raw], m_components[raw]))
-                    out.push_back({id, m_components[raw]});
-            }
+                if (slot.present.load(std::memory_order_relaxed) && departs(slot.owner, slot.desc))
+                    out.push_back({id, slot.desc});
+            });
             return out;
         }
 
@@ -699,26 +704,30 @@ namespace Astra
         // / double-fault contract a restored shadow entry depends on.
         void RestoreOrClearSlot(ComponentID id, SmallVector<MetaRelease, 4>& metaWork)
         {
-            if (m_components[id].meta)
-                metaWork.push_back(MetaRelease{m_components[id].hash, m_metaModule[id]});
+            Slot& slot = m_slots.GetOrCreate(id);   // exists: only a present slot is restored or cleared
+            if (slot.desc.meta)
+                metaWork.push_back(MetaRelease{slot.desc.hash, slot.metaModule});
 
             if (auto it = m_shadow.Find(id); it != m_shadow.end() && !it->second.empty())
             {
                 ShadowEntry restored = std::move(it->second.back());
                 it->second.pop_back();
                 if (it->second.empty()) m_shadow.Erase(it);
-                m_components[id]  = restored.desc;        // same address, new contents
+                slot.desc       = restored.desc;          // same address, new contents
                 NoteStorage(restored.desc);
-                m_owner[id]       = restored.owner;
-                m_metaModule[id]  = restored.module;
+                slot.owner      = restored.owner;
+                slot.metaModule = restored.module;
             }
             else
             {
-                m_components[id] = ComponentDescriptor{};
-                m_present.Reset(id);
-                m_owner[id] = 0;
-                m_metaModule[id] = nullptr;
-                m_registered[id].store(false, std::memory_order_release);
+                // Unpublish before blanking, so a lock-free reader that still sees
+                // `present` reads the departing descriptor, not a half-cleared one.
+                slot.present.store(false, std::memory_order_release);
+                m_presentCount.fetch_sub(1, std::memory_order_relaxed);
+                slot.desc = ComponentDescriptor{};
+                slot.owner = 0;
+                slot.metaModule = nullptr;
+                slot.registered.store(false, std::memory_order_release);
             }
         }
 
@@ -734,7 +743,7 @@ namespace Astra
         // Builds the override-notice body for InstallOwned's different-owner branch
         // (emitted at info, or trace when the two owners share a name -- see the call
         // site). `componentName` may be null (defensive only -- the live slot always
-        // has a name once m_present is set).
+        // has a name once `present` is set).
         std::string DescribeOverride(uint32_t newOwner, uint32_t prevOwner, const char* componentName) const
         {
             std::string msg = "ComponentModule: module '";
@@ -756,7 +765,7 @@ namespace Astra
         {
             ASTRA_ASSERT(id < MAX_COMPONENTS,
                          "Component ID space exhausted (MAX_COMPONENTS); raise ASTRA_MAX_COMPONENTS");
-            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY
+            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY   // the component ceiling; removed with it
             {
                 // Refuse registration so failure is observable (descriptor
                 // lookup returns nullptr; Registry::AddComponent returns
@@ -814,13 +823,14 @@ namespace Astra
                     MetaRegistry::Instance().Acquire(desc.hash, who.token);
                 }
 
-                // Directly indexed; the array slot is pointer-stable for life.
-                m_components[id] = desc;
+                // The slot is pointer-stable for life.
+                Slot& slot = m_slots.GetOrCreate(id);
+                slot.desc = desc;
                 NoteStorage(desc);
-                m_present.Set(id);
+                MarkPresent(slot);
                 m_hashToID[desc.hash] = id;
-                m_owner[id] = 0;  // anonymous: this path never goes through a ComponentModule
-                m_metaModule[id] = who.token;
+                slot.owner = 0;  // anonymous: this path never goes through a ComponentModule
+                slot.metaModule = who.token;
                 return needsRebuild ? who.token : nullptr;
             }
         }
@@ -930,29 +940,64 @@ namespace Astra
             }
         }
 
-        // Descriptors live in a directly-indexed, POINTER-STABLE array: ComponentID
-        // is a dense 0..MAX_COMPONENTS-1 index (ComponentMask bit == ComponentID),
-        // so a hash map keyed by it was both slower and unstable -- a FlatMap rehash
-        // moved the slot a cached descriptor pointer referenced, dangling it (the
-        // ResourceStorage teardown segfault). A fixed array never moves, so every
-        // GetComponentDescriptor() pointer stays valid for the registry's life.
-        std::array<ComponentDescriptor, MAX_COMPONENTS> m_components{};
+        // Everything the registry keeps per component id. `desc` is the live descriptor;
+        // `present` says one lives there; `registered` says the first registration
+        // attempt for the id has resolved (it stays true when that attempt was refused,
+        // so the warm path does not retry); `owner` is the module owning the live
+        // entry (0 = anonymous, i.e. RegisterComponent, never a ComponentModule);
+        // `metaModule` is the module token the live entry's meta ref was acquired
+        // under, so a departing entry is released against the right binder (spec
+        // 2026-09-09 s3.4). Everything but the two atomics is written only under
+        // m_registrationMutex. NOTE: the registry destructor releases NOTHING --
+        // anonymous entries outlive their registry exactly as before (registry-less
+        // GetMeta readers depend on it); over-holding is the safe direction.
+        struct Slot
+        {
+            ComponentDescriptor desc{};
+            std::atomic<bool> registered{false};
+            std::atomic<bool> present{false};
+            uint32_t owner = 0;
+            ModuleToken metaModule = nullptr;
+        };
+
+        // Publishes a slot whose descriptor was just written. Caller holds
+        // m_registrationMutex.
+        void MarkPresent(Slot& slot) noexcept
+        {
+            if (!slot.present.load(std::memory_order_relaxed))
+            {
+                slot.present.store(true, std::memory_order_release);
+                m_presentCount.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+
+        // Per-id state, indexed directly by ComponentID. Slots never move: a hash map
+        // keyed by id once moved the slot a cached descriptor pointer referenced on
+        // rehash (the ResourceStorage teardown segfault), so every
+        // GetComponentDescriptor() pointer stays valid for the registry's life, for hot
+        // and cold ids alike. Cold slots live in pages allocated on first registration.
+        // Lock-free readers (GetComponentDescriptor, RegisterComponent's warm path)
+        // see a slot through its acquire-loaded flags. A same-owner replace or an
+        // override rewrites `desc` while `present` stays true, so such a reader can
+        // observe that write; the module discipline (no lookups of a type while its
+        // module re-registers it) is what keeps that safe.
+        ComponentIdTable<Slot> m_slots;
+        std::atomic<std::size_t> m_presentCount{0};   // slots with `present` set
         std::atomic<bool> m_anySparse{false};   // see MaySpawnSparse
         void NoteStorage(const ComponentDescriptor& d) noexcept
         {
             if (d.storage == Storage::Sparse)
                 m_anySparse.store(true, std::memory_order_relaxed);
         }
-        ComponentMask m_present;  // which ids in m_components hold a registered descriptor
         FlatMap<uint64_t, ComponentID> m_hashToID;  // hash -> id (sparse; stays a hash map)
         // Use deque instead of vector to prevent pointer invalidation when adding new names.
         // Vector reallocation would invalidate all c_str() pointers stored in ComponentDescriptor::name
         std::deque<std::string> m_componentNames;
 
-        // First-registration guard. m_registered[id] is set once per type; the
-        // warm path is a lock-free acquire-load (replacing the old Contains()
-        // lookup). m_registrationMutex serializes the one-time cold path so two
-        // workers first-registering different types can't race the containers.
+        // First-registration guard: a slot's `registered` is set once per type; the
+        // warm path is a lock-free acquire-load. m_registrationMutex serializes the
+        // one-time cold path so two workers first-registering different types can't
+        // race the containers.
         // non-copyable: holds a registration mutex + atomics (ComponentRegistry
         // is only ever held via std::shared_ptr; never copied/moved by value).
         // The TypeContext this registry was constructed under (NSDMI: captured
@@ -961,20 +1006,7 @@ namespace Astra
         TypeContext* m_birthContext = GetTypeContext();
 
         std::mutex m_registrationMutex;
-        std::atomic<bool> m_registered[MAX_COMPONENTS] = {};
 
-        // ComponentModule plumbing. m_owner tracks who owns the LIVE entry at
-        // each id (0 = anonymous, i.e. registered via RegisterComponent, never
-        // through a module); m_metaModule records the module token the LIVE
-        // entry's meta ref was acquired under, so the departing entry can be
-        // released against the right binder (spec 2026-09-09 §3.4). Both are
-        // written only under m_registrationMutex (RegisterComponentImpl /
-        // InstallOwned / RestoreOrClearSlot). NOTE: the registry destructor
-        // releases NOTHING -- anonymous entries outlive their registry exactly
-        // as before (registry-less GetMeta readers depend on it); over-holding
-        // is the safe direction (spec §3.6 c).
-        uint32_t m_owner[MAX_COMPONENTS] = {};
-        ModuleToken m_metaModule[MAX_COMPONENTS] = {};
         uint32_t m_nextModuleId = 1;         // module ids; issued under m_registrationMutex
         std::deque<std::string> m_moduleNames;  // index = moduleId - 1; diagnostics
 

@@ -9,6 +9,10 @@
 #include <vector>
 #include <memory>
 #include <chrono>
+#include <atomic>
+#include <thread>
+#include "../Support/RawDescriptors.hpp"
+#include "../Support/StorageOverride.hpp"
 
 class ComponentRegistryTest : public ::testing::Test
 {
@@ -888,4 +892,108 @@ TEST(EnableableTrait, DescriptorSnapshotsTrait)
     EXPECT_TRUE(dHierarchy->isEnableable);
     EXPECT_TRUE(dTimer->isEnableable);
     EXPECT_FALSE(dOff->isEnableable);
+}
+
+// ---- Per-id slots: pointer stability, walk order, lock-free reads, counts ----------------
+
+TEST(ComponentRegistry, SlotsArePointerStableAcrossInstalls)
+{
+    Astra::TestSupport::ScopedDefaultTypeContext ctx;
+    Astra::ComponentRegistry creg;
+    ASSERT_EQ(Astra::TestSupport::InstallRaw(creg, {10}), 1u);
+    const Astra::ComponentDescriptor* held = creg.GetComponentDescriptor(10);
+    ASSERT_NE(held, nullptr);
+
+    EXPECT_EQ(Astra::TestSupport::InstallRawRange(creg, 11, 110), 100u);
+
+    EXPECT_EQ(creg.GetComponentDescriptor(10), held);
+    EXPECT_STREQ(held->name, "raw");
+    EXPECT_EQ(held->hash, Astra::TestSupport::RawDescriptor(10).hash);
+}
+
+TEST(ComponentRegistry, ForEachOrderUnchanged)
+{
+    Astra::TestSupport::ScopedDefaultTypeContext ctx;
+    Astra::ComponentRegistry creg;
+    ASSERT_EQ(Astra::TestSupport::InstallRaw(creg, {40, 7, 90}), 3u);
+
+    std::vector<Astra::ComponentID> visited;
+    creg.ForEachComponent([&](Astra::ComponentID id, const Astra::ComponentDescriptor& d)
+    {
+        EXPECT_EQ(d.id, id);
+        visited.push_back(id);
+    });
+    EXPECT_EQ(visited, (std::vector<Astra::ComponentID>{7, 40, 90}));
+    EXPECT_EQ(creg.Size(), 3u);
+
+    std::vector<Astra::ComponentDescriptor> all;
+    creg.GetAllDescriptors(all);
+    ASSERT_EQ(all.size(), 3u);
+    EXPECT_EQ(all[0].id, 7u);
+    EXPECT_EQ(all[1].id, 40u);
+    EXPECT_EQ(all[2].id, 90u);
+}
+
+// Readers call GetComponentDescriptor without the registration lock while a writer
+// installs new ids. A reader that sees a descriptor must see all of it.
+TEST(ComponentRegistry, DescriptorReadRacesRegistration)
+{
+    Astra::TestSupport::ScopedDefaultTypeContext ctx;
+    auto creg = std::make_unique<Astra::ComponentRegistry>();
+    constexpr Astra::ComponentID kLast = 120;
+    std::atomic<bool> done{false};
+    std::atomic<uint32_t> mismatches{0};
+
+    std::vector<std::thread> readers;
+    for (int r = 0; r < 3; ++r)
+    {
+        readers.emplace_back([&]
+        {
+            while (!done.load(std::memory_order_acquire))
+            {
+                for (Astra::ComponentID id = 0; id <= kLast; ++id)
+                {
+                    const Astra::ComponentDescriptor* d = creg->GetComponentDescriptor(id);
+                    if (d != nullptr && (d->id != id || d->hash != Astra::TestSupport::RawDescriptor(id).hash))
+                        mismatches.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        });
+    }
+    for (Astra::ComponentID id = 0; id <= kLast; ++id)
+        Astra::TestSupport::InstallRaw(*creg, {id});
+    done.store(true, std::memory_order_release);
+    for (auto& t : readers)
+        t.join();
+
+    EXPECT_EQ(mismatches.load(), 0u);
+    EXPECT_EQ(creg->Size(), std::size_t(kLast) + 1);
+}
+
+TEST(ComponentRegistry, OverrideAndReleaseKeepCount)
+{
+    Astra::TestSupport::ScopedDefaultTypeContext ctx;
+    Astra::ComponentRegistry creg;
+    const Astra::ModuleToken me = Astra::Detail::CurrentModuleIdentity().token;
+
+    EXPECT_EQ(creg.InstallOwned(7, 1u, Astra::TestSupport::RawDescriptor(7, "first"), me), Astra::InstallResult::Installed);
+    EXPECT_EQ(creg.InstallOwned(7, 2u, Astra::TestSupport::RawDescriptor(7, "second"), me), Astra::InstallResult::Overrode);
+    EXPECT_EQ(creg.Size(), 1u);
+    EXPECT_EQ(creg.GetOwner(7), 2u);
+
+    (void)creg.ReleaseModule(2u);
+    EXPECT_EQ(creg.GetOwner(7), 1u);
+    EXPECT_EQ(creg.Size(), 1u);
+    ASSERT_NE(creg.GetComponentDescriptor(7), nullptr);
+    EXPECT_STREQ(creg.GetComponentDescriptor(7)->name, "first");
+
+    (void)creg.ReleaseModule(1u);
+    EXPECT_EQ(creg.Size(), 0u);
+    EXPECT_EQ(creg.GetComponentDescriptor(7), nullptr);
+    EXPECT_EQ(creg.GetOwner(7), 0u);
+
+    // The slot can be installed again, and counts once.
+    EXPECT_EQ(creg.InstallOwned(7, 3u, Astra::TestSupport::RawDescriptor(7), me), Astra::InstallResult::Installed);
+    EXPECT_EQ(creg.InstallOwned(7, 3u, Astra::TestSupport::RawDescriptor(7), me), Astra::InstallResult::Replaced);
+    EXPECT_EQ(creg.Size(), 1u);
 }
