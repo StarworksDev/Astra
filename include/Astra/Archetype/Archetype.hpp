@@ -866,6 +866,23 @@ namespace Astra
         template<Component... Components, std::invocable<Entity, Components&...> Func>
         ASTRA_FORCEINLINE void ForEachChunkStamped(size_t chunkIndex, Func&& func) { ForEachChunkBody<true, Components...>(chunkIndex, std::forward<Func>(func)); }
 
+        // Unstamped walk of slots [begin, end) of one chunk, for one range of a parallel walk
+        // whose caller has already applied every chunk-level stamp. `end` is clamped to the
+        // chunk's count; an out-of-range chunk or an empty range walks nothing.
+        template<Component... Components, std::invocable<Entity, Components&...> Func>
+        ASTRA_FORCEINLINE void ForEachRange(size_t chunkIndex, size_t begin, size_t end, Func&& func)
+        {
+            if (chunkIndex >= m_chunks.size()) ASTRA_UNLIKELY
+                return;
+            ArchetypeChunk* chunk = m_chunks[chunkIndex].get();
+            const size_t count = chunk->GetCount();
+            if (end > count)
+                end = count;
+            if (begin >= end)
+                return;
+            ForEachRangeImpl<Components...>(chunk, begin, end, std::forward<Func>(func), std::index_sequence_for<Components...>{});
+        }
+
         void EnsureCapacity(size_t additionalCount)
         {
             size_t required = m_entityCount + additionalCount;
@@ -2119,6 +2136,20 @@ namespace Astra
             const auto& entities = chunk->GetEntities();
 
             for (size_t i = 0; i < count; ++i)
+            {
+                func(entities[i], GetComponentValue<Components>(std::get<Is>(arrays), i)...);
+            }
+        }
+
+        // ForEachImpl over slots [begin, end) only (ForEachRange has clamped both).
+        template<typename... Components, typename Func, size_t... Is>
+        ASTRA_FORCEINLINE void ForEachRangeImpl(ArchetypeChunk* chunk, size_t begin, size_t end, Func&& func, std::index_sequence<Is...>)
+        {
+            auto arrays = std::tuple{chunk->GetComponentArray<Components>()...};
+            (void)arrays; // silence -Wunused-but-set-variable when Components is empty
+            const auto& entities = chunk->GetEntities();
+
+            for (size_t i = begin; i < end; ++i)
             {
                 func(entities[i], GetComponentValue<Components>(std::get<Is>(arrays), i)...);
             }
