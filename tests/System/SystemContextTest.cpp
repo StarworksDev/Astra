@@ -788,7 +788,7 @@ TEST(SystemContext, SubContextStampsIterationIndexAndNormalContextStampsZero)
 
 // ---- Theme B2 Phase B, Task 3: ctx.ParallelForEach -- per-chunk sub- -------
 // ---- context deferral. Each chunk of a view runs on a worker thread with ---
-// ---- its own sub-context stamping a per-chunk (flat chunkWork) iteration ---
+// ---- its own sub-context stamping a per-item (flat work-item) iteration ---
 // ---- index, so the deferred structural changes each chunk records land -----
 // ---- deterministically at the depth==0 flush. ------------------------------
 
@@ -838,10 +838,9 @@ TEST(SystemContext, ParallelForEachRecordsDeferredChangesPerChunkThatApplyAtFlus
     // main-thread pre-registration pattern regardless.)
     reg.GetComponentRegistry()->RegisterComponent<MarkerTag>();
 
-    // Seed enough Position entities to cross every parallel threshold and span
-    // many chunks (AVG_ENTITIES_PER_CHUNK=256, MIN_CHUNKS_FOR_PARALLEL=8,
-    // MIN_ENTITIES_FOR_PARALLEL=1024): 10k entities is well above the 8-chunk
-    // floor at the Position archetype's chunk capacity.
+    // Seed enough Position entities to cross the parallel threshold
+    // (Detail::kParallelMinEntities = 1024) and span many chunks: 10k entities
+    // cut into many work items of at most one grain each.
     constexpr size_t kCount = 10'000;
     std::vector<Astra::Entity> entities(kCount);
     reg.CreateEntities<Position>(kCount, entities);
@@ -865,7 +864,7 @@ TEST(SystemContext, ParallelForEachRecordsDeferredChangesPerChunkThatApplyAtFlus
 // ---- (spec Section 14's determinism contract extended to -----------------
 // ---- ctx.ParallelForEach): a SINGLE system fans a MULTI-ARCHETYPE view ----
 // ---- out across worker threads by chunk and defers a MIX of structural ---
-// ---- changes per entity. The flush (Tasks 1-3's flat chunkWork -----------
+// ---- changes per entity. The flush (Tasks 1-3's flat work-item -----------
 // ---- iterationIndex + ExecuteSorted) must reproduce the IDENTICAL world --
 // ---- across 50 runs under a real multi-threaded pool. ---------------------
 
@@ -874,20 +873,19 @@ namespace
     // Global entity counts for the multi-archetype seed below. All three
     // archetypes carry Position, so a single CreateView<Position>() spans
     // all of them -- this is what lets the gate catch a regression back to
-    // stamping the PER-ARCHETYPE chunk index instead of the flat chunkWork
+    // stamping the PER-ARCHETYPE chunk index instead of the flat work-item
     // index `w` (Task 3): chunk 0 of {Position} and chunk 0 of {Position,
     // Velocity} would otherwise collide on an identical {insertionOrder,
     // iterationIndex} key, and the flush's stable-sort tiebreak (recordSequence,
     // which each sub-context restarts at 0) would become non-deterministic.
-    // 3000 entities/archetype comfortably clears MIN_ENTITIES_FOR_PARALLEL
-    // (1024) and MIN_CHUNKS_FOR_PARALLEL (8) with margin (~15 total chunks
-    // at Position's ~1024- and Position+Velocity/Health's ~512-entity chunk
-    // capacities -- View.hpp's chunk-size math), well above a single chunk.
+    // 3000 entities/archetype comfortably clears Detail::kParallelMinEntities
+    // (1024) and spans several chunks per archetype, so the walk dispatches
+    // more than one work item.
     constexpr size_t kChunkGateNA = 3000;  // {Position} only
     constexpr size_t kChunkGateNB = 3000;  // {Position, Velocity}
     constexpr size_t kChunkGateNC = 3000;  // {Position, Health}
     constexpr size_t kChunkGateTotal = kChunkGateNA + kChunkGateNB + kChunkGateNC;
-    static_assert(kChunkGateTotal >= 1024, "must clear View::MIN_ENTITIES_FOR_PARALLEL");
+    static_assert(kChunkGateTotal >= 1024, "must clear Detail::kParallelMinEntities");
 
     // Every multiple-of-300 global index spawns one placeholder child (Mix
     // item 2 below); this count is used to predict the exact post-flush
@@ -955,9 +953,9 @@ TEST(SystemContext, ChunkParallelDeferredChangesFlushIdenticallyAcross50Runs)
         // gate pass by silently inlining, unable to catch the class of bug
         // it exists to catch. Sum GetChunkCount() over every Position-
         // bearing archetype (there are no others in this fresh registry).
-        // View.hpp's MIN_CHUNKS_FOR_PARALLEL/MIN_ENTITIES_FOR_PARALLEL are
-        // private, so the threshold (8 chunks) is reproduced here as a
-        // literal, same as the Task 3 test's comment above.
+        // At least 8 chunks with N >= 1024 entities guarantees dispatch:
+        // the walk is above kParallelMinEntities and plans more than one
+        // work item.
         size_t totalChunks = 0;
         for (Astra::Archetype* a : reg.GetArchetypeManager()->GetArchetypes())
         {
@@ -965,8 +963,8 @@ TEST(SystemContext, ChunkParallelDeferredChangesFlushIdenticallyAcross50Runs)
                 totalChunks += a->GetChunkCount();
         }
         ASSERT_GE(totalChunks, 8u) << "run " << run
-            << ": fan-out precondition -- must clear MIN_CHUNKS_FOR_PARALLEL "
-               "or this gate silently stops exercising the parallel path";
+            << ": fan-out precondition -- needs enough chunks and entities to dispatch "
+               "more than one work item, or this gate silently stops exercising the parallel path";
 
         // Special pairs: the FIRST two entities created in each archetype
         // are guaranteed to land in that archetype's chunk 0, at storage
@@ -1132,12 +1130,12 @@ TEST(SystemContext, OuterCommandsPlusSequentialParallelForEachRecordDisjointBand
 
     // Multi-archetype seed shape (mirrors the Task 4 gate): all three
     // archetypes carry Position, so ONE CreateView<Position>() spans them and
-    // fans out to >= MIN_CHUNKS_FOR_PARALLEL (8) chunks. Position.x carries a
-    // stable globally-unique index 0..N-1 (creation order) so each chunk body
+    // fans out to many work items. Position.x carries a
+    // stable globally-unique index 0..N-1 (creation order) so each item body
     // derives its per-entity value from the component alone.
     constexpr size_t NA = 3000, NB = 3000, NC = 3000;
     constexpr size_t NTotal = NA + NB + NC;
-    static_assert(NTotal >= 1024, "must clear View::MIN_ENTITIES_FOR_PARALLEL");
+    static_assert(NTotal >= 1024, "must clear Detail::kParallelMinEntities");
 
     for (int run = 0; run < 30; ++run)
     {
@@ -1172,8 +1170,8 @@ TEST(SystemContext, OuterCommandsPlusSequentialParallelForEachRecordDisjointBand
 
         // Fan-out precondition (mirrors the Task 4 gate): a below-threshold seed
         // would let this gate pass by silently inlining, unable to catch the
-        // collision it exists to catch. MIN_CHUNKS_FOR_PARALLEL (8) reproduced
-        // as a literal (View.hpp's threshold is private).
+        // collision it exists to catch. At least 8 chunks with N >= 1024
+        // entities guarantees more than one dispatched work item.
         size_t totalChunks = 0;
         for (Astra::Archetype* a : reg.GetArchetypeManager()->GetArchetypes())
         {
@@ -1181,7 +1179,7 @@ TEST(SystemContext, OuterCommandsPlusSequentialParallelForEachRecordDisjointBand
                 totalChunks += a->GetChunkCount();
         }
         ASSERT_GE(totalChunks, 8u) << "run " << run
-            << ": fan-out precondition -- must clear MIN_CHUNKS_FOR_PARALLEL";
+            << ": fan-out precondition -- needs enough chunks and entities to dispatch more than one work item";
 
         Astra::SystemScheduler s;
         auto added = s.AddSystem([](Astra::SystemContext& ctx)

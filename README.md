@@ -372,6 +372,26 @@ threads are deferred via `CommandBuffer` (thread-safe). `RelationshipGraph`
 traversal caches and `MetaRegistry` are internally synchronized so concurrent
 reads through an injected scheduler stay safe.
 
+What a `ParallelForEach` body may do:
+
+- A parallel walk splits the view into 64-aligned entity ranges grouped into
+  work items, so two workers can walk different entities of the same chunk.
+- A body may write the components the view yields, through the yielded
+  references, and may call non-const `GetComponent<T>`, `Modified<T>` and
+  `SetIfNeq` **on the entity it is visiting, and only that entity**.
+- `SetEnabled`, structural calls (create/destroy, add/remove) and Registry
+  writes to any other entity are owner-thread calls: record them into
+  `sub.Commands()` or a `CommandBuffer` and apply them after the walk.
+- In a view with a `Changed<U>` term for a type `U` the registry declares
+  Universal, writing `U` through the Registry from the body is not supported.
+- The work-item index `w` a `ParallelForEachWithContext` factory receives, and
+  the count it returns, depend on the number of cores; the order deferred
+  commands are applied in does not. Do not store `w` or compare it across
+  machines.
+- `ParallelForEachWithContext` decides and stamps every chunk before any body
+  runs, also with no scheduler, so a body's owner-thread `Modified<T>` does not
+  make a later chunk pass `Changed<T>` in the same call.
+
 ```cpp
 // No scheduler -- all Parallel* APIs run sequentially inline (the default)
 Astra::Registry registry;

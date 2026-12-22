@@ -1173,8 +1173,8 @@ TEST(ChangeDetectionMut, ParallelForEachOnRealSchedulerMarksTrackedEntities)
     Astra::Registry reg(config);
     AdvanceTo(reg, 2);
 
-    // Enough entities AND chunks to clear View's parallel thresholds
-    // (MIN_ENTITIES_FOR_PARALLEL = 1024, MIN_CHUNKS_FOR_PARALLEL = 8).
+    // Enough entities to clear the parallel threshold
+    // (Detail::kParallelMinEntities = 1024) and plan several work items.
     constexpr size_t N = 20000;
     std::vector<Astra::Entity> ents(N);
     ASSERT_EQ((reg.CreateEntities<TrackedPos, Position>(N, std::span{ents})), N);

@@ -63,7 +63,7 @@ namespace Astra
     struct SortKey
     {
         uint32_t insertionOrder = 0;  // recording system's plan order (high bits)
-        uint32_t iterationIndex = 0;  // 0 for ordinary deferral; chunk index under ParallelForEach (Phase B)
+        uint32_t iterationIndex = 0;  // 0 for ordinary deferral; work-item index under ParallelForEach (Phase B)
         uint32_t recordSequence = 0;  // per-(system,iterationIndex) monotonic tiebreak = exact record order
         friend bool operator<(const SortKey& a, const SortKey& b) noexcept
         {

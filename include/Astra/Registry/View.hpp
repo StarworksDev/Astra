@@ -320,50 +320,52 @@ namespace Astra
          * recorder is a per-thread CommandBuffer records into THAT worker's own
          * buffer.
          *
-         * WORK ITEMS. A view with no Sparse argument and no Universal member in this
-         * registry cuts its visited chunks into 64-aligned entity ranges and groups them into items of at most
-         * Detail::ParallelGrain(entities, WorkerCount()) entities; an item may span
-         * chunks and archetypes, and two items may share a chunk. Every other view
-         * uses one item per non-empty chunk. Items follow the serial walk order, so
-         * `w` increases along it. The item boundaries, and so `w` and the returned
-         * count, depend on WorkerCount(): do not store `w` or compare it across
-         * machines. The order deferred commands are applied in does not depend on it.
+         * WORK ITEMS. Phase 1, on the calling thread: every chunk is decided with
+         * the serial walk's own tests (change version reject, whole-chunk enabled
+         * reject, Sparse/Universal per-chunk constraints) and every visited chunk
+         * gets the serial walk's chunk-level stamp, before any body runs. The
+         * visited chunks are cut into 64-aligned entity ranges and grouped, in
+         * walk order, into items of at most Detail::ParallelGrain(visited slots,
+         * WorkerCount()) entities (ParallelPlan.hpp); an item may span chunks and
+         * archetypes, and two items may share a chunk. Phase 2, on the workers:
+         * each item walks its ranges with per-entity work only (Mut<T> marks,
+         * Universal page stamps through their relaxed-atomic arm, the per-entity
+         * change and enabled filters over the item's own slots). A Sparse-driven
+         * view keeps fixed items of Detail::SparseParallelItemEntries() entries of
+         * the driving set. One shape runs serially as one item: an untracked
+         * Universal U in a Changed<U>/Added<U> term yielded non-const
+         * (RunsSeriallyOnly).
          *
-         * On the entity-range path every chunk is decided and stamped on the calling
-         * thread before any body runs, also when the items then run inline: an
-         * owner-thread Modified<T> made by a body cannot make a later chunk pass a
-         * Changed<T> term in the same call.
+         * The item boundaries, and so `w` and the returned count, depend on
+         * WorkerCount(): do not store `w` or compare it across machines. The order
+         * deferred commands are applied in does not depend on it.
+         *
+         * Because phase 1 runs first, an owner-thread Modified<T> made by a body
+         * cannot make a later chunk pass a Changed<T> term in the same call, also
+         * when the items then run inline.
          *
          * DETERMINISM (critical): the factory argument is the FLAT work-item
-         * index `w`, NOT a per-archetype chunk index. In
-         * a multi-archetype view chunk 0 of archetype A and chunk 0 of archetype
-         * B share the per-archetype index 0, so stamping that would give two
-         * chunks the same {insertionOrder, 0, ...} key -- and since each
-         * sub-context restarts its recordSequence at 0, their commands would
-         * collide and the flush's stable-sort tiebreak would be non-
-         * deterministic. The flat `w` is globally unique across the whole view
-         * AND deterministic (chunkWork is built by iterating the
-         * deterministically-sorted archetypes x their chunks in order). The
-         * per-archetype chunk index is still what selects the actual chunk.
+         * index `w`, NOT a per-archetype chunk index. Two items of different
+         * archetypes (or of the same chunk) must never share an index: each
+         * sub-context restarts its recordSequence at 0, so equal indices would give
+         * their commands equal {insertionOrder, iterationIndex, ...} keys and the
+         * flush's stable-sort tiebreak would be non-deterministic. Items are
+         * numbered along the walk (archetypes in view order, chunks ascending,
+         * ranges ascending), so `w` is unique across the view and increases with
+         * the walk order.
          *
-         * Additive sibling of ParallelForEach: REUSES ParallelForEachChunkImpl
-         * for the chunk walk (both the no-optional ForEachChunk path and the
-         * optional InvokeEntityCallback path invoke the callback as
-         * `(entity, component-refs..., [optional ptrs...])`, which the wrapper
-         * adapts by appending `sub`). Does NOT modify ParallelForEach itself.
-         *
-         * Unlike ParallelForEach, the null-scheduler / below-threshold case does
-         * NOT delegate to ForEach (which has neither a per-chunk sub-context nor
-         * a chunk index): it builds chunkWork unconditionally and walks it INLINE
-         * IN FLAT ORDER, which is deterministic. The per-chunk work is factored
-         * into one `runChunk(w)` local used by both the scheduler-dispatch and
-         * the inline path so the two can't drift.
+         * Unlike ParallelForEach, the no-scheduler / below-threshold case does NOT
+         * delegate to ForEach (which has no per-item sub-context): it builds the
+         * same plan (with one worker when there is no scheduler) and walks its
+         * items INLINE IN FLAT ORDER. Both paths run every item through one
+         * `runItem(w)` local, so they cannot drift.
          *
          * RETURNS the number of work items processed -- i.e. the count of
          * distinct flat indices `w` in [0, items)
          * the factory could have been called with, IDENTICAL on the scheduler-
          * dispatch and inline paths (both process every item). Every
-         * early-return path returns 0. SystemContext::ParallelForEach uses this
+         * early-return path returns 0; the serial-only shape runs one item and
+         * returns 1. SystemContext::ParallelForEach uses this
          * to advance its per-scope iterationIndex band by exactly the number of
          * distinct iterationIndex values this call could have stamped, keeping
          * deferred-command SortKeys globally unique across sequential calls.

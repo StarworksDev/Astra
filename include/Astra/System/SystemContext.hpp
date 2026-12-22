@@ -27,9 +27,9 @@ namespace Astra
      * records anything, so the Nth command this system records gets
      * recordSequence N-1 -- preserving this system's exact record order once
      * Task 3's ExecuteSorted() flush is wired in. iterationIndex is 0 for an
-     * ordinary system context (the 3-arg ctor below); a chunk sub-context
+     * ordinary system context (the 3-arg ctor below); a work-item sub-context
      * built by ParallelForEach (Theme B2 Phase B, Task 3) stamps its own
-     * chunk index instead, via the 5-arg ctor (or the full 7-arg ctor, which
+     * work-item index instead, via the 5-arg ctor (or the full 7-arg ctor, which
      * additionally carries the change-detection ticks -- see LastRun()/
      * ThisRun()).
      */
@@ -45,9 +45,9 @@ namespace Astra
             : SystemContext(reg, cmds, insertionOrder, 0u, nullptr, Tick{0}, reg.CurrentTick()) {}
 
         /**
-         * Chunk sub-context ctor (Theme B2 Phase B, Task 2): builds a sub-context
-         * for one chunk of a ParallelForEach dispatch (Task 3), stamping every
-         * command it records with the given iterationIndex (the chunk index)
+         * Work-item sub-context ctor (Theme B2 Phase B, Task 2): builds a sub-context
+         * for one work item of a ParallelForEach dispatch (Task 3), stamping every
+         * command it records with the given iterationIndex (the work-item index)
          * instead of the Phase A default of 0. `parallelBuffer` is a nullable,
          * additive handle to the owning ParallelCommandBuffer -- unused by
          * Commands()/ReportError() here, read only by ParallelForEach (Task 3)
@@ -116,63 +116,71 @@ namespace Astra
         }
 
         /**
-         * The chunk sub-context's owning ParallelCommandBuffer, or nullptr
-         * for a Phase A (non-chunked) context. Additive handle for Task 3's
+         * The work-item sub-context's owning ParallelCommandBuffer, or nullptr
+         * for a Phase A (non-parallel) context. Additive handle for Task 3's
          * ParallelForEach; unused by Commands()/ReportError() above.
          */
         [[nodiscard]] ParallelCommandBuffer* GetParallelBuffer() const noexcept { return m_parallelBuffer; }
 
         /**
-         * @brief Fan `view` out across worker threads by chunk (Theme B2 Phase
-         * B, Task 3), handing each chunk a per-chunk sub-context so its body can
-         * defer structural changes that land deterministically at the flush.
+         * @brief Fan `view` out across worker threads by work item (Theme B2
+         * Phase B, Task 3), handing each work item its own sub-context so its
+         * body can defer structural changes that land deterministically at the
+         * flush.
+         *
+         * WORK ITEMS. A work item is a run of 64-aligned entity ranges in walk
+         * order; it may span chunks and archetypes, and two items may share a
+         * chunk (View::ParallelForEachWithContext). The number of items depends
+         * on the scheduler's WorkerCount(), so the iterationIndex values differ
+         * between machines; the order the deferred commands are applied in does
+         * not, because item indices increase along the walk.
          *
          * Invocable as `func(Entity, Components&..., SystemContext& sub)`: for
-         * every entity in a chunk, `func` receives that chunk's own sub-context,
-         * whose Commands() stamp the chunk's iterationIndex (a per-scope band
-         * base plus the flat chunkWork index -- globally unique across the view,
-         * so keys never collide across chunks even though each sub-context
-         * restarts its recordSequence at 0).
+         * every entity of a work item, `func` receives that item's own
+         * sub-context, whose Commands() stamp the item's iterationIndex (a
+         * per-scope band base plus the flat work-item index -- globally unique
+         * across the view, so keys never collide across items even though each
+         * sub-context restarts its recordSequence at 0).
          *
          * ITERATIONINDEX BANDING (why keys stay globally unique within ONE
          * system): a deferred-command SortKey is {insertionOrder, iterationIndex,
          * recordSequence}, and the depth==0 flush relies on these keys being
          * globally unique for a deterministic apply order (equal keys fall back
          * to scheduling-dependent buffer-slot order). This system's own
-         * Commands() (the outer context, m_iterationIndex == 0) and each chunk of
+         * Commands() (the outer context, m_iterationIndex == 0) and each work item of
          * each ParallelForEach share this system's single insertionOrder, so the
          * iterationIndex must separate them. iterationIndex 0 is RESERVED for the
          * outer context's own Commands(); the FIRST ParallelForEach takes the
-         * disjoint band [1, 1+chunkCount), the next call the band immediately
-         * after that, and so on (m_nextIterationBase advances by the chunk count
+         * disjoint band [1, 1+itemCount), the next call the band immediately
+         * after that, and so on (m_nextIterationBase advances by the item count
          * each call). Thus the outer Commands() plus any number of SEQUENTIAL
          * ParallelForEach calls on this context all record globally-unique keys
          * in every build config -- not just the single-ParallelForEach-and-no-
          * outer-Commands() shape the Task 4 gate happens to exercise.
          *
          * LIMITATION (documented, NOT fixed here): a NESTED ParallelForEach
-         * called FROM WITHIN a chunk body (on the `sub` sub-context) is NOT made
-         * band-disjoint. A chunk sub-context is a fresh SystemContext with its
+         * called FROM WITHIN a work-item body (on the `sub` sub-context) is NOT made
+         * band-disjoint. A work-item sub-context is a fresh SystemContext with its
          * own m_nextIterationBase == 1 but the SAME insertionOrder as this
          * system, so the inner call's bands would collide with THIS call's band.
-         * A chunk body must record via `sub.Commands()`, not call
+         * A work-item body must record via `sub.Commands()`, not call
          * `sub.ParallelForEach`.
          *
-         * The factory runs ON the worker executing the chunk, so
+         * The factory runs ON the worker executing the work item, so
          * GetThreadBuffer() is called there: each worker records into its OWN
          * per-thread CommandBuffer (Phase A's worker-thread rule). When this
          * context has no parallel buffer (m_parallelBuffer == nullptr -- e.g. a
          * standalone context), every sub-context falls back to this context's
          * own immediate CommandBuffer; determinism still holds because the
-         * stamped iterationIndex (band base + flat chunk index) is still unique.
+         * stamped iterationIndex (band base + flat work-item index) is still unique.
          *
-         * See View::ParallelForEachWithContext for the chunk-split mechanics and
+         * See View::ParallelForEachWithContext for the work-item split and
          * the flat-index determinism argument in full.
          *
          * Change detection (spec §3.5): the view's Changed<T>/Added<T> terms (if
          * any) are evaluated against THIS system's LastRun() -- the tick-taking
          * View::ParallelForEachWithContext overload is called with it -- and every
-         * chunk sub-context inherits this context's LastRun()/ThisRun().
+         * work-item sub-context inherits this context's LastRun()/ThisRun().
          */
         template<typename ViewT, typename Func>
         void ParallelForEach(ViewT& view, Func&& func)
@@ -183,23 +191,23 @@ namespace Astra
             CommandBuffer& immediate = m_commands;  // fallback when pcb == nullptr
             const Tick lastRun = m_lastRun, thisRun = m_thisRun;
             // Capture this call's band base BEFORE dispatch; the factory stamps
-            // base + w so this call's chunk keys can't collide with the outer
+            // base + w so this call's work-item keys can't collide with the outer
             // context's Commands() (band 0) or with an earlier ParallelForEach's
             // band. See the ITERATIONINDEX BANDING note above.
             const uint32_t base = m_nextIterationBase;
-            const size_t chunkCount = view.ParallelForEachWithContext(
+            const size_t itemCount = view.ParallelForEachWithContext(
                 lastRun,   // the view's "since" tick for its Changed/Added terms
                 [&reg, insertionOrder, pcb, &immediate, base, lastRun, thisRun](uint32_t w)
                 {
-                    // Called ON the chunk-worker thread: GetThreadBuffer() picks
+                    // Called ON the thread running work item w: GetThreadBuffer() picks
                     // that worker's own per-thread buffer.
                     CommandBuffer& buf = pcb ? pcb->GetThreadBuffer() : immediate;
                     return SystemContext(reg, buf, insertionOrder, base + w, pcb, lastRun, thisRun);
                 },
                 std::forward<Func>(func));
-            // Reserve [base, base + chunkCount) for THIS call; the next
+            // Reserve [base, base + itemCount) for THIS call; the next
             // ParallelForEach on this context starts after it.
-            m_nextIterationBase = base + static_cast<uint32_t>(chunkCount);
+            m_nextIterationBase = base + static_cast<uint32_t>(itemCount);
         }
 
     private:
@@ -214,7 +222,7 @@ namespace Astra
         uint32_t m_recordSequence = 0;
         // iterationIndex 0 is reserved for THIS context's own Commands(); each
         // ParallelForEach call reserves the next disjoint band [base, base +
-        // chunkCount) so deferred-command SortKeys stay globally unique across
+        // itemCount) so deferred-command SortKeys stay globally unique across
         // the outer Commands() and any number of sequential ParallelForEach
         // calls under this system. See ParallelForEach's BANDING note.
         uint32_t m_nextIterationBase = 1;
