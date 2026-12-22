@@ -96,9 +96,10 @@ namespace Astra
         // Selects by the stores that EXIST, never by a live KindOf(id) descriptor read: a held
         // set whose descriptor now says Table (a module swap) must still be saved, not
         // silently dropped (RULINGS Task 32). Each store carries its own descriptor copy.
-        for (size_t raw = 0; raw < MAX_COMPONENTS; ++raw)
+        std::vector<ComponentID> storedIds;
+        ForEachStoredId([&storedIds](ComponentID id) { storedIds.push_back(id); });
+        for (const ComponentID id : storedIds)
         {
-            const auto id = static_cast<ComponentID>(raw);
             SparseSet* set = FindSparse(id);
             UniversalColumn* column = set ? nullptr : FindUniversal(id);
             if (set)

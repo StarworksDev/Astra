@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "../Archetype/ArchetypeChunkPool.hpp"
+#include "../Component/ComponentIdTable.hpp"
 #include "../Component/Component.hpp"
 #include "../Component/ComponentRegistry.hpp"
 #include "../Core/Assert.hpp"
@@ -58,7 +59,6 @@ namespace Astra
         ComponentStorage(std::shared_ptr<ComponentRegistry> registry, const std::vector<UniversalSpec>& universal) :
             m_registry(std::move(registry))
         {
-            m_slotOf.fill(-1);
             m_componentOfSlot.fill(INVALID_COMPONENT);
             for (const UniversalSpec& spec : universal)
             {
@@ -95,7 +95,8 @@ namespace Astra
         // Dense slot of `id`, or -1 while this registry has not stored it.
         ASTRA_NODISCARD int SparseSlotOf(ComponentID id) const noexcept
         {
-            return id < MAX_COMPONENTS ? m_slotOf[id] : -1;
+            const IdState* state = m_byId.Find(id);
+            return state ? state->slot : -1;
         }
 
         // Assigns `id` the LOWEST free slot on first use; idempotent afterwards. Callers pass a
@@ -107,8 +108,9 @@ namespace Astra
         {
             if (!ASTRA_ENSURE(id < MAX_COMPONENTS, "AcquireSparseSlot: invalid ComponentID")) ASTRA_UNLIKELY
                 return -1;
-            if (m_slotOf[id] >= 0)
-                return m_slotOf[id];
+            IdState& state = m_byId.GetOrCreate(id);
+            if (state.slot >= 0)
+                return state.slot;
             if (m_usedSlots >= MAX_SPARSE_COMPONENTS) ASTRA_UNLIKELY
             {
                 ASTRA_ASSERT(m_usedSlots < MAX_SPARSE_COMPONENTS,
@@ -120,7 +122,7 @@ namespace Astra
                 if (m_componentOfSlot[s] == INVALID_COMPONENT)
                 {
                     m_componentOfSlot[s] = id;
-                    m_slotOf[id] = static_cast<int16_t>(s);
+                    state.slot = static_cast<int16_t>(s);
                     ++m_usedSlots;
                     return static_cast<int>(s);
                 }
@@ -157,7 +159,7 @@ namespace Astra
                 if (UniversalColumn* column = FindUniversal(spec.id))
                     column->SetTickSource(tick);
             for (ComponentID id : m_sparseIds)
-                m_sparseSets[id]->SetTickSource(tick);
+                FindSparse(id)->SetTickSource(tick);
         }
 
         ASTRA_NODISCARD bool HasUniversals() const noexcept { return !m_universal.empty(); }
@@ -184,7 +186,8 @@ namespace Astra
         // Lookup without creation. Read paths, which are const at the Registry, use this.
         ASTRA_NODISCARD UniversalColumn* FindUniversal(ComponentID id) const noexcept
         {
-            return id < MAX_COMPONENTS ? m_universalColumns[id].get() : nullptr;
+            const IdState* state = m_byId.Find(id);
+            return state ? state->universal.get() : nullptr;
         }
 
         // The column for a Universal-kind id, created on first use from the registered
@@ -194,7 +197,7 @@ namespace Astra
         {
             if (id >= MAX_COMPONENTS || KindOf(id) != StorageKind::Universal) ASTRA_UNLIKELY
                 return nullptr;
-            std::unique_ptr<UniversalColumn>& owned = m_universalColumns[id];
+            std::unique_ptr<UniversalColumn>& owned = m_byId.GetOrCreate(id).universal;
             if (!owned) ASTRA_UNLIKELY
             {
                 const ComponentDescriptor* desc = m_registry ? m_registry->GetComponentDescriptor(id) : nullptr;
@@ -244,7 +247,8 @@ namespace Astra
         // Lookup without creation. Every read path uses this (RULINGS G2).
         ASTRA_NODISCARD SparseSet* FindSparse(ComponentID id) const noexcept
         {
-            return id < MAX_COMPONENTS ? m_sparseSets[id].get() : nullptr;
+            const IdState* state = m_byId.Find(id);
+            return state ? state->sparse.get() : nullptr;
         }
 
         // The set for a Sparse-kind id. It is created on first use, which acquires the
@@ -256,7 +260,7 @@ namespace Astra
         {
             if (id >= MAX_COMPONENTS || KindOf(id) != StorageKind::Sparse) ASTRA_UNLIKELY
                 return nullptr;
-            std::unique_ptr<SparseSet>& owned = m_sparseSets[id];
+            std::unique_ptr<SparseSet>& owned = m_byId.GetOrCreate(id).sparse;
             if (!owned) ASTRA_UNLIKELY
             {
                 const ComponentDescriptor* desc = m_registry ? m_registry->GetComponentDescriptor(id) : nullptr;
@@ -305,7 +309,7 @@ namespace Astra
                 if (UniversalColumn* column = FindUniversal(spec.id))
                     column->Clear();
             for (ComponentID id : m_sparseIds)
-                m_sparseSets[id]->Clear();   // the set and its slot survive (spec s7.3)
+                FindSparse(id)->Clear();   // the set and its slot survive (spec s7.3)
         }
 
         // Module unload (spec s4.4): destroy every element of `id` while the
@@ -317,28 +321,29 @@ namespace Astra
         // descriptor is registered then (a reloaded module's).
         void ReleaseComponent(ComponentID id)
         {
-            if (id >= MAX_COMPONENTS)
-                return;
-            if (auto& set = m_sparseSets[id])
+            IdState* state = m_byId.Find(id);
+            if (!state)
+                return;   // nothing was ever stored for `id`
+            if (auto& set = state->sparse)
             {
                 set->Clear();
                 set.reset();
                 std::erase(m_sparseIds, id);   // all-sets loops skip it now
                 --m_storeCount;
             }
-            if (auto& column = m_universalColumns[id])
+            if (auto& column = state->universal)
             {
                 column->Clear();
                 column.reset();
                 --m_storeCount;
             }
-            m_coarseVersion[id] = Tick{0};     // a reloaded type starts with no history
+            state->coarseVersion = Tick{0};    // a reloaded type starts with no history
             const int slot = SparseSlotOf(id);
             if (slot >= 0)
             {
                 // Slot-free rule: reset BOTH table entries, then the count.
                 m_componentOfSlot[static_cast<size_t>(slot)] = INVALID_COMPONENT;
-                m_slotOf[id] = -1;
+                state->slot = -1;
                 --m_usedSlots;
             }
         }
@@ -353,23 +358,41 @@ namespace Astra
         template<bool Par = false>
         ASTRA_NODISCARD Tick CoarseVersion(ComponentID id) const noexcept
         {
-            if (id >= MAX_COMPONENTS)
+            const IdState* state = m_byId.Find(id);
+            if (!state)
                 return Tick{0};
             if constexpr (Par)
-                return LoadTickRelaxed(m_coarseVersion[id]);
+                return LoadTickRelaxed(state->coarseVersion);
             else
-                return m_coarseVersion[id];
+                return state->coarseVersion;
         }
+        // The parallel form only looks the id up: a parallel view stamps only an id whose
+        // sparse set exists, so its state was created on the structural path. A missing
+        // state there is a no-op, never an allocation on a worker.
         template<bool Par = false>
         void StampCoarse(ComponentID id, Tick tick) noexcept
         {
-            if (id < MAX_COMPONENTS) ASTRA_LIKELY
+            if constexpr (Par)
             {
-                if constexpr (Par)
-                    StampTickShared(m_coarseVersion[id], tick);
-                else
-                    m_coarseVersion[id] = tick;
+                if (IdState* state = m_byId.Find(id)) ASTRA_LIKELY
+                    StampTickShared(state->coarseVersion, tick);
             }
+            else if (id != INVALID_COMPONENT) ASTRA_LIKELY
+            {
+                m_byId.GetOrCreate(id).coarseVersion = tick;
+            }
+        }
+
+        // fn(ComponentID) for every id holding a sparse set or a universal column, in
+        // ascending id order.
+        template<typename Fn>
+        void ForEachStoredId(Fn&& fn) const
+        {
+            m_byId.ForEachAllocated([&fn](ComponentID id, const IdState& state)
+            {
+                if (state.sparse || state.universal)
+                    fn(id);
+            });
         }
 
         // s8.3: Table-now values read from a v6 block, applied after archetype load.
@@ -385,14 +408,20 @@ namespace Astra
         std::shared_ptr<ComponentRegistry> m_registry;
         std::vector<UniversalSpec> m_universal;                              // deduplicated by id, declaration order
         ComponentMask m_universalMask{};                                     // id -> declared universal here
-        std::array<int16_t, MAX_COMPONENTS> m_slotOf{};                      // id -> sparse slot, -1 = none
         std::array<ComponentID, MAX_SPARSE_COMPONENTS> m_componentOfSlot{};  // slot -> id, INVALID_COMPONENT = free
         size_t m_usedSlots = 0;
-        std::array<std::unique_ptr<UniversalColumn>, MAX_COMPONENTS> m_universalColumns{};
-        std::array<std::unique_ptr<SparseSet>, MAX_COMPONENTS> m_sparseSets{};
+        // Everything this registry stores per component id. Slots never move, and a cold
+        // id's state is allocated only when something is stored for it.
+        struct IdState
+        {
+            int16_t slot = -1;                            // sparse slot, -1 = none
+            std::unique_ptr<UniversalColumn> universal;   // the id's universal column, if created
+            std::unique_ptr<SparseSet> sparse;            // the id's sparse set, if created
+            Tick coarseVersion = 0;                       // untracked-Sparse coarse change version
+        };
+        ComponentIdTable<IdState> m_byId;
         std::vector<ComponentID> m_sparseIds;   // ids with a live set, in creation order
         const Tick* m_tickSource = nullptr;
-        Tick m_coarseVersion[MAX_COMPONENTS]{};   // untracked-Sparse coarse change version, by id
         std::uint32_t m_storeCount = 0;   // columns + sparse sets created so far (HasAnyStore)
         std::vector<StagedTableColumn> m_pendingTable;   // s8.3 staged Table-now values (load only)
     };

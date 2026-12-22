@@ -6,6 +6,7 @@
 // sanctioned place that walks ArchetypeManager/Archetype/ColumnMeta for
 // inspection; keep tool code out of engine internals.
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -131,9 +132,9 @@ namespace Astra::Debug
             registry.EnableSignals(Signal::ComponentAdded | Signal::ComponentRemoved);
             SignalManager* signals = registry.GetSignalManager();
             m_addedId = signals->On<Events::ComponentAdded>().Register(
-                [this](const Events::ComponentAdded& ev) { if (ev.componentId < MAX_COMPONENTS) ++m_adds[ev.componentId]; });
+                [this](const Events::ComponentAdded& ev) { Count(m_adds, ev.componentId); });
             m_removedId = signals->On<Events::ComponentRemoved>().Register(
-                [this](const Events::ComponentRemoved& ev) { if (ev.componentId < MAX_COMPONENTS) ++m_removes[ev.componentId]; });
+                [this](const Events::ComponentRemoved& ev) { Count(m_removes, ev.componentId); });
         }
 
         ~ChurnTracker()
@@ -147,15 +148,25 @@ namespace Astra::Debug
         ChurnTracker(const ChurnTracker&) = delete;
         ChurnTracker& operator=(const ChurnTracker&) = delete;
 
-        ASTRA_NODISCARD uint64_t Adds(ComponentID id) const noexcept { return id < MAX_COMPONENTS ? m_adds[id] : 0; }
-        ASTRA_NODISCARD uint64_t Removes(ComponentID id) const noexcept { return id < MAX_COMPONENTS ? m_removes[id] : 0; }
-        void Reset() noexcept { m_adds.fill(0); m_removes.fill(0); }
+        ASTRA_NODISCARD uint64_t Adds(ComponentID id) const noexcept { return id < m_adds.size() ? m_adds[id] : 0; }
+        ASTRA_NODISCARD uint64_t Removes(ComponentID id) const noexcept { return id < m_removes.size() ? m_removes[id] : 0; }
+        void Reset() noexcept { std::fill(m_adds.begin(), m_adds.end(), 0); std::fill(m_removes.begin(), m_removes.end(), 0); }
 
     private:
         Registry* m_registry;
         Signal m_turnedOn;   // the churn signals that were off when the tracker attached
-        std::array<uint64_t, MAX_COMPONENTS> m_adds{};
-        std::array<uint64_t, MAX_COMPONENTS> m_removes{};
+        // Counts by id, grown to the highest id seen; an id past the end counts 0.
+        static void Count(std::vector<uint64_t>& counts, ComponentID id)
+        {
+            if (id == INVALID_COMPONENT)
+                return;
+            if (id >= counts.size())
+                counts.resize(std::size_t(id) + 1, 0);
+            ++counts[id];
+        }
+
+        std::vector<uint64_t> m_adds;
+        std::vector<uint64_t> m_removes;
         std::size_t m_addedId = 0;
         std::size_t m_removedId = 0;
     };
@@ -205,9 +216,13 @@ namespace Astra::Debug
             return;
 
         ComponentStorage* storage = registry.GetComponentStorage();
-        std::array<size_t, MAX_COMPONENTS> tablePopulation{};
-        std::array<size_t, MAX_COMPONENTS> tableArchetypes{};
-        std::array<size_t, MAX_COMPONENTS> tablePaired{};
+        // Per-id table counts, sized to one past the highest registered id and grown if
+        // an archetype names a higher one (a type unregistered since).
+        std::size_t idLimit = 0;
+        components->ForEachComponent([&idLimit](ComponentID id, const ComponentDescriptor&) { idLimit = std::size_t(id) + 1; });
+        std::vector<size_t> tablePopulation(idLimit, 0);
+        std::vector<size_t> tableArchetypes(idLimit, 0);
+        std::vector<size_t> tablePaired(idLimit, 0);
         std::array<size_t, ASTRA_MAX_SPARSE_COMPONENTS> slotBlocks{};
         std::array<size_t, ASTRA_MAX_SPARSE_COMPONENTS> slotBits{};
         std::array<size_t, ASTRA_MAX_SPARSE_COMPONENTS> slotDisabled{};
@@ -223,15 +238,20 @@ namespace Astra::Debug
             info.componentCount = mask.Count();
 
             // Signature from mask bits (tags included).
-            for (size_t bit = 0; bit < MAX_COMPONENTS; ++bit)
+            mask.ForEachSetBit([&](ComponentID id)
             {
-                if (!mask.Test(static_cast<ComponentID>(bit)))
-                    continue;
+                const size_t bit = id;
+                if (bit >= tablePopulation.size())
+                {
+                    tablePopulation.resize(bit + 1, 0);
+                    tableArchetypes.resize(bit + 1, 0);
+                    tablePaired.resize(bit + 1, 0);
+                }
                 // Each mask bit is a Table component (Sparse and Universal never enter masks, s3.1).
                 tablePopulation[bit] += archetype->GetEntityCount();
                 ++tableArchetypes[bit];
                 ComponentMask without = mask;
-                without.Reset(static_cast<ComponentID>(bit));
+                without.Reset(id);
                 if (manager->FindArchetype(without) != nullptr)
                     ++tablePaired[bit];   // this archetype exists only because of `bit`
                 const ComponentDescriptor* desc =
@@ -242,7 +262,7 @@ namespace Astra::Debug
                 info.signature += name;
                 if (desc && desc->is_empty)
                     ++info.tagCount;
-            }
+            });
             if (info.signature.empty())
                 info.signature = "(empty)";
 
@@ -352,8 +372,8 @@ namespace Astra::Debug
         // Visited in place, ascending id: no per-frame descriptor copy (final review M6).
         components->ForEachComponent([&](ComponentID, const ComponentDescriptor& d)
         {
-            if (d.id >= MAX_COMPONENTS)
-                return;
+            if (d.id >= tablePopulation.size())
+                return;   // registered after the archetype walk above
             StoreInfo s;
             s.name = d.name ? d.name : "?";
             s.id = d.id;
