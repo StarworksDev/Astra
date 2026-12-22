@@ -860,12 +860,6 @@ namespace Astra
         template<Component... Components, std::invocable<Entity, Components&...> Func>
         ASTRA_FORCEINLINE void ForEachStamped(Func&& func) { ForEachBody<true, Components...>(std::forward<Func>(func)); }
 
-        template<Component... Components, std::invocable<Entity, Components&...> Func>
-        ASTRA_FORCEINLINE void ForEachChunk(size_t chunkIndex, Func&& func) { ForEachChunkBody<false, Components...>(chunkIndex, std::forward<Func>(func)); }
-
-        template<Component... Components, std::invocable<Entity, Components&...> Func>
-        ASTRA_FORCEINLINE void ForEachChunkStamped(size_t chunkIndex, Func&& func) { ForEachChunkBody<true, Components...>(chunkIndex, std::forward<Func>(func)); }
-
         // Unstamped walk of slots [begin, end) of one chunk, for one range of a parallel walk
         // whose caller has already applied every chunk-level stamp. `end` is clamped to the
         // chunk's count; an out-of-range chunk or an empty range walks nothing.
@@ -2225,27 +2219,6 @@ namespace Astra
 
                 ForEachImpl<Components...>(chunk.get(), count, std::forward<Func>(func), std::index_sequence_for<Components...>{});
             }
-        }
-
-        template<bool Stamp, Component... Components, typename Func>
-        ASTRA_FORCEINLINE void ForEachChunkBody(size_t chunkIndex, Func&& func)
-        {
-            if (chunkIndex >= m_chunks.size()) ASTRA_UNLIKELY
-                return;
-
-            auto& chunk = m_chunks[chunkIndex];
-            const size_t count = chunk->GetCount();
-            if (count == 0) ASTRA_UNLIKELY
-                return;
-
-            constexpr bool AnyMutable = (Detail::IsMutableYield<Components> || ...);
-            if constexpr (Stamp && AnyMutable)
-            {
-                int cols[sizeof...(Components)];
-                ResolveMutableColumns<Components...>(cols);
-                StampMutableColumns(chunk.get(), cols, Now());
-            }
-            ForEachImpl<Components...>(chunk.get(), count, std::forward<Func>(func), std::index_sequence_for<Components...>{});
         }
 
         std::pair<size_t, bool> GetOrCreateChunk()
