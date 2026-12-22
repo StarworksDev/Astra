@@ -19,17 +19,16 @@ namespace Astra
      * ParallelCommandBuffer's per-thread buffer, see SystemScheduler /
      * SystemExecutor). Structural changes recorded via Commands() are NOT
      * applied immediately; they are applied later by a deterministic flush
-     * (Theme B2 Task 3), sorted by SortKey.
+     * (ExecuteSorted), sorted by SortKey.
      *
      * SortKey stamping: every command recorded through Commands() is stamped
      * with {insertionOrder, iterationIndex, recordSequence++} via
-     * CommandBuffer's sticky SetNextSortKey (Task 1) before the caller
-     * records anything, so the Nth command this system records gets
-     * recordSequence N-1 -- preserving this system's exact record order once
-     * Task 3's ExecuteSorted() flush is wired in. iterationIndex is 0 for an
-     * ordinary system context (the 3-arg ctor below); a work-item sub-context
-     * built by ParallelForEach (Theme B2 Phase B, Task 3) stamps its own
-     * work-item index instead, via the 5-arg ctor (or the full 7-arg ctor, which
+     * CommandBuffer's sticky SetNextSortKey before the caller records
+     * anything, so the Nth command this system records gets recordSequence
+     * N-1 -- the ExecuteSorted() flush preserves this system's exact record
+     * order. iterationIndex is 0 for an ordinary system context (the 3-arg
+     * ctor below); a work-item sub-context built by ParallelForEach stamps its
+     * own work-item index instead, via the 5-arg ctor (or the full 7-arg ctor, which
      * additionally carries the change-detection ticks -- see LastRun()/
      * ThisRun()).
      */
@@ -45,13 +44,12 @@ namespace Astra
             : SystemContext(reg, cmds, insertionOrder, 0u, nullptr, Tick{0}, reg.CurrentTick()) {}
 
         /**
-         * Work-item sub-context ctor (Theme B2 Phase B, Task 2): builds a sub-context
-         * for one work item of a ParallelForEach dispatch (Task 3), stamping every
-         * command it records with the given iterationIndex (the work-item index)
-         * instead of the Phase A default of 0. `parallelBuffer` is a nullable,
-         * additive handle to the owning ParallelCommandBuffer -- unused by
-         * Commands()/ReportError() here, read only by ParallelForEach (Task 3)
-         * via GetParallelBuffer(). Standalone (unscheduled) use: LastRun() is 0
+         * Work-item sub-context ctor: builds a sub-context for one work item of
+         * a ParallelForEach dispatch, stamping every command it records with the
+         * given iterationIndex (the work-item index) instead of the ordinary
+         * context's 0. `parallelBuffer` is a nullable handle to the owning
+         * ParallelCommandBuffer -- unused by Commands()/ReportError() here, read
+         * only by ParallelForEach via GetParallelBuffer(). Standalone (unscheduled) use: LastRun() is 0
          * and ThisRun() is the registry's current tick.
          */
         SystemContext(Registry& reg, CommandBuffer& cmds, uint32_t insertionOrder,
@@ -117,23 +115,24 @@ namespace Astra
 
         /**
          * The work-item sub-context's owning ParallelCommandBuffer, or nullptr
-         * for a Phase A (non-parallel) context. Additive handle for Task 3's
-         * ParallelForEach; unused by Commands()/ReportError() above.
+         * for an ordinary (non-parallel) context. Read by ParallelForEach;
+         * unused by Commands()/ReportError() above.
          */
         [[nodiscard]] ParallelCommandBuffer* GetParallelBuffer() const noexcept { return m_parallelBuffer; }
 
         /**
-         * @brief Fan `view` out across worker threads by work item (Theme B2
-         * Phase B, Task 3), handing each work item its own sub-context so its
-         * body can defer structural changes that land deterministically at the
-         * flush.
+         * @brief Fan `view` out across worker threads by work item, handing
+         * each work item its own sub-context so its body can defer structural
+         * changes that land deterministically at the flush.
          *
-         * WORK ITEMS. A work item is a run of 64-aligned entity ranges in walk
-         * order; it may span chunks and archetypes, and two items may share a
-         * chunk (View::ParallelForEachWithContext). The number of items depends
-         * on the scheduler's WorkerCount(), so the iterationIndex values differ
-         * between machines; the order the deferred commands are applied in does
-         * not, because item indices increase along the walk.
+         * WORK ITEMS (View::ParallelForEachWithContext). For most views a work
+         * item is a run of 64-aligned entity ranges in walk order; it may span
+         * chunks and archetypes, and two items may share a chunk. The number of
+         * such items depends on the scheduler's WorkerCount(), so the
+         * iterationIndex values differ between machines. A Sparse-driven view
+         * uses fixed items of 1024 entries of its driving Sparse set instead.
+         * Either way the order the deferred commands are applied in does not
+         * depend on the machine, because item indices increase along the walk.
          *
          * Invocable as `func(Entity, Components&..., SystemContext& sub)`: for
          * every entity of a work item, `func` receives that item's own

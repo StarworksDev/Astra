@@ -1153,9 +1153,9 @@ TEST(ChangeDetectionMut, ParallelForEachOnRealSchedulerMarksTrackedEntities)
 {
     // Every other ParallelForEach in this file runs on a Registry with no work
     // scheduler (serial fallback). This one injects a real worker pool and proves
-    // the dispatch happened (calls > 0), so the worker-side stamp + Mut<T> mark
-    // paths (ParallelForEachChunkWithOptional, VisitChunkFiltered on a worker)
-    // are exercised at runtime, not only by inspection.
+    // the dispatch happened (calls > 0), so the worker-side Mut<T> mark path
+    // (RunParallelItem with its atomic arm) is exercised at runtime, not only
+    // by inspection.
     struct CountingScheduler final : Astra::IWorkScheduler
     {
         std::shared_ptr<Astra::Testing::TestWorkerPool> inner = std::make_shared<Astra::Testing::TestWorkerPool>();

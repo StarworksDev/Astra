@@ -216,7 +216,7 @@ TEST(StorageViewDriver, SparseDrivenOneOfWithAUniversalMember)
     EXPECT_EQ(Visited(reg->CreateView<PosS, Astra::OneOf<Health, SpB>>()), expected);
 }
 
-// Task 28 fix round 1: at or above Detail::kParallelMinEntities the pool-dispatch branch of
+// At or above Detail::kParallelMinEntities the pool-dispatch branch of
 // ParallelSparseDrivenWithContext runs (the test above is inline). 20000 entities, PosS on every
 // 5th => 4000 members => 4 work items of 1024.
 TEST(StorageViewDriver, ParallelForEachWithContextSparseDrivenDispatchesItems)
