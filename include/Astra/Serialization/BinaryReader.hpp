@@ -620,7 +620,12 @@ namespace Astra
                 V value;
                 (*this)(key)(value);
                 if (HasError()) break;
-                map.emplace(std::move(key), std::move(value));
+                const auto [it, inserted] = map.emplace(std::move(key), std::move(value));
+                if (map.bucket_size(map.bucket(it->first)) > kMaxLoadedBucketLength)
+                {
+                    m_error = SerializationError::CorruptedData;
+                    break;
+                }
             }
             return *this;
         }
@@ -692,7 +697,12 @@ namespace Astra
                 T item;
                 (*this)(item);
                 if (HasError()) break;
-                set.insert(std::move(item));
+                const auto [it, inserted] = set.insert(std::move(item));
+                if (set.bucket_size(set.bucket(*it)) > kMaxLoadedBucketLength)
+                {
+                    m_error = SerializationError::CorruptedData;
+                    break;
+                }
             }
             return *this;
         }
@@ -1039,5 +1049,11 @@ namespace Astra
         // a bucket slot as well.
         static constexpr uint64_t kNodeOverheadBytes = 48;
         static constexpr uint64_t kBucketBytes = 16;
+        // The longest bucket an unordered container read here may have. Its read reserves
+        // a bucket per element, so a hash that spreads values leaves buckets of a few
+        // entries (at a million random values the longest is about ten); one past this
+        // means the values were chosen to share a bucket, and each insert would walk all of
+        // them.
+        static constexpr size_t kMaxLoadedBucketLength = 32;
     };
 }

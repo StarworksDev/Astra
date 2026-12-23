@@ -355,3 +355,62 @@ TEST(LoadIntegrity, RelationshipTablesPlaceHandlesByIdAlone)
     EXPECT_TRUE(graph.AreLinked(Astra::Entity(1, 1), Astra::Entity(2, 1)));
     EXPECT_FALSE(graph.AreLinked(Astra::Entity(1, 2), Astra::Entity(2, 1)));
 }
+
+// ---- unordered containers read by BinaryReader ---------------------------------------------
+
+namespace
+{
+    // A hash that leaves the value as it is, as libstdc++'s std::hash<uint64_t> does: values
+    // that are multiples of the bucket count all land in bucket 0.
+    struct IdentityHash
+    {
+        size_t operator()(uint64_t v) const noexcept { return static_cast<size_t>(v); }
+    };
+
+    template<typename Container, typename Write>
+    SerializationError ReadBack(Container& out, uint64_t count, Write&& writeElement)
+    {
+        std::vector<std::byte> buf;
+        {
+            Astra::BinaryWriter w(buf);
+            w(count);
+            for (uint64_t i = 0; i < count; ++i)
+                writeElement(w, i);
+        }
+        Astra::BinaryReader reader(buf);
+        reader(out);
+        return reader.GetError();
+    }
+}
+
+// An insert into an unordered container walks its bucket. Values chosen to share one bucket
+// make every insert walk all those before it; the read refuses once a bucket holds more than
+// a valid container's hash would ever put there.
+TEST(LoadIntegrity, UnorderedContainerBucketFloodIsRefused)
+{
+    constexpr uint64_t kCount = 2000;
+    using Set = std::unordered_set<uint64_t, IdentityHash>;
+    using Map = std::unordered_map<uint64_t, uint32_t, IdentityHash>;
+    uint64_t buckets = 0;
+    {
+        Set probe;
+        probe.reserve(kCount);
+        buckets = probe.bucket_count();
+    }
+
+    Set set;
+    EXPECT_EQ(ReadBack(set, kCount, [&](Astra::BinaryWriter& w, uint64_t i) { w((i + 1) * buckets); }),
+              SerializationError::CorruptedData);
+    Map map;
+    EXPECT_EQ(ReadBack(map, kCount, [&](Astra::BinaryWriter& w, uint64_t i) { w((i + 1) * buckets)(uint32_t{7}); }),
+              SerializationError::CorruptedData);
+
+    // Dense and random values load whole.
+    Set dense;
+    EXPECT_EQ(ReadBack(dense, kCount, [](Astra::BinaryWriter& w, uint64_t i) { w(i); }), SerializationError::None);
+    EXPECT_EQ(dense.size(), kCount);
+    std::mt19937_64 rng(42);
+    std::unordered_map<uint64_t, uint32_t> random;
+    EXPECT_EQ(ReadBack(random, 100000, [&](Astra::BinaryWriter& w, uint64_t) { w(rng())(uint32_t{1}); }), SerializationError::None);
+    EXPECT_EQ(random.size(), 100000u);
+}
