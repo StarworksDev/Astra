@@ -434,3 +434,84 @@ TEST(StorageMigration, UniversalInTheArchiveBecomesTableWhenTheLoaderDoesNotDecl
     }
     EXPECT_EQ(out.ValidateStorageInvariants(), "");
 }
+
+// Staged values for many (source archetype, staged set) pairs at once: every subset of
+// three Table components as the source, crossed with every subset of three components
+// archived Sparse, several entities each, created interleaved so no pair's entities
+// are adjacent. Each pair is one group; every entity lands with its own values, and two
+// loads of the same archive build the same registry.
+TEST(StorageMigration, ManyStagedGroupsEachLandWithTheirOwnValues)
+{
+    Astra::TestSupport::ScopedDefaultTypeContext ctx;
+    auto saveCreg = std::make_shared<Astra::ComponentRegistry>();
+    saveCreg->RegisterComponents<Position, Velocity, Health>();
+    const Astra::ComponentID nameId = Astra::TestSupport::InstallWithStorage<Name>(*saveCreg, Astra::Storage::Sparse);
+    const Astra::ComponentID hierId = Astra::TestSupport::InstallWithStorage<Hierarchy>(*saveCreg, Astra::Storage::Sparse);
+    const Astra::ComponentID timerId = Astra::TestSupport::InstallWithStorage<Timer>(*saveCreg, Astra::Storage::Sparse);
+    Astra::Registry reg(saveCreg);
+
+    struct Made { Astra::Entity e; unsigned src; unsigned added; int i; };
+    std::vector<Made> made;
+    int i = 0;
+    for (int copy = 0; copy < 3; ++copy)
+        for (unsigned added = 0; added < 8; ++added)
+            for (unsigned src = 0; src < 8; ++src, ++i)
+            {
+                const Astra::Entity e = reg.CreateEntity();
+                if (src & 1) reg.AddComponent<Position>(e, Position{float(i), 0, 0});
+                if (src & 2) reg.AddComponent<Velocity>(e, Velocity{0, float(i), 0});
+                if (src & 4) reg.AddComponent<Health>(e, Health{i, 1000});
+                if (added & 1)
+                {
+                    Name n(LongName(i));
+                    EXPECT_TRUE(reg.AddComponentByID(e, nameId, &n, sizeof(n)));
+                }
+                if (added & 2)
+                {
+                    Hierarchy h{};
+                    h.parent = static_cast<uint32_t>(i);
+                    EXPECT_TRUE(reg.AddComponentByID(e, hierId, &h, sizeof(h)));
+                }
+                if (added & 4)
+                {
+                    Timer t{float(i)};
+                    EXPECT_TRUE(reg.AddComponentByID(e, timerId, &t, sizeof(t)));
+                }
+                made.push_back({e, src, added, i});
+            }
+
+    for (const auto mode : {Astra::CompressionMode::None, Astra::CompressionMode::LZ4})
+    {
+        const auto bytes = SaveWith(reg, mode);
+        auto load = [&]
+        {
+            auto creg = std::make_shared<Astra::ComponentRegistry>();
+            creg->RegisterComponents<Position, Velocity, Health, Name, Hierarchy, Timer>();   // all Table here
+            return Astra::Registry::Load(bytes, creg);
+        };
+        auto loaded = load();
+        ASSERT_TRUE(loaded.IsOk()) << "error " << static_cast<int>(*loaded.GetError());
+        Astra::Registry& out = **loaded.GetValue();
+        ASSERT_EQ(out.Size(), made.size());
+        for (const Made& m : made)
+        {
+            ASSERT_EQ(out.HasComponent<Position>(m.e), (m.src & 1) != 0) << "entity " << m.i;
+            ASSERT_EQ(out.HasComponent<Velocity>(m.e), (m.src & 2) != 0) << "entity " << m.i;
+            ASSERT_EQ(out.HasComponent<Health>(m.e), (m.src & 4) != 0) << "entity " << m.i;
+            ASSERT_EQ(out.HasComponent<Name>(m.e), (m.added & 1) != 0) << "entity " << m.i;
+            ASSERT_EQ(out.HasComponent<Hierarchy>(m.e), (m.added & 2) != 0) << "entity " << m.i;
+            ASSERT_EQ(out.HasComponent<Timer>(m.e), (m.added & 4) != 0) << "entity " << m.i;
+            if (m.src & 1) { EXPECT_EQ(out.GetComponent<Position>(m.e)->x, float(m.i)); }
+            if (m.src & 4) { EXPECT_EQ(out.GetComponent<Health>(m.e)->current, m.i); }
+            if (m.added & 1) { EXPECT_EQ(out.GetComponent<Name>(m.e)->value, LongName(m.i)); }
+            if (m.added & 2) { EXPECT_EQ(out.GetComponent<Hierarchy>(m.e)->parent, static_cast<uint32_t>(m.i)); }
+            if (m.added & 4) { EXPECT_EQ(out.GetComponent<Timer>(m.e)->duration, float(m.i)); }
+        }
+        EXPECT_EQ(out.ValidateStorageInvariants(), "");
+
+        auto again = load();
+        ASSERT_TRUE(again.IsOk());
+        EXPECT_EQ(SaveWith(**again.GetValue(), Astra::CompressionMode::None), SaveWith(out, Astra::CompressionMode::None))
+            << "two loads of one archive built different registries";
+    }
+}

@@ -1307,13 +1307,47 @@ namespace Astra
         // move-constructed into the new columns in the move's post-op. A staged
         // component the entity already holds as a Table column, or a stale entity,
         // refuses the load. Clears `staged` on success.
+        //
+        // The groups come from sorting: every structure here is sorted or scanned, never
+        // searched per entity, so the work is O(n log n) in the staged values however many
+        // groups the archive makes. Groups run in (source mask, staged mask) order, which
+        // depends only on the archive, so a load builds the same registry every time. The
+        // scratch buffers grow with the staged values and are charged to the load.
         bool ApplyMigratedTableComponents(std::vector<StagedTableColumn>& staged)
         {
             if (staged.empty())
                 return true;
 
             struct Item { Entity entity; uint32_t column; uint32_t element; };
+            using MaskWords = std::array<ComponentMask::Word, ComponentMask::WORD_COUNT>;
+            struct Run { Entity entity; Archetype* src; MaskWords added; };
+            using BatchEntry = std::pair<Entity, EntityLocation>;
+            const auto wordsOf = [](const ComponentMask& mask)
+            {
+                MaskWords words;
+                std::memcpy(words.data(), mask.Data(), sizeof(words));
+                return words;
+            };
+
+            size_t stagedValues = 0;
+            for (const StagedTableColumn& column : staged)
+                stagedValues += column.Size();
+            // Per staged value at most: its item, its entity's run, the move batch (which
+            // may double as it grows), and the batch move's own entity and location arrays.
+            const uint64_t scratchBytes = LoadChargeOf(stagedValues,
+                sizeof(Item) + sizeof(Run) + 2 * sizeof(BatchEntry) + sizeof(Entity) + 3 * sizeof(EntityLocation));
+            if (m_loadBudget && !m_loadBudget->ChargeBytes(scratchBytes))
+                return false;
+            struct ScratchCharge
+            {
+                LoadBudget* budget;
+                uint64_t bytes;
+                ~ScratchCharge() { if (budget) budget->ReleaseBytes(bytes); }
+            };
+            const ScratchCharge scratch{m_loadBudget, scratchBytes};
+
             std::vector<Item> items;
+            items.reserve(stagedValues);
             for (size_t c = 0; c < staged.size(); ++c)
                 for (size_t i = 0; i < staged[c].Size(); ++i)
                     items.push_back(Item{staged[c].EntityAt(i), static_cast<uint32_t>(c), static_cast<uint32_t>(i)});
@@ -1322,15 +1356,9 @@ namespace Astra
                 return a.entity.GetID() != b.entity.GetID() ? a.entity.GetID() < b.entity.GetID() : a.column < b.column;
             });
 
-            struct Group
-            {
-                Archetype* src = nullptr;
-                ComponentMask added;
-                SmallVector<std::pair<Entity, EntityLocation>, 8> batch;
-            };
-            std::vector<Group> groups;
-            std::unordered_map<uint64_t, std::pair<size_t, size_t>> runOf;   // entity id -> [begin, end) in items
-
+            // One run per entity: where it lives now and the components staged for it.
+            std::vector<Run> runs;
+            runs.reserve(stagedValues);
             for (size_t b = 0; b < items.size();)
             {
                 size_t e = b;
@@ -1348,28 +1376,53 @@ namespace Astra
                         return false;
                     added.Set(id);
                 }
-                auto g = std::find_if(groups.begin(), groups.end(),
-                                      [&](const Group& x) { return x.src == rec->archetype && x.added == added; });
-                if (g == groups.end())
-                {
-                    groups.push_back(Group{rec->archetype, added, {}});
-                    g = groups.end() - 1;
-                }
-                g->batch.emplace_back(entity, rec->location);
-                runOf[static_cast<uint64_t>(entity.GetID())] = {b, e};
+                runs.push_back(Run{entity, rec->archetype, wordsOf(added)});
                 b = e;
             }
-
-            for (Group& group : groups)
+            std::sort(runs.begin(), runs.end(), [&](const Run& a, const Run& b)
             {
+                if (a.src != b.src)
+                {
+                    const MaskWords srcA = wordsOf(a.src->GetMask());
+                    const MaskWords srcB = wordsOf(b.src->GetMask());
+                    if (srcA != srcB)
+                        return srcA < srcB;
+                }
+                if (a.added != b.added)
+                    return a.added < b.added;
+                return a.entity.GetID() < b.entity.GetID();
+            });
+
+            // The staged values of `entity`: its run of `items`, found by binary search.
+            const auto itemsOf = [&items](Entity entity)
+            {
+                const auto first = std::lower_bound(items.begin(), items.end(), entity.GetID(),
+                    [](const Item& item, auto id) { return item.entity.GetID() < id; });
+                auto last = first;
+                while (last != items.end() && last->entity == entity) ++last;
+                return std::pair<size_t, size_t>{static_cast<size_t>(first - items.begin()), static_cast<size_t>(last - items.begin())};
+            };
+
+            SmallVector<BatchEntry, 8> batch;
+            for (size_t g = 0; g < runs.size();)
+            {
+                size_t groupEnd = g;
+                while (groupEnd < runs.size() && runs[groupEnd].src == runs[g].src && runs[groupEnd].added == runs[g].added)
+                    ++groupEnd;
+                Archetype* const src = runs[g].src;
+                ComponentMask added;
+                std::memcpy(added.Data(), runs[g].added.data(), sizeof(MaskWords));
+
                 // An earlier group's swap-removes may have moved these entities
-                // inside the shared source archetype: refresh from the records.
-                for (auto& [entity, location] : group.batch)
-                    location = m_records->GetRecord(entity.GetID())->location;
+                // inside the shared source archetype: read locations from the records now.
+                batch.clear();
+                for (size_t r = g; r < groupEnd; ++r)
+                    batch.emplace_back(runs[r].entity, m_records->GetRecord(runs[r].entity.GetID())->location);
+                g = groupEnd;
 
                 // A destination this load has not seen is a new archetype: charged to the
                 // load's caps like the archive's own records.
-                const ComponentMask dstMask = group.src->GetMask() | group.added;
+                const ComponentMask dstMask = src->GetMask() | added;
                 if (m_loadBudget && m_archetypeMap.Find(dstMask) == m_archetypeMap.end()
                     && !m_loadBudget->ChargeArchetypes(1, kArchetypeLoadBytes))
                     return false;
@@ -1377,16 +1430,16 @@ namespace Astra
                 if (!dst)
                     return false;
 
-                const size_t moved = BatchMoveEntitiesInternal(group.src, dst, group.batch,
+                const size_t moved = BatchMoveEntitiesInternal(src, dst, batch,
                     [&](Archetype* d, const std::vector<EntityLocation>& locations)
                     {
-                        // BatchMoveEntitiesInternal sorted group.batch in place before
-                        // the move, so locations[i] belongs to group.batch[i].
+                        // BatchMoveEntitiesInternal sorted batch in place before
+                        // the move, so locations[i] belongs to batch[i].
                         const ArchetypeColumnMeta& meta = d->GetColumnMeta();
                         for (size_t i = 0; i < locations.size(); ++i)
                         {
                             auto [chunk, index] = d->ResolveLocation(locations[i]);
-                            const auto [begin, end] = runOf[static_cast<uint64_t>(group.batch[i].first.GetID())];
+                            const auto [begin, end] = itemsOf(batch[i].first);
                             for (size_t k = begin; k < end; ++k)
                             {
                                 StagedTableColumn& column = staged[items[k].column];
@@ -1399,7 +1452,7 @@ namespace Astra
                             }
                         }
                     });
-                if (moved != group.batch.size())
+                if (moved != batch.size())
                     return false;
             }
 
