@@ -120,11 +120,17 @@ namespace Astra
         Entity entity;
     };
 
+    // Alignment of the Entity array that follows a batch payload's uint32 count;
+    // never below the count's own alignment (16-bit Entity is only 2-aligned).
+    inline constexpr size_t EntityArrayAlign = alignof(Entity) > alignof(uint32_t) ? alignof(Entity) : alignof(uint32_t);
+
     /**
      * Payload for CreateEntities batch command.
-     * Followed by entityCount Entity values in memory.
+     * Followed by entityCount Entity values in memory. alignas pads sizeof to
+     * alignof(Entity) so the array that starts at (this + 1) is Entity-aligned
+     * (the payload itself sits at an 8-byte offset in a 16-aligned block).
      */
-    struct CreateEntitiesPayload
+    struct alignas(EntityArrayAlign) CreateEntitiesPayload
     {
         uint32_t entityCount;
         // Followed by: Entity entities[entityCount]
@@ -132,9 +138,10 @@ namespace Astra
 
     /**
      * Payload for DestroyEntities batch command.
-     * Followed by entityCount Entity values in memory.
+     * Followed by entityCount Entity values in memory; alignas keeps that array
+     * Entity-aligned, as for CreateEntitiesPayload.
      */
-    struct DestroyEntitiesPayload
+    struct alignas(EntityArrayAlign) DestroyEntitiesPayload
     {
         uint32_t entityCount;
         // Followed by: Entity entities[entityCount]
