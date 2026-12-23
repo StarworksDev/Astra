@@ -153,6 +153,7 @@ namespace Astra
             m_entities(std::move(other.m_entities)),
             m_meta(other.m_meta),
             m_hasSparse(other.m_hasSparse),
+            m_loadCharged(other.m_loadCharged),
             m_columnVersion(other.m_columnVersion),
             m_chunkSize(other.m_chunkSize),
             m_sparseBlocks(std::move(other.m_sparseBlocks)),
