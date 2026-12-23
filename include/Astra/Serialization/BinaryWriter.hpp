@@ -181,6 +181,9 @@ namespace Astra
         {
             m_headerPosition = m_totalBytesWritten;
             m_header = header;
+            // The writer's version follows the header it stamps; GetVersion() >= 7 selects the
+            // u64-framed v7 bodies. Older bodies otherwise follow the caller's block choices.
+            m_version = header.version;
             // Set compression mode in header
             m_header.compressionMode = static_cast<uint8_t>(m_compressionMode);
             WriteBytes(&m_header, sizeof(BinaryHeader));
@@ -225,38 +228,30 @@ namespace Astra
         void WriteCompressedBlock(const void* data, size_t size)
         {
             if (m_error != SerializationError::None) return;
-            
-            if (m_compressionMode == CompressionMode::LZ4 && size >= m_compressionThreshold)
-            {
-                // Compress the data
-                auto compressed = Compression::CompressBlock(data, size, m_compressionLevel);
-                
-                // Check if compression actually helped (with some margin for metadata)
-                if (!compressed.empty() && compressed.size() < size * 0.9)
-                {
-                    // Write compressed size marker followed by compressed data
-                    uint32_t compressedSize = static_cast<uint32_t>(compressed.size());
-                    uint32_t originalSize = static_cast<uint32_t>(size);
-                    
-                    // Write sizes
-                    (*this)(originalSize);
-                    (*this)(compressedSize);
-                    
-                    // Write compressed data
-                    WriteBytes(compressed.data(), compressed.size());
-                    return;
-                }
-            }
-            
-            // Write uncompressed (either compression disabled or didn't help)
-            uint32_t originalSize = static_cast<uint32_t>(size);
-            uint32_t compressedSize = 0; // 0 indicates uncompressed
-            
-            (*this)(originalSize);
-            (*this)(compressedSize);
-            WriteBytes(data, size);
+            // Block sizes are u32 on disk; refuse (never truncate) before any byte is written.
+            if (size > UINT32_MAX) { SetError(SerializationError::SizeMismatch); return; }
+            const std::vector<uint8_t> compressed = CompressForBlock(data, size);
+            EmitCompressedBlock(data, size, compressed);
         }
-        
+
+        /**
+         * Format v7 framing: write `u64 frameBytes`, then the exact WriteCompressedBlock
+         * frame (its two uint32 sizes included). The frame is emitted through the same
+         * piecewise writes as WriteCompressedBlock, so the running checksum matches what
+         * a reader consuming the frame piecewise computes (the checksum is sensitive to
+         * how bytes are chunked).
+         */
+        void WriteLengthPrefixedCompressedBlock(const void* data, size_t size)
+        {
+            if (m_error != SerializationError::None) return;
+            // Block sizes are u32 on disk; refuse (never truncate) before any byte is written.
+            if (size > UINT32_MAX) { SetError(SerializationError::SizeMismatch); return; }
+            const std::vector<uint8_t> compressed = CompressForBlock(data, size);
+            const uint64_t frameBytes = 2 * sizeof(uint32_t) + (compressed.empty() ? size : compressed.size());
+            (*this)(frameBytes);
+            EmitCompressedBlock(data, size, compressed);
+        }
+
         /**
          * Serialize POD types
          */
@@ -561,6 +556,29 @@ namespace Astra
          */
         [[nodiscard]] bool HasError() const noexcept { return m_error != SerializationError::None; }
         [[nodiscard]] SerializationError GetError() const noexcept { return m_error; }
+
+        /**
+         * Record an error; the FIRST error wins and None is ignored. Used to forward a
+         * checksum-off sub-writer's error into the outer writer.
+         */
+        void SetError(SerializationError e) noexcept
+        {
+            if (m_error == SerializationError::None) m_error = e;
+        }
+
+        /**
+         * Write an on-disk record count as u32. A count above UINT32_MAX fails the
+         * save with SizeMismatch (nothing written) instead of truncating.
+         */
+        void WriteCount32(uint64_t n) noexcept
+        {
+            if (n > UINT32_MAX)
+            {
+                SetError(SerializationError::SizeMismatch);
+                return;
+            }
+            (*this)(static_cast<uint32_t>(n));
+        }
         
         /**
          * Enable/disable checksum calculation
@@ -576,6 +594,37 @@ namespace Astra
         [[nodiscard]] CompressionMode GetCompressionMode() const noexcept { return m_compressionMode; }
         
     private:
+        // Compressed bytes for a block, or empty when the block is stored raw
+        // (compression off, below threshold, or not worth it).
+        std::vector<uint8_t> CompressForBlock(const void* data, size_t size) const
+        {
+            if (m_compressionMode == CompressionMode::LZ4 && size >= m_compressionThreshold)
+            {
+                auto compressed = Compression::CompressBlock(data, size, m_compressionLevel);
+                // Check if compression actually helped (with some margin for metadata)
+                if (!compressed.empty() && compressed.size() < size * 0.9)
+                    return compressed;
+            }
+            return {};
+        }
+
+        void EmitCompressedBlock(const void* data, size_t size, const std::vector<uint8_t>& compressed)
+        {
+            uint32_t originalSize = static_cast<uint32_t>(size);
+            if (!compressed.empty())
+            {
+                uint32_t compressedSize = static_cast<uint32_t>(compressed.size());
+                (*this)(originalSize);
+                (*this)(compressedSize);
+                WriteBytes(compressed.data(), compressed.size());
+                return;
+            }
+            uint32_t compressedSize = 0; // 0 indicates uncompressed
+            (*this)(originalSize);
+            (*this)(compressedSize);
+            WriteBytes(data, size);
+        }
+
         std::ofstream m_file;
         std::vector<std::byte>* m_output = nullptr;
         std::vector<std::byte> m_buffer;

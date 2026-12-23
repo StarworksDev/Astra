@@ -2177,6 +2177,8 @@ namespace Astra
             
             // Write header
             BinaryHeader header;
+            if (m_entityManager.Size() > UINT32_MAX || m_archetypeManager->GetArchetypeCount() > UINT32_MAX)
+                return Result<void, SerializationError>::Err(SerializationError::SizeMismatch);
             header.entityCount = static_cast<uint32_t>(m_entityManager.Size());
             header.archetypeCount = static_cast<uint32_t>(m_archetypeManager->GetArchetypeCount());
             
@@ -2185,7 +2187,7 @@ namespace Astra
             // Serialize components
             m_entityManager.Serialize(writer);
             m_archetypeManager->Serialize(writer);
-            m_componentStorage->Serialize(writer);   // format v6 ComponentStorage block (s8.1)
+            m_componentStorage->Serialize(writer);   // format v7 ComponentStorage block (s8.1)
             m_relationshipGraph->Serialize(writer);
             m_resourceStorage.Serialize(writer);   // format v2 resource block
 
@@ -2212,6 +2214,8 @@ namespace Astra
             
             // Write header
             BinaryHeader header;
+            if (m_entityManager.Size() > UINT32_MAX || m_archetypeManager->GetArchetypeCount() > UINT32_MAX)
+                return Result<std::vector<std::byte>, SerializationError>::Err(SerializationError::SizeMismatch);
             header.entityCount = static_cast<uint32_t>(m_entityManager.Size());
             header.archetypeCount = static_cast<uint32_t>(m_archetypeManager->GetArchetypeCount());
             
@@ -2220,7 +2224,7 @@ namespace Astra
             // Serialize components
             m_entityManager.Serialize(writer);
             m_archetypeManager->Serialize(writer);
-            m_componentStorage->Serialize(writer);   // format v6 ComponentStorage block (s8.1)
+            m_componentStorage->Serialize(writer);   // format v7 ComponentStorage block (s8.1)
             m_relationshipGraph->Serialize(writer);
             m_resourceStorage.Serialize(writer);   // format v2 resource block
 
@@ -3183,7 +3187,7 @@ namespace Astra
                 return Result<std::unique_ptr<Registry>, SerializationError>::Err(SerializationError::CorruptedData);
             }
 
-            // Format v6 (s8.1): the ComponentStorage block sits between the
+            // Format v7 (s8.1): the ComponentStorage block sits between the
             // archetype records and the relationship graph. v5 and older have none.
             if (reader.GetVersion() >= 6)
             {
@@ -3514,7 +3518,7 @@ namespace Astra
         }
     }
 
-    // Format v6 block reader (spec s8.2, s8.3). Defined after Registry is complete:
+    // Format v6+ block reader (spec s8.2, s8.3). Defined after Registry is complete:
     // it validates every entity against the registry being loaded. A refused block may
     // leave partially inserted elements behind; Load discards the whole registry then.
     inline bool ComponentStorage::Deserialize(BinaryReader& r, Registry& registry, SerializationError* error)
@@ -3561,7 +3565,17 @@ namespace Astra
             if (!desc)
                 return refuse(SerializationError::UnknownComponent);   // unregistered in the loading build
 
-            // Same gate as the writer: LZ4 archives frame each component's payload.
+            if (r.GetVersion() >= 7)
+            {
+                // Format v7: u64 n + n bytes (the whole frame under LZ4). The block gate
+                // itself stays >= 6; only the per-entry framing changes.
+                if (!r.ReadFramedPayload([&](BinaryReader& in)
+                    { return Detail::ReadStoredPayload(in, *this, registry, *desc, flags, count); }))
+                    return corrupt();
+                continue;
+            }
+
+            // v6: LZ4 archives frame each component's payload.
             std::vector<uint8_t> inflated;
             std::optional<BinaryReader> sub;
             BinaryReader* in = &r;

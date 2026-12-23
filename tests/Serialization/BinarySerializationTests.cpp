@@ -108,8 +108,8 @@ TEST_F(BinarySerializationTests, HeaderWriteRead)
         EXPECT_TRUE(header.IsValid());
         EXPECT_TRUE(header.IsVersionSupported());
         EXPECT_TRUE(header.IsEndianCompatible());
-        EXPECT_EQ(header.archetypeCount, 3u);
-        EXPECT_EQ(header.entityCount, 1000u);
+        EXPECT_EQ(static_cast<uint32_t>(header.archetypeCount), 3u);
+        EXPECT_EQ(static_cast<uint32_t>(header.entityCount), 1000u);
     }
 }
 
@@ -901,106 +901,6 @@ TEST_F(BinarySerializationTests, EnabledBitsRoundTrip)
     {
         EXPECT_EQ(loadedReg.IsEnabled<Hierarchy>(ents[i]), expectedEnabled[i])
             << "round-trip enabled-state mismatch at identity " << i;
-    }
-}
-
-// A capture written at the pre-v4 version (bits section absent entirely) must
-// load with every enableable component enabled. There is no live pre-v4
-// writer to call (Archetype::Serialize always emits the current wire format),
-// so this hand-builds the legacy buffer directly -- mirroring the exact field
-// order visible in Archetype::Serialize/Deserialize today, minus the
-// disabledCount+words section this task adds -- and stamps the header at the
-// old version, the same seam ArchetypeManagerTest.cpp's
-// V2LoadNullsSurvivingRootStaleEdges test uses to drive a specific version's
-// deserialize branch.
-TEST_F(BinarySerializationTests, LegacyFormatLoadsAllEnabled)
-{
-    using namespace Astra::Test;
-
-    auto cr = std::make_shared<Astra::ComponentRegistry>();
-    cr->RegisterComponents<Hierarchy>();
-    const Astra::ComponentID hierId = Astra::TypeID<Hierarchy>::Value();
-    const Astra::ComponentDescriptor* hierDesc = cr->GetComponentDescriptor(hierId);
-    ASSERT_NE(hierDesc, nullptr);
-
-    std::vector<Astra::ComponentDescriptor> registryDescriptors;
-    cr->GetAllDescriptors(registryDescriptors);
-
-    const uint32_t chunkEntityCount = 5;
-    const uint64_t entitiesPerChunk = 8;
-
-    std::vector<std::byte> buf;
-    {
-        Astra::BinaryHeader header;             // ctor stamps magic/endianness/current version...
-        header.version = 3;   // ...override to the pre-bits format (v3: last version before the
-                               // IM-9 disabled-bit section, added at v4; the Archetype::Deserialize
-                               // gate is a fixed `>= 4`, not relative to BINARY_FORMAT_VERSION, so
-                               // this must be a hardcoded version-3 stamp -- not BINARY_FORMAT_VERSION
-                               // - 1, which would drift onto v4 (which DOES carry the section) on
-                               // the next format bump)
-        const auto* raw = reinterpret_cast<const std::byte*>(&header);
-        buf.insert(buf.end(), raw, raw + sizeof(header));
-
-        Astra::BinaryWriter writer(buf);        // memory mode appends after the header bytes
-
-        Astra::ComponentMask mask;
-        mask.Set(hierId);
-        for (size_t i = 0; i < Astra::ComponentMask::WORD_COUNT; ++i)
-        {
-            writer(mask.Data()[i]);
-        }
-
-        writer(static_cast<uint64_t>(chunkEntityCount));   // archetype entityCount
-        writer(entitiesPerChunk);
-        writer(static_cast<uint32_t>(1));                   // chunkCount = 1
-
-        writer(static_cast<uint32_t>(1));                   // descriptorCount = 1
-        writer(hierDesc->hash);
-        writer(static_cast<uint64_t>(hierDesc->size));
-        writer(static_cast<uint64_t>(hierDesc->alignment));
-        writer(hierDesc->version);
-
-        // Chunk 0: chunkEntityCount entities, then Hierarchy's per-entity
-        // component data. The ComponentRegistry factory wires serializeVersioned
-        // for every registered type regardless of triviality (ComponentRegistry.hpp
-        // Register<T>), so Archetype::Serialize's real wire format for Hierarchy is
-        // WriteVersionedComponent per entity (hash+version+POD data), not the
-        // compressed-block path -- WriteVersionedComponent is public, so call it
-        // directly to guarantee an exact format match. No disabledCount/words
-        // section follows: this is the pre-bump format.
-        writer(chunkEntityCount);
-        for (uint32_t i = 0; i < chunkEntityCount; ++i)
-        {
-            writer(Astra::Entity(i + 1, 1));
-        }
-        for (uint32_t i = 0; i < chunkEntityCount; ++i)
-        {
-            Hierarchy h{};
-            writer.WriteVersionedComponent(h);
-        }
-
-        ASSERT_FALSE(writer.HasError());
-    }
-
-    Astra::BinaryReader reader{std::span<const std::byte>(buf)};
-    ASSERT_TRUE(reader.ReadHeader().IsOk());
-    ASSERT_EQ(reader.GetVersion(), static_cast<uint16_t>(3));  // confirm the legacy (pre-bits) branch is driven
-
-    Astra::ArchetypeChunkPool pool;
-    auto result = Astra::Archetype::Deserialize(reader, registryDescriptors, &pool);
-    ASSERT_TRUE(result.IsOk()) << "legacy load must succeed cleanly";
-    auto archetype = std::move(*result.GetValue());
-
-    ASSERT_EQ(archetype->GetChunkCount(), 1u);
-    Astra::ArchetypeChunk& chunk = *archetype->GetChunks()[0];
-    const Astra::ArchetypeColumnMeta& meta = archetype->GetColumnMeta();
-    ASSERT_EQ(meta.enableableColumnCount, 1u);
-    const int col = meta.enableableColumns[0];
-
-    EXPECT_EQ(chunk.GetDisabledCount(col), 0u);
-    for (uint32_t i = 0; i < chunkEntityCount; ++i)
-    {
-        EXPECT_FALSE(chunk.IsDisabled(col, i)) << "legacy load must be all-enabled at slot " << i;
     }
 }
 

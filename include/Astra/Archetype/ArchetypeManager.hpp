@@ -977,8 +977,8 @@ namespace Astra
             });
 
             // Write storage metadata
-            writer(static_cast<uint32_t>(m_archetypes.size()));
-            writer(static_cast<uint32_t>(located.size()));
+            writer.WriteCount32(m_archetypes.size());
+            writer.WriteCount32(located.size());
 
             // Write each archetype, including the root (zero-component) archetype
             // at index 0 - its entities must round-trip through Save/Load just
@@ -989,7 +989,7 @@ namespace Astra
                 const auto& entry = m_archetypes[i];
                 
                 // Write archetype index for reference
-                writer(static_cast<uint32_t>(i));
+                writer.WriteCount32(i);
                 
                 // Serialize the archetype
                 entry.archetype->Serialize(writer);
@@ -1052,8 +1052,8 @@ namespace Astra
 
             // Bound archetypeCount against the remaining buffer via the reader's
             // width-agnostic count-bound helper (archetypeCount is a uint32_t on
-            // disk; Serialize above writes it via writer(static_cast<uint32_t>(
-            // m_archetypes.size()))). Each archetype record's guaranteed fixed
+            // disk; Serialize above writes it via writer.WriteCount32(
+            // m_archetypes.size()), which refuses a count above UINT32_MAX). Each archetype record's guaranteed fixed
             // prefix: a uint32_t index, the ComponentMask words,
             // Archetype::Serialize's own unconditional fixed fields (entityCount,
             // entitiesPerChunk, chunkCount, descriptorCount), and the trailing

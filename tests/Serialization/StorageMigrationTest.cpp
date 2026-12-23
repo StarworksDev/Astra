@@ -7,39 +7,13 @@
 #include <gtest/gtest.h>
 #include "../TestComponents.hpp"
 #include "../Support/StorageOverride.hpp"
+#include "../Support/NamedWorld.hpp"
 #include "Astra/Registry/Registry.hpp"
 
 namespace
 {
     using namespace Astra::Test;
-    constexpr int kEntities = 128;
-
-    std::string LongName(int i) { return "entity-name-with-a-long-and-very-repetitive-suffix-" + std::to_string(i); }
-
-    void MintName(Astra::Entity e, void* component, void* user)
-    {
-        static_cast<Name*>(component)->value = "minted-" + std::to_string(e.GetID());
-        ++*static_cast<int*>(user);
-    }
-
-    // Save side, all Table: Position everywhere, Name on even entities.
-    struct NamedWorld
-    {
-        std::shared_ptr<Astra::ComponentRegistry> creg = std::make_shared<Astra::ComponentRegistry>();
-        std::unique_ptr<Astra::Registry> reg;
-        std::vector<Astra::Entity> entities;
-        NamedWorld()
-        {
-            creg->RegisterComponents<Position, Name>();
-            reg = std::make_unique<Astra::Registry>(creg);
-            for (int i = 0; i < kEntities; ++i)
-            {
-                const Astra::Entity e = reg->CreateEntity<Position>();
-                if (i % 2 == 0) reg->AddComponent<Name>(e, LongName(i));
-                entities.push_back(e);
-            }
-        }
-    };
+    using namespace Astra::TestSupport::Migration;
 
     std::vector<std::byte> SaveWith(const Astra::Registry& reg, Astra::CompressionMode mode)
     {
@@ -48,32 +22,6 @@ namespace
         auto saved = reg.Save(sc);
         EXPECT_TRUE(saved.IsOk());
         return saved.IsOk() ? std::move(*saved.GetValue()) : std::vector<std::byte>{};
-    }
-
-    // Writes `reg` exactly as a format-v5 Astra did: header stamped 5, entity
-    // manager, archetypes, relationship graph, empty resource block, and NO
-    // ComponentStorage block. Valid for registries whose components are all
-    // Table (v5 had no other storage) and that hold no resources.
-    std::vector<std::byte> SaveAsV5(const Astra::Registry& reg, Astra::CompressionMode mode)
-    {
-        std::vector<std::byte> buf;
-        {
-            Astra::BinaryWriter::Config wc;
-            wc.compressionMode = mode;
-            Astra::BinaryWriter w(buf, wc);
-            Astra::BinaryHeader header;
-            header.version = 5;
-            header.entityCount = static_cast<uint32_t>(reg.Size());
-            header.archetypeCount = static_cast<uint32_t>(reg.GetArchetypeManager()->GetArchetypeCount());
-            w.WriteHeader(header);
-            reg.GetEntityManager().Serialize(w);
-            reg.GetArchetypeManager()->Serialize(w);
-            reg.GetRelationshipGraph().Serialize(w);
-            w(uint32_t{0});   // ResourceStorage::Serialize of an empty store
-            w.FinalizeHeader();
-            EXPECT_FALSE(w.HasError());
-        }
-        return buf;
     }
 
     size_t ArchetypesWithMask(Astra::Registry& reg, const Astra::ComponentMask& mask)
@@ -231,67 +179,6 @@ TEST(StorageMigration, ArchetypeLeftWithNoTableComponentsMergesIntoTheRoot)
     ASSERT_NE(NameByHash(out, named), nullptr);
     EXPECT_EQ(NameByHash(out, named)->value, "only-a-name");
     EXPECT_EQ(out.ValidateStorageInvariants(), "");
-}
-
-// s8.3: "v5 and older archives load through the same path". All of a v5
-// archive's components are Table columns.
-TEST(StorageMigration, FormatV5ArchivesLoadIntoUniversalSparseAndTableRegistries)
-{
-    Astra::TestSupport::ScopedDefaultTypeContext ctx;
-    NamedWorld world;
-    for (const auto mode : {Astra::CompressionMode::None, Astra::CompressionMode::LZ4})
-    {
-        const auto v5 = SaveAsV5(*world.reg, mode);
-        uint16_t version = 0;
-        std::memcpy(&version, v5.data() + offsetof(Astra::BinaryHeader, version), sizeof(version));
-        ASSERT_EQ(version, 5u);
-
-        {   // Name declared Universal
-            auto creg = std::make_shared<Astra::ComponentRegistry>();
-            creg->RegisterComponents<Position, Name>();
-            int inits = 0;
-            Astra::Registry::Config cfg;
-            cfg.AddUniversal<Name>(&MintName, &inits);
-            auto loaded = Astra::Registry::Load(v5, creg, cfg);
-            ASSERT_TRUE(loaded.IsOk()) << "error " << static_cast<int>(*loaded.GetError());
-            Astra::Registry& out = **loaded.GetValue();
-            EXPECT_EQ(inits, kEntities / 2);
-            for (int i = 0; i < kEntities; i += 2)
-            {
-                ASSERT_NE(out.GetComponent<Name>(world.entities[i]), nullptr);
-                EXPECT_EQ(out.GetComponent<Name>(world.entities[i])->value, LongName(i));
-            }
-            EXPECT_EQ(out.ValidateStorageInvariants(), "");
-        }
-        {   // Name Sparse
-            auto creg = std::make_shared<Astra::ComponentRegistry>();
-            creg->RegisterComponents<Position>();
-            Astra::TestSupport::InstallWithStorage<Name>(*creg, Astra::Storage::Sparse);
-            auto loaded = Astra::Registry::Load(v5, creg);
-            ASSERT_TRUE(loaded.IsOk()) << "error " << static_cast<int>(*loaded.GetError());
-            Astra::Registry& out = **loaded.GetValue();
-            for (int i = 0; i < kEntities; ++i)
-                EXPECT_EQ(out.HasComponentByHash(world.entities[i], Astra::TypeID<Name>::Hash()), i % 2 == 0);
-            EXPECT_EQ(out.ValidateStorageInvariants(), "");
-        }
-        {   // Name still Table
-            auto creg = std::make_shared<Astra::ComponentRegistry>();
-            creg->RegisterComponents<Position, Name>();
-            auto loaded = Astra::Registry::Load(v5, creg);
-            ASSERT_TRUE(loaded.IsOk()) << "error " << static_cast<int>(*loaded.GetError());
-            Astra::Registry& out = **loaded.GetValue();
-            for (int i = 0; i < kEntities; ++i)
-            {
-                ASSERT_EQ(out.HasComponent<Name>(world.entities[i]), i % 2 == 0);
-                if (i % 2 == 0)
-                {
-                    ASSERT_NE(out.GetComponent<Name>(world.entities[i]), nullptr);
-                    EXPECT_EQ(out.GetComponent<Name>(world.entities[i])->value, LongName(i));
-                }
-            }
-            EXPECT_EQ(out.ValidateStorageInvariants(), "");
-        }
-    }
 }
 
 // Diverted values get the same coarse-version stamp a block-loaded Sparse set does

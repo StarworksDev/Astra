@@ -342,7 +342,7 @@ namespace Astra
             // Get and write all recycled entries
             std::vector<EntityIDStack::RecycledEntry> recycledEntries;
             m_idStack.GetAllRecycledEntries(recycledEntries);
-            writer(static_cast<uint32_t>(recycledEntries.size()));
+            writer.WriteCount32(recycledEntries.size());
             for (const auto& entry : recycledEntries)
             {
                 writer(entry.id);
@@ -350,7 +350,7 @@ namespace Astra
             }
             
             // Write table state
-            writer(static_cast<uint32_t>(m_table.AliveCount()));
+            writer.WriteCount32(m_table.AliveCount());
             
             // Write all alive entities
             for (auto it = m_table.begin(); it != m_table.end(); ++it)
@@ -425,7 +425,7 @@ namespace Astra
                 // entitiesPerSegment itself. m_segmentIndex growth is bounded
                 // separately by the kMaxSegmentsOnLoad segIdx cap applied to every
                 // restored id below. EntityTable::Config::DEFAULT_ENTITIES_PER_SEGMENT
-                // is 65536 (64K, the default 32-bit-ID/8-bit-version build); this cap
+                // is 65536 (64K, clamped to the id space for narrow builds); this cap
                 // leaves comfortable headroom above that (and above any smaller
                 // ID-space clamp for narrower ID configurations) while still keeping
                 // the resulting allocation sane. Widened to uint64_t for the
@@ -488,8 +488,8 @@ namespace Astra
 
             // Bound recycledCount against the remaining buffer via the reader's
             // width-agnostic count-bound helper (recycledCount is a uint32_t on
-            // disk; Serialize above writes it via writer(static_cast<uint32_t>(
-            // recycledEntries.size()))). Each recycled entry's fixed on-disk
+            // disk; Serialize above writes it via writer.WriteCount32(
+            // recycledEntries.size()), which refuses a count above UINT32_MAX). Each recycled entry's fixed on-disk
             // footprint is id(IDType) + nextVersion(VersionType), written
             // unconditionally per entry in the loop below.
             constexpr uint64_t kMinBytesPerRecycledEntry = sizeof(IDType) + sizeof(VersionType);
@@ -563,7 +563,7 @@ namespace Astra
 
             // Bound aliveCount against the remaining buffer using the same helper;
             // aliveCount is a uint32_t on disk (Serialize writes
-            // static_cast<uint32_t>(m_table.AliveCount())) and each alive-entity
+            // writer.WriteCount32(m_table.AliveCount())) and each alive-entity
             // record's fixed on-disk footprint is id(IDType) + version(VersionType),
             // written unconditionally per entity in the loop below.
             constexpr uint64_t kMinBytesPerAliveEntity = sizeof(IDType) + sizeof(VersionType);

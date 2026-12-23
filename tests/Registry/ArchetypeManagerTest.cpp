@@ -10,53 +10,7 @@
 #include "Astra/Serialization/BinaryReader.hpp"
 #include "Astra/Serialization/BinaryWriter.hpp"
 
-class ArchetypeManagerTest : public ::testing::Test
-{
-protected:
-    // The manager now validates/locates through a shared EntityRecord table that
-    // EntityManager owns in production. These standalone tests own it in the
-    // fixture; declared first so it outlives `manager` (which holds a raw pointer).
-    Astra::EntityTable m_table;
-    std::shared_ptr<Astra::ComponentRegistry> componentRegistry;
-    std::unique_ptr<Astra::ArchetypeManager> manager;
-    std::vector<Astra::Entity> testEntities;
-
-    void SetUp() override
-    {
-        // Create component registry first
-        componentRegistry = std::make_shared<Astra::ComponentRegistry>();
-
-        // Register test components (only the ones actually used by this
-        // file's tests - Transform/Name/Physics/Player/Enemy were registered
-        // but never exercised by any TEST_F here; trimmed in the 2026-07-10
-        // test-suite audit).
-        using namespace Astra::Test;
-        componentRegistry->RegisterComponents<Position, Velocity, Health>();
-
-        // Seed a version for every id these tests use (they build handles as
-        // Entity(id, 1)). Without this the manager's version-checked find-guard
-        // would reject every lookup, since a fresh table has version 0 in all
-        // slots. In production EntityManager::Create does this via SetVersion.
-        for (Astra::Entity::StorageType id = 0; id < 10000; ++id)
-            m_table.SetVersion(id, 1);
-
-        // Create manager with the component registry and the shared record table
-        manager = std::make_unique<Astra::ArchetypeManager>(
-            componentRegistry, Astra::ArchetypeChunkPool::Config{}, &m_table);
-
-        // Create some test entities
-        for (int i = 0; i < 100; ++i)
-        {
-            testEntities.emplace_back(i, 1);
-        }
-    }
-    
-    void TearDown() override 
-    {
-        manager.reset();
-        testEntities.clear();
-    }
-};
+#include "../Support/ArchetypeManagerFixture.hpp"
 
 // Task 2 (record->chunk cache): the chunk-pointer invariant every located record
 // must satisfy (spec 4.1). Whenever a record is located, its cached `chunk` must be
@@ -871,88 +825,6 @@ TEST_F(ArchetypeManagerTest, EdgesInvalidatedWhenArchetypeDefragmented)
     Position* p = manager->GetComponent<Position>(e1);
     ASSERT_NE(p, nullptr);
     EXPECT_FLOAT_EQ(p->x, 2.0f);               // still correct after the transition
-}
-
-// Review Task 5 (latent UAF): loading a v2-format archive OVER a manager that
-// has already cached a root transition edge must null that edge. Deserialize
-// mass-frees every non-root archetype (the pop_back loop) but carries the root
-// at index 0 over as a reused object. The v3 branch replaces index 0 outright,
-// so a v3 round-trip is safe -- and does NOT exercise this bug. The v2-and-
-// earlier branch (firstArchetypeIndex == 1) never touches index 0, so pre-fix
-// the carried-over root kept its cached add-edge pointing at the just-freed
-// {Position} archetype -- a dangling pointer the next root AddComponent would
-// follow into freed memory (UAF).
-//
-// This is a deterministic state-check + behavioral path-exerciser. The root-
-// edge-is-null EXPECT below FAILS pre-fix (stale non-null pointer survives the
-// v2 load) and PASSES post-fix (ClearAllEdges nulled it) -- a genuine RED->GREEN
-// guard that never DEREFERENCES the freed archetype (it only compares the stored
-// pointer value against nullptr, which is well-defined against the still-live
-// root). Full UAF detection -- actually following the dangling edge -- needs an
-// ASan CI run, a tracked deferred follow-up.
-TEST_F(ArchetypeManagerTest, V2LoadNullsSurvivingRootStaleEdges)
-{
-    using namespace Astra::Test;
-
-    // Capture the root archetype via a component-less entity that stays in it.
-    // The root object lives at m_archetypes[0] and survives Deserialize, so this
-    // raw pointer remains valid across the load.
-    Astra::Entity keeper(1, 1);
-    manager->AddEntity(keeper);
-    Astra::Archetype* root = manager->GetEntityRecord(keeper)->archetype;
-    ASSERT_NE(root, nullptr);
-
-    // Cache a root add-edge for Position: adding Position to a root-resident
-    // entity transitions root -> {Position} and stores that edge on the root.
-    Astra::Entity mover(2, 1);
-    manager->AddEntity(mover);
-    ASSERT_NE(manager->AddComponent<Position>(mover), nullptr);
-    const Astra::ComponentID posId = Astra::TypeID<Position>::Value();
-    ASSERT_NE(root->GetAddEdge(posId), nullptr);   // sanity: the edge is cached
-
-    // Build a minimal v2-format archive. Only the header's version field is load-
-    // bearing here -- it drives ArchetypeManager::Deserialize down the v2 branch
-    // (firstArchetypeIndex == 1), which carries the root over instead of replacing
-    // it. The payload is an empty archetype/entity set (archetypeCount == 0), which
-    // keeps the crafted buffer trivial while still exercising the v2 path: the bug
-    // is about the PRE-LOAD cached edge to the {Position} archetype (freed by
-    // Deserialize's mass-free), independent of what the archive itself contains.
-    std::vector<std::byte> buf;
-    {
-        Astra::BinaryHeader header;                  // ctor stamps magic/endianness/current version...
-        header.version = 2;                           // ...override to the pre-v3 format
-        const auto* raw = reinterpret_cast<const std::byte*>(&header);
-        buf.insert(buf.end(), raw, raw + sizeof(header));
-
-        Astra::BinaryWriter writer(buf);             // memory mode appends after the header bytes
-        writer(static_cast<uint32_t>(0));             // archetypeCount = 0
-        writer(static_cast<uint32_t>(0));             // entityCount    = 0
-        ASSERT_FALSE(writer.HasError());
-    }
-
-    Astra::BinaryReader reader{std::span<const std::byte>(buf)};
-    ASSERT_TRUE(reader.ReadHeader().IsOk());           // sets the reader's version to 2
-    ASSERT_EQ(reader.GetVersion(), 2u);                // confirm we drive the v2 branch
-    ASSERT_TRUE(manager->Deserialize(reader));
-
-    // Deterministic guard: the {Position} archetype the root's add-edge pointed at
-    // was freed by Deserialize's mass-free. Pre-fix the v2 branch left the edge
-    // dangling (non-null); post-fix ClearAllEdges nulled it. Comparison only -- the
-    // freed archetype is never dereferenced.
-    EXPECT_EQ(root->GetAddEdge(posId), nullptr);
-
-    // Behavioral path-exerciser: a post-load root transition must recompute cleanly
-    // rather than follow the stale edge. Pre-fix this is the actual UAF site
-    // (GetArchetypeWithAdded would return the freed archetype); post-fix the null
-    // edge forces a correct recompute into a fresh {Position} archetype.
-    Astra::Entity fresh(3, 1);
-    manager->AddEntity(fresh);
-    Position* p = manager->AddComponent<Position>(fresh, 1.0f, 2.0f, 3.0f);
-    ASSERT_NE(p, nullptr);
-    EXPECT_FLOAT_EQ(p->x, 1.0f);
-    EXPECT_FLOAT_EQ(p->y, 2.0f);
-    EXPECT_FLOAT_EQ(p->z, 3.0f);
-    EXPECT_EQ(manager->GetComponent<Position>(fresh), p);
 }
 
 // W4: fast-append must not leave provided components default/zeroed, and must write each

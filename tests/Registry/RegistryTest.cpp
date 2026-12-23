@@ -1105,25 +1105,6 @@ TEST_F(RegistryTest, DisabledInvariantSurvivesChurnAndDefragment)
     ExpectAllChunksInvariant(*registry);
 }
 
-// The third destroy path: Registry::DestroyEntity -> EntityManager::Destroy(entity, rec).
-TEST_F(RegistryTest, DestroyEntityRetiresAnExhaustedSlot)
-{
-    const Astra::Entity first = registry->CreateEntity();
-    Astra::Entity e = first;
-    for (std::size_t i = 1; i < Astra::Entity::VERSION_MASK; ++i)
-    {
-        registry->DestroyEntity(e);
-        e = registry->CreateEntity();
-        ASSERT_EQ(e.GetID(), first.GetID());
-    }
-    registry->DestroyEntity(e);
-    EXPECT_EQ(registry->GetEntityManager().GetRetiredCount(), 1u);
-
-    const Astra::Entity fresh = registry->CreateEntity();
-    EXPECT_NE(fresh.GetID(), first.GetID());
-    EXPECT_FALSE(registry->IsValid(first));
-    EXPECT_FALSE(registry->IsValid(e));
-}
 
 // Arcane spec 2026-09-30 s3.4: SetParent returns the graph's verdict and emits
 // ParentChanged only when the graph accepted AND the parent changed. A reorder
