@@ -561,11 +561,10 @@ namespace Astra
                 // entry past what the block's counts were charged for.
                 Entity child(childValue);
                 Entity parent(parentValue);
-                if (graph.m_parents.Find(child) != graph.m_parents.end())
+                if (!graph.m_parents.Emplace(child, parent).second)
                 {
                     return Result<RelationshipGraph, SerializationError>::Err(SerializationError::CorruptedData);
                 }
-                graph.m_parents[child] = parent;
             }
             
             // Read children mappings
@@ -624,11 +623,12 @@ namespace Astra
                     return Result<RelationshipGraph, SerializationError>::Err(reader.GetError());
                 }
                 Entity parent(parentValue);
-                if (graph.m_children.Find(parent) != graph.m_children.end())
+                auto [childrenEntry, newParent] = graph.m_children.Emplace(parent);
+                if (!newParent)
                 {
                     return Result<RelationshipGraph, SerializationError>::Err(SerializationError::CorruptedData);
                 }
-                auto& children = graph.m_children[parent];
+                auto& children = childrenEntry->second;
                 children.reserve(childCount);
                 
                 for (uint32_t j = 0; j < childCount; ++j)
@@ -701,11 +701,12 @@ namespace Astra
                 {
                     return Result<RelationshipGraph, SerializationError>::Err(reader.GetError());
                 }
-                if (graph.m_links.Find(entity) != graph.m_links.end())
+                auto [linksEntry, newEntity] = graph.m_links.Emplace(entity);
+                if (!newEntity)
                 {
                     return Result<RelationshipGraph, SerializationError>::Err(SerializationError::CorruptedData);
                 }
-                auto& links = graph.m_links[entity];
+                auto& links = linksEntry->second;
                 links.reserve(linkCount);
                 
                 for (uint32_t j = 0; j < linkCount; ++j)
