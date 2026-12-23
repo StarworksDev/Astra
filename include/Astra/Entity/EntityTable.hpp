@@ -508,11 +508,26 @@ namespace Astra
             return sb ? (HUGE_PAGE_SIZE / sb) : 0;   // sb==0 (degenerate) => 0; a segment larger than a huge page also yields 0 via integer division => heap fallback in both cases
         }
 
-        // Get segment for an ID, creating it if necessary
-        Segment* GetOrCreateSegment(IDType id)
+        // Get segment for an ID, creating it if necessary. The lookup of an existing segment
+        // is inline: every create reaches it twice (version, then placement), and as a call
+        // its register saves cost more than the lookup. Creation stays out of line.
+        ASTRA_FORCEINLINE Segment* GetOrCreateSegment(IDType id)
         {
-            size_t segIdx = static_cast<size_t>(id >> m_config.entitiesPerSegmentShift);
+            const size_t segIdx = static_cast<size_t>(id >> m_config.entitiesPerSegmentShift);
+            if (segIdx < m_segmentIndex.size()) ASTRA_LIKELY
+            {
+                const size_t idx = m_segmentIndex[segIdx];
+                if (idx != Segment::INVALID_SEGMENT) ASTRA_LIKELY
+                {
+                    ASTRA_ASSERT(idx < m_segments.size(), "Segment index out of bounds");
+                    return m_segments[idx].get();
+                }
+            }
+            return CreateSegment(segIdx);
+        }
 
+        ASTRA_NOINLINE Segment* CreateSegment(size_t segIdx)
+        {
             // Ensure segment index is large enough
             if (segIdx >= m_segmentIndex.size()) ASTRA_UNLIKELY
             {

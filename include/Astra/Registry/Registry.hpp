@@ -2820,10 +2820,22 @@ namespace Astra
         // THE single-entity creation funnel. Every create path without a component pack
         // ends here, including the CommandBuffer executors, so universal construction and
         // init cannot be skipped. `preallocated` is a live id that has no location yet.
-        Entity CreateEntityInternal(Entity preallocated)
+        // Inline, with the universal work behind one test: in a registry with no universal
+        // and nothing suspended the refill, the construction and the universal signals are
+        // all no-ops, and paying a call and its register saves on every create is not.
+        ASTRA_FORCEINLINE Entity CreateEntityInternal(Entity preallocated)
         {
             if (!preallocated.IsValid()) ASTRA_UNLIKELY
                 return Entity::Invalid();
+            if (m_hasUniversals || !m_suspendedUniversals.empty()) ASTRA_UNLIKELY
+                return CreateEntityWithUniversals(preallocated);
+            m_archetypeManager->AddEntity(preallocated);   // root archetype
+            m_signalManager.Emit<Events::EntityCreated>(preallocated);
+            return preallocated;
+        }
+
+        ASTRA_NOINLINE Entity CreateEntityWithUniversals(Entity preallocated)
+        {
             RefillSuspendedUniversals();
             m_archetypeManager->AddEntity(preallocated);   // root archetype
             ConstructUniversalsFor(preallocated, nullptr, 0);
