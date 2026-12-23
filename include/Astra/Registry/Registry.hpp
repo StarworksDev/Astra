@@ -2242,12 +2242,19 @@ namespace Astra
 
         // Load accepts untrusted bytes. A truncated, corrupt, version-skewed or hostile
         // archive is refused with Err(SerializationError); it never causes out-of-bounds
-        // access or other memory-unsafety, a crash, or a hang. What one archive may build is
+        // access or other memory-unsafety, or a crash. What one archive may build is
         // bounded by Config::loadLimits (see LoadLimits for the defaults): the archetypes it
         // creates and the memory Load holds for its content are charged before they are
         // allocated, and an archive that needs more is refused with LimitExceeded. The
         // overloads without a Config use the default limits. A refused load leaves nothing
         // behind; the caller's registries are untouched.
+        //
+        // Not covered by the limits: memory a component's own Serialize hook or a
+        // Universal's init callback allocates (that is the component's code, which Load
+        // runs as trusted). Load's work grows with the archive it reads and what it builds,
+        // with one exception: the relationship tables hash entity handles with an unkeyed
+        // hash, so an archive whose relationship keys are chosen to share one hash makes
+        // Load, and later lookups of those keys, quadratic in the number of such keys.
         static Result<std::unique_ptr<Registry>, SerializationError> Load(const std::filesystem::path& path, std::shared_ptr<ComponentRegistry> componentRegistry)
         {
             BinaryReader reader(path);
