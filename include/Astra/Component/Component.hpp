@@ -62,7 +62,9 @@ namespace Astra
     struct ComponentMask
     {
         using Word = std::uint64_t;
-        using HotBits = Bitmap<kHotComponentThreshold>;
+        // 16-aligned, not cache-line aligned: masks and probe keys are built on the stack
+        // in creation paths, and a wider alignment would realign those frames.
+        using HotBits = Bitmap<kHotComponentThreshold, 16>;
         static constexpr std::size_t BITS_PER_WORD = 64;
         static constexpr std::size_t HOT_WORDS = HotBits::WORD_COUNT;
 
@@ -312,9 +314,23 @@ namespace Astra
         }
     };
 
+    // A bare hot bitmap is also a key: it stands for the mask with exactly those hot ids
+    // and no cold id. It hashes as that mask does (GetHash mixes nothing in for an empty
+    // spill) and equals only that mask, so a map of masks can be probed with one without
+    // building a ComponentMask.
     struct ComponentMaskHash
     {
-        ASTRA_NODISCARD std::size_t operator()(const ComponentMask& mask) const noexcept { return mask.GetHash(); }
+        ASTRA_NODISCARD ASTRA_FORCEINLINE std::size_t operator()(const ComponentMask& mask) const noexcept { return mask.GetHash(); }
+        ASTRA_NODISCARD ASTRA_FORCEINLINE std::size_t operator()(const ComponentMask::HotBits& hot) const noexcept { return hot.GetHash(); }
+    };
+
+    struct ComponentMaskEqual
+    {
+        ASTRA_NODISCARD ASTRA_FORCEINLINE bool operator()(const ComponentMask& a, const ComponentMask& b) const noexcept { return a == b; }
+        ASTRA_NODISCARD ASTRA_FORCEINLINE bool operator()(const ComponentMask& a, const ComponentMask::HotBits& hot) const noexcept
+        {
+            return a.hot == hot && !a.HasCold();
+        }
     };
 
     template<typename T>

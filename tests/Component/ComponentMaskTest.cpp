@@ -170,6 +170,108 @@ namespace
         EXPECT_EQ(map.Find(MaskOf({ComponentID(H + 1)})), map.end());
     }
 
+    // A bare hot bitmap is a probe key for the hot-only mask with the same bits: equal
+    // hashes, equal under ComponentMaskEqual, and never equal to a mask with a cold id.
+    TEST(ComponentMask, HotBitsProbeKeyMatchesHotOnlyMask)
+    {
+        const Astra::ComponentMaskHash hash;
+        const Astra::ComponentMaskEqual equal;
+        const ComponentMask hotOnly = MaskOf({3, 64, ComponentID(H - 1)});
+        ComponentMask::HotBits hot;
+        hot.Set(3);
+        hot.Set(64);
+        hot.Set(H - 1);
+        EXPECT_EQ(hash(hot), hash(hotOnly));
+        EXPECT_TRUE(equal(hotOnly, hot));
+
+        ComponentMask withCold = hotOnly;
+        withCold.Set(ComponentID(H + 5));
+        EXPECT_FALSE(equal(withCold, hot));
+        EXPECT_TRUE(equal(withCold, withCold));
+        EXPECT_FALSE(equal(withCold, hotOnly));
+
+        ComponentMask::HotBits other = hot;
+        other.Set(4);
+        EXPECT_FALSE(equal(hotOnly, other));
+        EXPECT_FALSE(equal(ComponentMask{}, hot));
+        EXPECT_TRUE(equal(ComponentMask{}, ComponentMask::HotBits{}));
+    }
+
+    // Probing a mask map with a hot bitmap finds exactly the entry a full-mask probe finds,
+    // including when the map also holds masks with the same hot bits plus cold ids.
+    TEST(ComponentMask, HeterogeneousLookupFindsTheFullMaskEntry)
+    {
+        Astra::FlatMap<ComponentMask, int, Astra::ComponentMaskHash, Astra::ComponentMaskEqual> map;
+        std::vector<ComponentMask> keys;
+        for (int i = 0; i < 300; ++i)
+        {
+            // Entry i with i % 3 == 1 has entry i - 1's hot bits plus a cold id.
+            const int j = i % 3 == 1 ? i - 1 : i;
+            ComponentMask m = MaskOf({ComponentID(j % 97), ComponentID(j / 97 + 100)});
+            if (i % 3 == 1)
+                m.Set(ComponentID(H + i));
+            keys.push_back(m);
+            map.Insert({m, i});
+        }
+        ASSERT_EQ(map.Size(), 300u);
+        for (int i = 0; i < 300; ++i)
+        {
+            const int* byMask = map.TryGet(keys[i]);
+            ASSERT_NE(byMask, nullptr) << i;
+            EXPECT_EQ(*byMask, i);
+            const int* byHot = map.TryGet(keys[i].hot);
+            if (keys[i].HasCold())
+            {
+                // The hot bitmap names the hot-only mask with those bits, never this one.
+                ASSERT_NE(byHot, nullptr) << i;
+                EXPECT_EQ(*byHot, i - 1);
+            }
+            else
+            {
+                ASSERT_NE(byHot, nullptr) << i;
+                EXPECT_EQ(byHot, byMask) << i;
+            }
+        }
+        ComponentMask::HotBits absent;
+        absent.Set(99);
+        EXPECT_EQ(map.TryGet(absent), nullptr);
+    }
+
+    // The typed pack builder: hot packs fill the bitmap, any cold id fails the whole pack
+    // and leaves the bitmap untouched.
+    TEST(ComponentMask, SetHotBitsAllOrNothing)
+    {
+        ComponentMask::HotBits hot;
+        EXPECT_TRUE(Astra::Detail::SetHotBits(hot, ComponentID(0), ComponentID(63), ComponentID(H - 1)));
+        EXPECT_TRUE(hot == MaskOf({0, 63, ComponentID(H - 1)}).hot);
+
+        ComponentMask::HotBits cold;
+        EXPECT_FALSE(Astra::Detail::SetHotBits(cold, ComponentID(5), H));
+        EXPECT_FALSE(Astra::Detail::SetHotBits(cold, ComponentID(H + 300)));
+        EXPECT_FALSE(Astra::Detail::SetHotBits(cold, ComponentID(1), INVALID_COMPONENT));
+        EXPECT_TRUE(cold.None());
+
+        // An empty pack is all hot: its key is the empty bitmap.
+        ComponentMask::HotBits none;
+        EXPECT_TRUE(Astra::Detail::SetHotBits(none));
+        EXPECT_TRUE(none.None());
+    }
+
+    // Equality is a branch-free word compare: a difference in any one word is found.
+    TEST(ComponentMask, HotBitsEqualityEveryWord)
+    {
+        for (std::size_t id = 0; id < H; ++id)
+        {
+            ComponentMask::HotBits a;
+            ComponentMask::HotBits b;
+            a.Set(id);
+            EXPECT_FALSE(a == b) << id;
+            b.Set(id);
+            EXPECT_TRUE(a == b) << id;
+        }
+        static_assert(alignof(ComponentMask::HotBits) == 16, "the hot bitmap is a 16-aligned stack key");
+    }
+
     TEST(ComponentMask, LegacyWordsHelpers)
     {
         EXPECT_EQ(Astra::Detail::LegacyMaskWord(MaskOf({3, 130}), 2), 1ull << 2);

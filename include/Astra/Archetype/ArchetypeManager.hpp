@@ -1360,15 +1360,25 @@ namespace Astra
             if (!registry) ASTRA_UNLIKELY
                 return nullptr;
             (registry->RegisterComponent<Components>(), ...);
-            ComponentMask mask = MakeComponentMask<Components...>();
-            
-            auto it = m_archetypeMap.Find(mask);
-            if (it != m_archetypeMap.end()) ASTRA_LIKELY
-            {
-                return it->second;
-            }
 
-            return CreateArchetype(mask, *registry);
+            // A pack of hot ids finds its archetype by its hot bitmap: the hit path builds
+            // no ComponentMask.
+            ComponentMask::HotBits hot;
+            if (MakeHotBits<Components...>(hot)) ASTRA_LIKELY
+            {
+                if (Archetype* const* found = m_archetypeMap.TryGet(hot)) ASTRA_LIKELY
+                    return *found;
+            }
+            return FindOrCreateArchetype(MakeComponentMask<Components...>(), *registry);
+        }
+
+        // Find-or-create by full mask, for a pack with a cold id or one whose archetype
+        // does not exist yet.
+        ASTRA_NOINLINE Archetype* FindOrCreateArchetype(const ComponentMask& mask, ComponentRegistry& registry)
+        {
+            if (Archetype* const* found = m_archetypeMap.TryGet(mask))
+                return *found;
+            return CreateArchetype(mask, registry);
         }
 
         // The one archetype-creation body (cold path): builds, registers in the mask
@@ -1412,9 +1422,8 @@ namespace Astra
         // edges; the single-component edge paths stay untouched (S4).
         Archetype* GetOrCreateArchetypeByMask(const ComponentMask& mask)
         {
-            auto it = m_archetypeMap.Find(mask);
-            if (it != m_archetypeMap.end())
-                return it->second;
+            if (Archetype* const* found = m_archetypeMap.TryGet(mask))
+                return *found;
             auto registry = m_componentRegistry.lock();
             if (!registry) ASTRA_UNLIKELY
                 return nullptr;
@@ -1545,13 +1554,15 @@ namespace Astra
 
             // Iterate the destination's storage columns; construct the new component in
             // place, move the shared ones from the source. (Tags carry no column.)
+            // Read once: element stores in the loop may alias the table pointer.
+            const ArchetypeColumnMeta::ColumnDesc* const dcols = dm.columns.data();
             for (uint16_t c = 0; c < dm.columnCount; ++c)
             {
-                const ComponentID id = dm.columns[c].id;
+                const ComponentID id = dcols[c].id;
                 // dstEntityIdx is < the dst chunk's count: AllocateEntitySlot (invoked by
                 // MoveEntityInternal before this runs) already bumped the destination slot's
-                // count, so the count-asserting GetComponentPointer is safe on the destination.
-                void* dstPtr = dstChunk->GetComponentPointer(id, dstEntityIdx);
+                // count, so the count-asserting GetColumnPointer is safe on the destination.
+                void* dstPtr = dstChunk->GetColumnPointer(c, dstEntityIdx);
 
                 if (id == newComponentId) ASTRA_UNLIKELY
                 {
@@ -1571,9 +1582,9 @@ namespace Astra
                         // is_trivially_copyable check is the CORRECTNESS GATE, not a mere
                         // optimization -- memcpy of a move-only / lifetime-counting component
                         // would skip its move ctor and corrupt it. Must NOT be a blanket memcpy.
-                        void* srcPtr = srcChunk->GetComponentPointer(id, srcEntityIdx);
-                        const ComponentDescriptor& desc = *dm.columns[c].descriptor;
-                        if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dm.columns[c].stride);
+                        void* srcPtr = srcChunk->GetColumnPointer(static_cast<uint16_t>(sc), srcEntityIdx);
+                        const ComponentDescriptor& desc = *dcols[c].descriptor;
+                        if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dcols[c].stride);
                         else                            desc.MoveConstruct(dstPtr, srcPtr);
                         // Disabled-bit carry (Task 2): shared enableable column keeps its
                         // state across the add transition. dst slot is freshly allocated
@@ -1811,13 +1822,15 @@ namespace Astra
             // the type-erased data, move the shared ones from the source. (Tags carry
             // no column, so a tag being added has no storage to write -- matching the
             // old base==nullptr skip.)
+            // Read once: element stores in the loop may alias the table pointer.
+            const ArchetypeColumnMeta::ColumnDesc* const dcols = dm.columns.data();
             for (uint16_t c = 0; c < dm.columnCount; ++c)
             {
-                const ComponentID id = dm.columns[c].id;
+                const ComponentID id = dcols[c].id;
                 // dstEntityIdx is < the dst chunk's count: AllocateEntitySlot (invoked by
                 // MoveEntityWithComponentByID before this runs) already bumped the destination
-                // slot's count, so the count-asserting GetComponentPointer is safe on the dst.
-                void* dstPtr = dstChunk->GetComponentPointer(id, dstEntityIdx);
+                // slot's count, so the count-asserting GetColumnPointer is safe on the dst.
+                void* dstPtr = dstChunk->GetColumnPointer(c, dstEntityIdx);
 
                 if (id == newComponentId) ASTRA_UNLIKELY
                 {
@@ -1837,9 +1850,9 @@ namespace Astra
                         // is_trivially_copyable check is the CORRECTNESS GATE, not a mere
                         // optimization -- memcpy of a move-only / lifetime-counting component
                         // would skip its move ctor and corrupt it. Must NOT be a blanket memcpy.
-                        void* srcPtr = srcChunk->GetComponentPointer(id, srcEntityIdx);
-                        const ComponentDescriptor& desc = *dm.columns[c].descriptor;
-                        if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dm.columns[c].stride);
+                        void* srcPtr = srcChunk->GetColumnPointer(static_cast<uint16_t>(sc), srcEntityIdx);
+                        const ComponentDescriptor& desc = *dcols[c].descriptor;
+                        if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dcols[c].stride);
                         else                            desc.MoveConstruct(dstPtr, srcPtr);
                         // Disabled-bit carry (Task 2): mirror MoveAndAdd -- a shared
                         // enableable column keeps its state; the added component (handled
@@ -1890,7 +1903,7 @@ namespace Astra
         ArchetypeChunkPool m_chunkPool;
         std::weak_ptr<ComponentRegistry> m_componentRegistry;
         std::vector<ArchetypeEntry> m_archetypes;
-        FlatMap<ComponentMask, Archetype*, ComponentMaskHash> m_archetypeMap;
+        FlatMap<ComponentMask, Archetype*, ComponentMaskHash, ComponentMaskEqual> m_archetypeMap;
         // Shared paged EntityRecord table, owned by EntityManager and injected at
         // construction. This manager only ever writes archetype/location into a
         // record (via GetOrCreateRecord/GetRecord); versions belong to EntityManager.

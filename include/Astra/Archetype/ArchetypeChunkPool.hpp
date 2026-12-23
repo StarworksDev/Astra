@@ -267,10 +267,12 @@ namespace Astra
             
             m_entities.push_back(entity);
 
+            // Read once: element stores in the loop below may alias the table pointer.
+            const ArchetypeColumnMeta::ColumnDesc* const descs = m_meta->columns.data();
             for (uint16_t c = 0; c < m_meta->columnCount; ++c)
             {
                 void* ptr = static_cast<std::byte*>(Columns()[c].base) + index * Columns()[c].stride;
-                m_meta->columns[c].descriptor->DefaultConstruct(ptr);
+                descs[c].descriptor->DefaultConstruct(ptr);
             }
 
             StampAllColumns(tick);
@@ -333,9 +335,11 @@ namespace Astra
             
             // First, default construct all components that are in the archetype
             // but not provided in the parameter pack
+            // Read once: element stores in the loop below may alias the table pointer.
+            const ArchetypeColumnMeta::ColumnDesc* const descs = m_meta->columns.data();
             for (uint16_t c = 0; c < m_meta->columnCount; ++c)
             {
-                const ComponentID id = m_meta->columns[c].id;
+                const ComponentID id = descs[c].id;
 
                 // Check if this component is in our parameter pack
                 bool willBeConstructed = ((TypeID<std::decay_t<Components>>::Value() == id) || ...);
@@ -343,7 +347,7 @@ namespace Astra
                 if (!willBeConstructed)
                 {
                     void* ptr = static_cast<std::byte*>(Columns()[c].base) + index * Columns()[c].stride;
-                    m_meta->columns[c].descriptor->DefaultConstruct(ptr);
+                    descs[c].descriptor->DefaultConstruct(ptr);
                 }
             }
             
@@ -556,11 +560,13 @@ namespace Astra
                 movedEntity = m_entities[index];
                 
                 // Move components column by column (every column has real storage)
+                // Read once: element stores in the loop below may alias the table pointer.
+                const ArchetypeColumnMeta::ColumnDesc* const descs = m_meta->columns.data();
                 for (uint16_t c = 0; c < m_meta->columnCount; ++c)
                 {
                     std::byte* base = static_cast<std::byte*>(Columns()[c].base);
                     const uint32_t stride = Columns()[c].stride;
-                    const ComponentDescriptor& desc = *m_meta->columns[c].descriptor;
+                    const ComponentDescriptor& desc = *descs[c].descriptor;
 
                     void* dstPtr = base + index * stride;
                     void* srcPtr = base + lastIndex * stride;
@@ -575,10 +581,11 @@ namespace Astra
             else
             {
                 // Just destruct the last entity's components column by column
+                const ArchetypeColumnMeta::ColumnDesc* const descs = m_meta->columns.data();
                 for (uint16_t c = 0; c < m_meta->columnCount; ++c)
                 {
                     void* ptr = static_cast<std::byte*>(Columns()[c].base) + lastIndex * Columns()[c].stride;
-                    m_meta->columns[c].descriptor->Destruct(ptr);
+                    descs[c].descriptor->Destruct(ptr);
                 }
             }
 
@@ -680,7 +687,12 @@ namespace Astra
 
         void* GetComponentArrayByID(ComponentID id) const
         {
-            const int col = m_meta->ColumnOf(id);
+            return GetColumnBase(m_meta->ColumnOf(id));
+        }
+
+        // Base of the column with ordinal `col` (from ColumnOf), or nullptr when col < 0.
+        ASTRA_NODISCARD ASTRA_FORCEINLINE void* GetColumnBase(int col) const noexcept
+        {
             return col < 0 ? nullptr : Columns()[col].base;
         }
         

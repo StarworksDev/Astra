@@ -52,6 +52,32 @@ namespace Astra
 
     namespace Detail
     {
+        template<typename... Ids>
+        ASTRA_NODISCARD ASTRA_FORCEINLINE bool SetHotBits(ComponentMask::HotBits& hot, Ids... ids) noexcept
+        {
+            // The threshold is a power of two, so every id is below it exactly when their
+            // OR is: one compare for the whole pack.
+            static_assert(std::has_single_bit(static_cast<unsigned>(kHotComponentThreshold)),
+                          "SetHotBits tests the pack with one OR: kHotComponentThreshold must be a power of two");
+            if ((0u | ... | static_cast<unsigned>(ids)) >= kHotComponentThreshold) ASTRA_UNLIKELY
+                return false;
+            [[maybe_unused]] ComponentMask::Word* words = hot.Data();
+            ((words[ids / ComponentMask::BITS_PER_WORD] |= ComponentMask::Word(1) << (ids % ComponentMask::BITS_PER_WORD)), ...);
+            return true;
+        }
+    }
+
+    // The pack's ids as a hot bitmap, the archetype map's probe key for a pack with no
+    // cold id. `hot` must start empty. Returns false, leaving `hot` empty, when some id is
+    // cold: only a full ComponentMask names that pack.
+    template<Component... Components>
+    ASTRA_NODISCARD ASTRA_FORCEINLINE bool MakeHotBits(ComponentMask::HotBits& hot) noexcept
+    {
+        return Detail::SetHotBits(hot, TypeID<Components>::Value()...);
+    }
+
+    namespace Detail
+    {
         // Word `w` of `mask` as an archetype record older than kArchetypeCountRecordVersion
         // stores it: bit i of word w is component id 64 * w + i. The hot bitmap holds the
         // first ComponentMask::HOT_WORDS words and the spill the ones after; words past
@@ -730,23 +756,26 @@ namespace Astra
             // optimization: memcpy of a move-only / non-trivially-relocatable component (e.g. one
             // owning a unique_ptr, or with lifetime-counting invariants) would skip its move ctor
             // and corrupt it. It must NOT be widened to a blanket memcpy.
+            // Both column tables are read once: element stores in the loop may alias them.
+            const ArchetypeColumnMeta::ColumnDesc* const dcols = dm.columns.data();
+            const ArchetypeColumnMeta::ColumnDesc* const scols = sm.columns.data();
             uint16_t a = 0, b = 0;
             while (a < dm.columnCount)
             {
-                const ComponentID dId = dm.columns[a].id;
+                const ComponentID dId = dcols[a].id;
                 // dstEntityIndex is < the dst chunk's count here: AllocateEntitySlot (invoked by
                 // MoveEntityInternal before this runs) already bumped the destination slot's
                 // count, so the count-asserting GetColumnPointer is safe on the destination.
                 void* dstPtr = dstChunk->GetColumnPointer(a, dstEntityIndex);
 
                 // Advance src past any ids strictly less than dId (src-only columns: dropped).
-                while (b < sm.columnCount && sm.columns[b].id < dId) ++b;
+                while (b < sm.columnCount && scols[b].id < dId) ++b;
 
-                if (b < sm.columnCount && sm.columns[b].id == dId) ASTRA_LIKELY   // matched: move src -> dst
+                if (b < sm.columnCount && scols[b].id == dId) ASTRA_LIKELY   // matched: move src -> dst
                 {
                     void* srcPtr = srcChunk->GetColumnPointer(b, srcEntityIndex);
-                    const ComponentDescriptor& desc = *dm.columns[a].descriptor;
-                    if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dm.columns[a].stride);
+                    const ComponentDescriptor& desc = *dcols[a].descriptor;
+                    if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dcols[a].stride);
                     else                            desc.MoveConstruct(dstPtr, srcPtr);
                     // Disabled-bit carry (Task 2): shared enableable column keeps its
                     // state. dst slot is freshly allocated (born enabled); the src bit
@@ -763,7 +792,7 @@ namespace Astra
                 }
                 else ASTRA_UNLIKELY                                              // dst-only: default-construct
                 {
-                    dm.columns[a].descriptor->DefaultConstruct(dstPtr);
+                    dcols[a].descriptor->DefaultConstruct(dstPtr);
                 }
                 ++a;
             }
@@ -2151,6 +2180,52 @@ namespace Astra
             }
         }
 
+        // The chunk loop of ForEachBody: each component's array comes from its column
+        // ordinal, resolved once per call, so a chunk costs no id -> column lookup.
+        template<typename... Components, typename Func, size_t... Is>
+        ASTRA_FORCEINLINE void ForEachImplColumns(ArchetypeChunk* chunk, size_t count, Func&& func, const int* cols, std::index_sequence<Is...>)
+        {
+            auto arrays = std::tuple{ColumnArray<Components>(chunk, cols[Is])...};
+            (void)arrays; // silence -Wunused-but-set-variable when Components is empty
+            const auto& entities = chunk->GetEntities();
+
+            for (size_t i = 0; i < count; ++i)
+            {
+                func(entities[i], GetComponentValue<Components>(std::get<Is>(arrays), i)...);
+            }
+        }
+
+        // The typed array of column ordinal `col` in `chunk` (nullptr for a tag or an absent
+        // component), as GetComponentArray<T> returns it.
+        template<typename T>
+        ASTRA_FORCEINLINE static auto ColumnArray(ArchetypeChunk* chunk, int col) noexcept
+        {
+            using Bare = std::remove_const_t<T>;
+            if constexpr (std::is_empty_v<Bare>)
+                return static_cast<Bare*>(nullptr);
+            else if constexpr (std::is_const_v<T>)
+                return static_cast<const Bare*>(chunk->GetColumnBase(col));
+            else
+                return static_cast<Bare*>(chunk->GetColumnBase(col));
+        }
+
+        // Column ordinal of every component, in pack order, or -1 when the archetype does
+        // not store it. Tags are resolved too, so an ordinal's index is its pack position;
+        // a tag yields no array and is never stamped.
+        template<typename... Components>
+        ASTRA_FORCEINLINE void ResolveColumns([[maybe_unused]] int* cols) const noexcept
+        {
+            [[maybe_unused]] size_t i = 0;
+            ((cols[i++] = m_columnMeta.ColumnOf(TypeID<std::remove_const_t<Components>>::Value())), ...);
+        }
+
+        // StampMutableColumns over ResolveColumns' ordinals: only the mutable yields.
+        template<typename... Components, size_t... Is>
+        ASTRA_FORCEINLINE static void StampMutableYields(ArchetypeChunk* chunk, const int* cols, Tick now, std::index_sequence<Is...>) noexcept
+        {
+            ((Detail::IsMutableYield<Components> && cols[Is] >= 0 ? chunk->StampColumn(cols[Is], now) : void()), ...);
+        }
+
         // ---- Coarse change-detection stamp for the iteration entry points ----
         // Column ordinals of the mutable-yield components, resolved once per call.
         // -1 for a const or tag component (skipped by StampMutableColumns).
@@ -2181,13 +2256,13 @@ namespace Astra
                 return;
 
             constexpr bool AnyMutable = (Detail::IsMutableYield<Components> || ...);
+            // One column resolve per component per call, shared by every chunk's arrays,
+            // the next-chunk prefetch and the stamp.
             [[maybe_unused]] int cols[sizeof...(Components) == 0 ? 1 : sizeof...(Components)];
+            ResolveColumns<Components...>(cols);
             [[maybe_unused]] Tick now = 0;
             if constexpr (Stamp && AnyMutable)
-            {
-                ResolveMutableColumns<Components...>(cols);
                 now = Now();
-            }
 
             const size_t numChunks = m_chunks.size();
 
@@ -2211,15 +2286,15 @@ namespace Astra
                         if constexpr (sizeof...(Components) > 0)
                         {
                             using FirstComponent = std::tuple_element_t<0, std::tuple<Components...>>;
-                            Simd::Ops::PrefetchT0(nextChunk->GetComponentArray<FirstComponent>());
+                            Simd::Ops::PrefetchT0(ColumnArray<FirstComponent>(nextChunk.get(), cols[0]));
                         }
                     }
                 }
 
                 if constexpr (Stamp && AnyMutable)
-                    StampMutableColumns(chunk.get(), cols, now);
+                    StampMutableYields<Components...>(chunk.get(), cols, now, std::index_sequence_for<Components...>{});
 
-                ForEachImpl<Components...>(chunk.get(), count, std::forward<Func>(func), std::index_sequence_for<Components...>{});
+                ForEachImplColumns<Components...>(chunk.get(), count, std::forward<Func>(func), cols, std::index_sequence_for<Components...>{});
             }
         }
 

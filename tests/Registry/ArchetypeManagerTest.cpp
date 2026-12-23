@@ -27,6 +27,63 @@ static void ExpectChunkInvariant(Astra::ArchetypeManager* m, Astra::Entity e)
               rec->archetype->GetChunks()[rec->location.GetChunkIndex()].get());
 }
 
+// A typed pack finds its archetype by the pack's hot bitmap. It must land in the same
+// archetype a full-mask lookup names, and never in an archetype that has the same hot
+// ids plus a cold one -- even when that archetype was created first.
+TEST_F(ArchetypeManagerTest, TypedLookupMatchesFullMaskLookupBesideColdIds)
+{
+    using namespace Astra::Test;
+    Astra::ComponentMask withCold = Astra::MakeComponentMask<Position, Velocity>();
+    withCold.Set(static_cast<Astra::ComponentID>(Astra::kHotComponentThreshold + 7));
+    manager->AddEntityByMask(testEntities[0], withCold);
+    const Astra::Archetype* coldArchetype = manager->GetEntityRecord(testEntities[0])->archetype;
+    ASSERT_NE(coldArchetype, nullptr);
+    EXPECT_EQ(manager->FindArchetype(withCold), coldArchetype);
+    EXPECT_EQ((manager->FindArchetype<Position, Velocity>()), nullptr);
+
+    manager->AddEntity<Position, Velocity>(testEntities[1]);
+    const Astra::Archetype* hotArchetype = manager->GetEntityRecord(testEntities[1])->archetype;
+    ASSERT_NE(hotArchetype, nullptr);
+    EXPECT_NE(hotArchetype, coldArchetype);
+    EXPECT_EQ((manager->FindArchetype<Position, Velocity>()), hotArchetype);
+    EXPECT_EQ(manager->FindArchetype(Astra::MakeComponentMask<Velocity, Position>()), hotArchetype);
+
+    // Hit path: the existing archetype, whichever order the pack names its types in.
+    manager->AddEntity<Velocity, Position>(testEntities[2]);
+    EXPECT_EQ(manager->GetEntityRecord(testEntities[2])->archetype, hotArchetype);
+    manager->AddEntityByMask(testEntities[3], Astra::MakeComponentMask<Position, Velocity>());
+    EXPECT_EQ(manager->GetEntityRecord(testEntities[3])->archetype, hotArchetype);
+    EXPECT_EQ(manager->FindArchetype(withCold), coldArchetype);
+}
+
+// ForEach resolves each component's column once per call and reuses it for every chunk,
+// whatever order the pack names the components in: every entity in every chunk must see
+// its own values in the right columns.
+TEST_F(ArchetypeManagerTest, ForEachColumnsResolvedOncePerCallAcrossChunks)
+{
+    using namespace Astra::Test;
+    constexpr Astra::Entity::StorageType kCount = 5000;
+    for (Astra::Entity::StorageType id = 0; id < kCount; ++id)
+        manager->AddEntity<Position, Velocity>(Astra::Entity(id, 1));
+    Astra::Archetype* archetype = manager->FindArchetype<Position, Velocity>();
+    ASSERT_NE(archetype, nullptr);
+    ASSERT_GT(archetype->GetChunks().size(), 1u) << "the pack must span chunks";
+
+    archetype->ForEach<Velocity, Position>([](Astra::Entity e, Velocity& v, Position& p)
+    {
+        p.x = static_cast<float>(e.GetID()) * 2.0f;
+        v.dx = static_cast<float>(e.GetID()) * 3.0f;
+    });
+    size_t seen = 0;
+    archetype->ForEachStamped<const Position, Velocity>([&](Astra::Entity e, const Position& p, Velocity& v)
+    {
+        EXPECT_EQ(p.x, static_cast<float>(e.GetID()) * 2.0f);
+        EXPECT_EQ(v.dx, static_cast<float>(e.GetID()) * 3.0f);
+        ++seen;
+    });
+    EXPECT_EQ(seen, size_t(kCount));
+}
+
 TEST_F(ArchetypeManagerTest, RecordChunkInvariant_CreateTransitionRemove)
 {
     using namespace Astra::Test;
