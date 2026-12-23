@@ -2821,13 +2821,15 @@ namespace Astra
         // ends here, including the CommandBuffer executors, so universal construction and
         // init cannot be skipped. `preallocated` is a live id that has no location yet.
         // Inline, with the universal work behind one test: in a registry with no universal
-        // and nothing suspended the refill, the construction and the universal signals are
-        // all no-ops, and paying a call and its register saves on every create is not.
+        // the refill, the construction and the universal signals are all no-ops, and paying a
+        // call and its register saves on every create is not. m_hasUniversals also covers the
+        // refill: only a declared universal is ever suspended, and the declarations of a
+        // registry never shrink (asserted where a universal is suspended).
         ASTRA_FORCEINLINE Entity CreateEntityInternal(Entity preallocated)
         {
             if (!preallocated.IsValid()) ASTRA_UNLIKELY
                 return Entity::Invalid();
-            if (m_hasUniversals || !m_suspendedUniversals.empty()) ASTRA_UNLIKELY
+            if (m_hasUniversals) ASTRA_UNLIKELY
                 return CreateEntityWithUniversals(preallocated);
             m_archetypeManager->AddEntity(preallocated);   // root archetype
             m_signalManager.Emit<Events::EntityCreated>(preallocated);
@@ -3344,7 +3346,11 @@ namespace Astra
             if (!holdsDeparting)
                 return;
             if (wasUniversal && std::find(m_suspendedUniversals.begin(), m_suspendedUniversals.end(), id) == m_suspendedUniversals.end())
+            {
+                // The create path tests only m_hasUniversals before it refills (CreateEntityInternal).
+                ASTRA_ASSERT(m_hasUniversals, "a suspended universal must be a declared one");
                 m_suspendedUniversals.push_back(id);   // refilled when it is registered again
+            }
 
             const int slot = storage.SparseSlotOf(id);   // Sparse, or an enableable Universal's mirror slot
             storage.ReleaseComponent(id);
