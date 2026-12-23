@@ -1516,8 +1516,20 @@ namespace Astra
         {
             return MoveEntityInternal(entity, oldLoc, newArchetype, [&](EntityLocation newLoc, Archetype* newArch)
             {
+                // Sparse presence carry (storage policies, spec s5.3). Presence follows the
+                // entity whatever the column sets are; the source bits are cleared by the
+                // source swap-remove that follows. The record's chunk pointer is the source
+                // chunk, so the common no-sparse case reads one flag and resolves nothing.
+                if (oldLoc.chunk->HasSparseBlocks()) ASTRA_UNLIKELY
+                    CarrySparsePresence(*oldLoc.chunk, oldLoc.location.GetEntityIndex(), *newArch, newLoc);
                 newArch->MoveEntityFrom(newLoc, *oldLoc.archetype, oldLoc.location);
             });
+        }
+
+        // Cold half of MoveEntity's sparse carry: only a chunk with sparse members reaches it.
+        ASTRA_NOINLINE static void CarrySparsePresence(const ArchetypeChunk& srcChunk, size_t srcIndex, Archetype& dstArchetype, EntityLocation dstLoc)
+        {
+            dstArchetype.GetChunks()[dstLoc.GetChunkIndex()]->CarrySparseBits(srcChunk, srcIndex, dstLoc.GetEntityIndex());
         }
 
         template<Component T, typename... Args>
