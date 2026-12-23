@@ -3148,11 +3148,19 @@ namespace Astra
          */
         static Result<std::unique_ptr<Registry>, SerializationError> LoadInternal(BinaryReader& reader, std::shared_ptr<ComponentRegistry> componentRegistry, const Config& config)
         {
+            // Gives the reader back the budget it had when the load returns, however it
+            // returns: the reader may outlive this frame, the budget does not.
+            struct ReaderBudgetScope
+            {
+                BinaryReader& reader;
+                LoadBudget* previous;
+                ~ReaderBudgetScope() { reader.SetLoadBudget(previous); }
+            };
+
             LoadBudget budget(config.loadLimits);
-            LoadBudget* const previous = reader.GetLoadBudget();
+            const ReaderBudgetScope scope{reader, reader.GetLoadBudget()};
             reader.SetLoadBudget(&budget);
             auto result = LoadArchive(reader, std::move(componentRegistry), config, budget);
-            reader.SetLoadBudget(previous);
             if (result.IsErr() && budget.Exceeded())
             {
                 LogLoadLimitRefusal(budget);
