@@ -648,6 +648,15 @@ namespace Astra
                     return Result<std::unique_ptr<EntityManager>, SerializationError>::Err(SerializationError::CorruptedData);
                 }
 
+                // A save lists each live id once, at a live version. A repeated id or the
+                // dead version would let entries drive a segment's live count back to zero,
+                // and each such entry would run the table's release scan over every segment.
+                // Refused, every entry raises the live count by one and none releases.
+                if (version == NULL_VERSION || manager->m_table.GetVersion(id) != NULL_VERSION)
+                {
+                    return Result<std::unique_ptr<EntityManager>, SerializationError>::Err(SerializationError::CorruptedData);
+                }
+
                 if (!manager->m_table.GetRecord(id))
                 {
                     const uint64_t segIdx = static_cast<uint64_t>(id) >> manager->m_config.tableConfig.entitiesPerSegmentShift;
