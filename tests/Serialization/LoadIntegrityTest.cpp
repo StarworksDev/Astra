@@ -65,6 +65,40 @@ namespace
         ASSERT_TRUE(r.IsErr()) << "an entity block no save writes was accepted";
         EXPECT_EQ(*r.GetError(), SerializationError::CorruptedData);
     }
+
+    // A relationship block in RelationshipGraph::Serialize's field order.
+    struct RelationshipBlock
+    {
+        std::vector<std::pair<Astra::Entity, Astra::Entity>> parents;              // child, parent
+        std::vector<std::pair<Astra::Entity, std::vector<Astra::Entity>>> children; // parent, children
+        std::vector<std::pair<Astra::Entity, std::vector<Astra::Entity>>> links;    // entity, linked
+    };
+
+    Astra::Result<Astra::RelationshipGraph, SerializationError> ReadRelationshipBlock(const RelationshipBlock& block)
+    {
+        std::vector<std::byte> buf;
+        {
+            Astra::BinaryWriter w(buf);
+            w(static_cast<uint32_t>(block.parents.size()));
+            for (const auto& [child, parent] : block.parents)
+                w(child.GetValue())(parent.GetValue());
+            for (const auto* list : {&block.children, &block.links})
+            {
+                w(static_cast<uint32_t>(list->size()));
+                for (const auto& [key, values] : *list)
+                {
+                    w(key.GetValue());
+                    w(static_cast<uint32_t>(values.size()));
+                    for (const Astra::Entity v : values)
+                        w(v.GetValue());
+                }
+            }
+        }
+        Astra::BinaryReader reader(buf);
+        return Astra::RelationshipGraph::Deserialize(reader);
+    }
+
+    Astra::Entity E(IDType id, VersionType version = 1) { return Astra::Entity(id, version); }
 }
 
 // ---- the live list ------------------------------------------------------------------
@@ -186,4 +220,38 @@ TEST(LoadIntegrity, ChurnedEntityManagersRoundTripAndCreateOnlyFreeIds)
     auto cleared = roundTrip(pool);
     ASSERT_TRUE(cleared.IsOk()) << "error " << static_cast<int>(*cleared.GetError());
     EXPECT_EQ((*cleared.GetValue())->Size(), 0u);
+}
+
+// ---- the relationship graph ------------------------------------------------------------
+
+// Each map key appears once in a save. A repeated key used to grow the same entry again
+// (children and links) or overwrite it (parents), past what the block's counts charged.
+TEST(LoadIntegrity, RepeatedParentKeyIsRefused)
+{
+    auto r = ReadRelationshipBlock({.parents = {{E(1), E(0)}, {E(1), E(2)}}});
+    ASSERT_TRUE(r.IsErr());
+    EXPECT_EQ(*r.GetError(), SerializationError::CorruptedData);
+}
+
+TEST(LoadIntegrity, RepeatedChildrenKeyIsRefused)
+{
+    auto r = ReadRelationshipBlock({.children = {{E(0), {E(1), E(2)}}, {E(0), {E(3)}}}});
+    ASSERT_TRUE(r.IsErr());
+    EXPECT_EQ(*r.GetError(), SerializationError::CorruptedData);
+}
+
+TEST(LoadIntegrity, RepeatedLinksKeyIsRefused)
+{
+    auto r = ReadRelationshipBlock({.links = {{E(4), {E(5)}}, {E(4), {E(6)}}}});
+    ASSERT_TRUE(r.IsErr());
+    EXPECT_EQ(*r.GetError(), SerializationError::CorruptedData);
+}
+
+TEST(LoadIntegrity, DistinctRelationshipKeysLoad)
+{
+    auto r = ReadRelationshipBlock({.parents = {{E(1), E(0)}, {E(2), E(0)}},
+                                    .children = {{E(0), {E(1), E(2)}}},
+                                    .links = {{E(4), {E(5)}}, {E(5), {E(4)}}}});
+    ASSERT_TRUE(r.IsOk()) << "error " << static_cast<int>(*r.GetError());
+    EXPECT_EQ(r.GetValue()->GetParent(E(1)), E(0));
 }

@@ -557,8 +557,14 @@ namespace Astra
                     return Result<RelationshipGraph, SerializationError>::Err(reader.GetError());
                 }
                 
+                // Each key appears once in a save; a repeat would grow or overwrite the
+                // entry past what the block's counts were charged for.
                 Entity child(childValue);
                 Entity parent(parentValue);
+                if (graph.m_parents.Find(child) != graph.m_parents.end())
+                {
+                    return Result<RelationshipGraph, SerializationError>::Err(SerializationError::CorruptedData);
+                }
                 graph.m_parents[child] = parent;
             }
             
@@ -618,6 +624,10 @@ namespace Astra
                     return Result<RelationshipGraph, SerializationError>::Err(reader.GetError());
                 }
                 Entity parent(parentValue);
+                if (graph.m_children.Find(parent) != graph.m_children.end())
+                {
+                    return Result<RelationshipGraph, SerializationError>::Err(SerializationError::CorruptedData);
+                }
                 auto& children = graph.m_children[parent];
                 children.reserve(childCount);
                 
@@ -690,6 +700,10 @@ namespace Astra
                 if (!reader.ChargeLoad(LoadChargeOf(linkCount, sizeof(Entity))))
                 {
                     return Result<RelationshipGraph, SerializationError>::Err(reader.GetError());
+                }
+                if (graph.m_links.Find(entity) != graph.m_links.end())
+                {
+                    return Result<RelationshipGraph, SerializationError>::Err(SerializationError::CorruptedData);
                 }
                 auto& links = graph.m_links[entity];
                 links.reserve(linkCount);
