@@ -3293,7 +3293,7 @@ namespace Astra
             }
             
             // Deserialize RelationshipGraph
-            auto graphResult = RelationshipGraph::Deserialize(reader);
+            auto graphResult = RelationshipGraph::Deserialize(reader, &registry->m_entityManager.GetRecordTable());
             if (graphResult.IsErr())
             {
                 return Result<std::unique_ptr<Registry>, SerializationError>::Err(*graphResult.GetError());

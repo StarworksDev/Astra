@@ -2,7 +2,10 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <random>
 #include <span>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 #include "Astra/Entity/EntityManager.hpp"
@@ -254,4 +257,60 @@ TEST(LoadIntegrity, DistinctRelationshipKeysLoad)
                                     .links = {{E(4), {E(5)}}, {E(5), {E(4)}}}});
     ASSERT_TRUE(r.IsOk()) << "error " << static_cast<int>(*r.GetError());
     EXPECT_EQ(r.GetValue()->GetParent(E(1)), E(0));
+}
+
+// ---- relationship handles are live entities ----------------------------------------------
+
+namespace
+{
+    enum class StaleEdge { DeadParent, DeadChild, DeadLink, WrongVersion, None };
+
+    // A saved registry whose relationship graph holds one handle no live entity has. The
+    // registry's own relationship calls refuse dead handles and its destroy paths remove
+    // an entity's edges, so only a direct write to the graph can save such an edge.
+    std::vector<std::byte> SaveWithEdge(StaleEdge edge)
+    {
+        Astra::Registry reg{std::make_shared<Astra::ComponentRegistry>()};
+        const Astra::Entity a = reg.CreateEntity();
+        const Astra::Entity b = reg.CreateEntity();
+        const Astra::Entity c = reg.CreateEntity();
+        const Astra::Entity dead = reg.CreateEntity();
+        reg.DestroyEntity(dead);
+        EXPECT_TRUE(reg.SetParent(b, a));
+        reg.AddLink(a, c);
+        Astra::RelationshipGraph& graph = reg.GetRelationshipGraph();
+        switch (edge)
+        {
+        case StaleEdge::DeadParent: EXPECT_TRUE(graph.SetParent(c, dead)); break;
+        case StaleEdge::DeadChild: EXPECT_TRUE(graph.SetParent(dead, a)); break;
+        case StaleEdge::DeadLink: graph.AddLink(b, dead); break;
+        case StaleEdge::WrongVersion:
+            EXPECT_TRUE(graph.SetParent(c, Astra::Entity(a.GetID(), static_cast<VersionType>(a.GetVersion() + 1))));
+            break;
+        case StaleEdge::None: break;
+        }
+        auto saved = reg.Save();
+        EXPECT_TRUE(saved.IsOk());
+        return saved.IsOk() ? *saved.GetValue() : std::vector<std::byte>{};
+    }
+
+    Astra::Result<std::unique_ptr<Astra::Registry>, SerializationError> LoadPlain(const std::vector<std::byte>& archive)
+    {
+        return Astra::Registry::Load(std::span<const std::byte>(archive), std::make_shared<Astra::ComponentRegistry>());
+    }
+}
+
+// Every handle the relationship block names, as key or value, must be a live entity at its
+// exact version in the entity table the archive restored.
+TEST(LoadIntegrity, RelationshipNamingADeadOrStaleHandleIsRefused)
+{
+    for (const StaleEdge edge : {StaleEdge::DeadParent, StaleEdge::DeadChild, StaleEdge::DeadLink, StaleEdge::WrongVersion})
+    {
+        auto r = LoadPlain(SaveWithEdge(edge));
+        ASSERT_TRUE(r.IsErr()) << "edge case " << static_cast<int>(edge);
+        EXPECT_EQ(*r.GetError(), SerializationError::CorruptedData) << "edge case " << static_cast<int>(edge);
+    }
+    auto ok = LoadPlain(SaveWithEdge(StaleEdge::None));
+    ASSERT_TRUE(ok.IsOk()) << "error " << static_cast<int>(*ok.GetError());
+    EXPECT_EQ((*ok.GetValue())->GetRelationshipGraph().GetParentChildCount(), 1u);
 }

@@ -15,6 +15,7 @@
 #include "../Core/Base.hpp"
 #include "../Core/Result.hpp"
 #include "../Entity/Entity.hpp"
+#include "../Entity/EntityTable.hpp"
 #include "../Serialization/BinaryReader.hpp"
 #include "../Serialization/BinaryWriter.hpp"
 #include "../Serialization/SerializationError.hpp"
@@ -514,9 +515,19 @@ namespace Astra
             }
         }
         
-        static Result<RelationshipGraph, SerializationError> Deserialize(BinaryReader& reader)
+        // With `liveEntities` (Registry::Load passes the entity table it just restored),
+        // every handle the block names, as key or value, must be a live entity at its exact
+        // version: Registry's relationship calls take only live handles and its destroy
+        // paths remove an entity's edges, so a save never names any other. Without it the
+        // handles are taken as they are.
+        static Result<RelationshipGraph, SerializationError> Deserialize(BinaryReader& reader, const EntityTable* liveEntities = nullptr)
         {
             RelationshipGraph graph;
+            const auto isLive = [liveEntities](Entity e)
+            {
+                return liveEntities == nullptr
+                    || (e.GetVersion() != 0 && e.GetID() < Entity::ID_MASK && liveEntities->GetVersion(e.GetID()) == e.GetVersion());
+            };
             
             // Read parent-child relationships
             uint32_t parentCount;
@@ -561,7 +572,7 @@ namespace Astra
                 // entry past what the block's counts were charged for.
                 Entity child(childValue);
                 Entity parent(parentValue);
-                if (!graph.m_parents.Emplace(child, parent).second)
+                if (!isLive(child) || !isLive(parent) || !graph.m_parents.Emplace(child, parent).second)
                 {
                     return Result<RelationshipGraph, SerializationError>::Err(SerializationError::CorruptedData);
                 }
@@ -623,6 +634,10 @@ namespace Astra
                     return Result<RelationshipGraph, SerializationError>::Err(reader.GetError());
                 }
                 Entity parent(parentValue);
+                if (!isLive(parent))
+                {
+                    return Result<RelationshipGraph, SerializationError>::Err(SerializationError::CorruptedData);
+                }
                 auto [childrenEntry, newParent] = graph.m_children.Emplace(parent);
                 if (!newParent)
                 {
@@ -641,6 +656,10 @@ namespace Astra
                         return Result<RelationshipGraph, SerializationError>::Err(reader.GetError());
                     }
                     
+                    if (!isLive(Entity(childValue)))
+                    {
+                        return Result<RelationshipGraph, SerializationError>::Err(SerializationError::CorruptedData);
+                    }
                     children.push_back(Entity(childValue));
                 }
             }
@@ -701,6 +720,10 @@ namespace Astra
                 {
                     return Result<RelationshipGraph, SerializationError>::Err(reader.GetError());
                 }
+                if (!isLive(entity))
+                {
+                    return Result<RelationshipGraph, SerializationError>::Err(SerializationError::CorruptedData);
+                }
                 auto [linksEntry, newEntity] = graph.m_links.Emplace(entity);
                 if (!newEntity)
                 {
@@ -719,6 +742,10 @@ namespace Astra
                         return Result<RelationshipGraph, SerializationError>::Err(reader.GetError());
                     }
                     
+                    if (!isLive(Entity(linkedValue)))
+                    {
+                        return Result<RelationshipGraph, SerializationError>::Err(SerializationError::CorruptedData);
+                    }
                     links.push_back(Entity(linkedValue));
                 }
             }
