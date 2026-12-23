@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -495,6 +497,13 @@ namespace Astra
                 return Result<std::unique_ptr<EntityManager>, SerializationError>::Err(reader.GetError());
             }
 
+            // Fresh ids are handed out below nextFreshID and never past ID_MASK, so every id
+            // a save names, live or recycled, is below it, and it is at most ID_MASK.
+            if (static_cast<uint64_t>(nextFreshID) > static_cast<uint64_t>(Entity::ID_MASK))
+            {
+                return Result<std::unique_ptr<EntityManager>, SerializationError>::Err(SerializationError::CorruptedData);
+            }
+
             // Bound recycledCount against the remaining buffer via the reader's
             // width-agnostic count-bound helper (recycledCount is a uint32_t on
             // disk; Serialize above writes it via writer.WriteCount32(
@@ -532,7 +541,7 @@ namespace Astra
                 // ID_MASK itself, it's reserved as the "IDs exhausted"
                 // sentinel -- so anything >= ID_MASK cannot come from a valid
                 // save.
-                if (id >= Entity::ID_MASK)
+                if (id >= Entity::ID_MASK || id >= nextFreshID)
                 {
                     return Result<std::unique_ptr<EntityManager>, SerializationError>::Err(SerializationError::CorruptedData);
                 }
@@ -651,8 +660,9 @@ namespace Astra
                 // A save lists each live id once, at a live version. A repeated id or the
                 // dead version would let entries drive a segment's live count back to zero,
                 // and each such entry would run the table's release scan over every segment.
-                // Refused, every entry raises the live count by one and none releases.
-                if (version == NULL_VERSION || manager->m_table.GetVersion(id) != NULL_VERSION)
+                // Refused, every entry raises the live count by one and none releases. A live
+                // id at or past nextFreshID would be handed out again by Create().
+                if (version == NULL_VERSION || id >= nextFreshID || manager->m_table.GetVersion(id) != NULL_VERSION)
                 {
                     return Result<std::unique_ptr<EntityManager>, SerializationError>::Err(SerializationError::CorruptedData);
                 }
@@ -670,11 +680,56 @@ namespace Astra
 
                 manager->m_table.SetVersion(id, version);
             }
-            
+
+            // Create() hands recycled ids out before fresh ones, so each must be free: not
+            // live, and listed once. Otherwise Create() returns an id another entity holds.
+            if (!RecycledIdsAreFree(reader, manager->m_table, recycledEntries))
+            {
+                return Result<std::unique_ptr<EntityManager>, SerializationError>::Err(
+                    reader.HasError() ? reader.GetError() : SerializationError::CorruptedData);
+            }
+
             return Result<std::unique_ptr<EntityManager>, SerializationError>::Ok(std::move(manager));
         }
 
     private:
+        // True when no recycled id is live in `table` and none is listed twice. The repeat
+        // check radix-sorts a copy of the ids, one pass per byte of the id width, so it is
+        // linear in the list; the copy and its scratch buffer are charged to the load.
+        static bool RecycledIdsAreFree(BinaryReader& reader, const EntityTable& table,
+                                       const std::vector<EntityIDStack::RecycledEntry>& recycled)
+        {
+            for (const auto& entry : recycled)
+            {
+                if (table.GetVersion(entry.id) != NULL_VERSION)
+                    return false;
+            }
+            if (recycled.size() < 2)
+                return true;
+
+            const uint64_t scratchBytes = LoadChargeOf(recycled.size(), 2 * sizeof(IDType));
+            if (!reader.ChargeLoad(scratchBytes))
+                return false;
+            std::vector<IDType> ids(recycled.size()), sorted(recycled.size());
+            for (size_t i = 0; i < recycled.size(); ++i)
+                ids[i] = recycled[i].id;
+            constexpr unsigned kIdBits = static_cast<unsigned>(std::bit_width(static_cast<uint64_t>(Entity::ID_MASK)));
+            for (unsigned shift = 0; shift < kIdBits; shift += 8)
+            {
+                std::array<size_t, 257> start{};
+                for (const IDType id : ids)
+                    ++start[((static_cast<uint64_t>(id) >> shift) & 0xFF) + 1];
+                for (size_t b = 1; b < start.size(); ++b)
+                    start[b] += start[b - 1];
+                for (const IDType id : ids)
+                    sorted[start[(static_cast<uint64_t>(id) >> shift) & 0xFF]++] = id;
+                ids.swap(sorted);
+            }
+            const bool unique = std::adjacent_find(ids.begin(), ids.end()) == ids.end();
+            reader.ReleaseLoad(scratchBytes);
+            return unique;
+        }
+
         // The retire rule, shared by RecycleOrRetire and DestroyBatch's large
         // branch (which batches its recycles). Writes the next version to `next`,
         // or counts a retirement and returns true when the version is exhausted.

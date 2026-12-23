@@ -99,3 +99,91 @@ TEST(LoadIntegrity, LiveVersionFlipsAreRefusedAtTheFirstRepeat)
     block.nextFreshId = 4 * kPerSegment + 1;
     ExpectRefused(block);
 }
+
+// ---- the recycled list and the next fresh id -----------------------------------------
+
+// Create() hands out recycled ids first, then the next fresh id: an archive in which
+// either names a live id would make Create() return a handle another entity holds.
+TEST(LoadIntegrity, RecycledIdThatIsLiveIsRefused)
+{
+    ExpectRefused({.nextFreshId = 3, .recycled = {{2, 3}}, .alive = {{0, 1}, {2, 1}}});
+}
+
+TEST(LoadIntegrity, RepeatedRecycledIdIsRefused)
+{
+    ExpectRefused({.nextFreshId = 3, .recycled = {{1, 2}, {2, 2}, {1, 3}}, .alive = {{0, 1}}});
+}
+
+TEST(LoadIntegrity, RecycledIdAtOrPastTheNextFreshIdIsRefused)
+{
+    ExpectRefused({.nextFreshId = 5, .recycled = {{5, 2}}, .alive = {{0, 1}}});
+    ExpectRefused({.nextFreshId = 5, .recycled = {{9, 2}}, .alive = {{0, 1}}});
+}
+
+TEST(LoadIntegrity, NextFreshIdAtOrBelowALiveIdIsRefused)
+{
+    ExpectRefused({.nextFreshId = 7, .alive = {{0, 1}, {7, 1}}});
+    ExpectRefused({.nextFreshId = 0, .alive = {{0, 1}}});
+}
+
+TEST(LoadIntegrity, NextFreshIdPastTheIdSpaceIsRefused)
+{
+    if constexpr (static_cast<uint64_t>(Astra::Entity::ID_MASK) < static_cast<uint64_t>(std::numeric_limits<IDType>::max()))
+        ExpectRefused({.nextFreshId = static_cast<IDType>(Astra::Entity::ID_MASK + 1), .alive = {{0, 1}}});
+}
+
+// What the writer emits after create/destroy/recycle churn, batch destroys and Clear
+// still loads, and the loaded manager hands out only ids that are not live.
+TEST(LoadIntegrity, ChurnedEntityManagersRoundTripAndCreateOnlyFreeIds)
+{
+    Astra::EntityManager pool;
+    std::vector<Astra::Entity> live;
+    for (int i = 0; i < 3000; ++i)
+        live.push_back(pool.Create());
+    for (int round = 0; round < 6; ++round)
+    {
+        std::vector<Astra::Entity> doomed, kept;
+        for (size_t i = 0; i < live.size(); ++i)
+            ((i + round) % 3 == 0 ? doomed : kept).push_back(live[i]);
+        if (round % 2 == 0)
+            EXPECT_EQ(pool.DestroyBatch(doomed.begin(), doomed.end()), doomed.size());
+        else
+            for (const Astra::Entity e : doomed)
+                EXPECT_TRUE(pool.Destroy(e));
+        live = kept;
+        for (int i = 0; i < 400; ++i)
+            live.push_back(pool.Create());
+    }
+
+    auto roundTrip = [](const Astra::EntityManager& from)
+    {
+        std::vector<std::byte> buf;
+        {
+            Astra::BinaryWriter w(buf);
+            from.Serialize(w);
+        }
+        Astra::BinaryReader reader(buf);
+        return Astra::EntityManager::Deserialize(reader);
+    };
+
+    auto loaded = roundTrip(pool);
+    ASSERT_TRUE(loaded.IsOk()) << "error " << static_cast<int>(*loaded.GetError());
+    Astra::EntityManager& out = **loaded.GetValue();
+    EXPECT_EQ(out.Size(), live.size());
+    EXPECT_EQ(out.RecycledCount(), pool.RecycledCount());
+    for (const Astra::Entity e : live)
+        ASSERT_TRUE(out.IsValid(e));
+    const size_t recycled = out.RecycledCount();
+    for (size_t i = 0; i < recycled + 10; ++i)
+    {
+        const Astra::Entity made = out.Create();
+        for (const Astra::Entity e : live)
+            ASSERT_NE(made.GetID(), e.GetID()) << "Create handed out a live id";
+        live.push_back(made);
+    }
+
+    pool.Clear();
+    auto cleared = roundTrip(pool);
+    ASSERT_TRUE(cleared.IsOk()) << "error " << static_cast<int>(*cleared.GetError());
+    EXPECT_EQ((*cleared.GetValue())->Size(), 0u);
+}
