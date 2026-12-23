@@ -1051,9 +1051,9 @@ namespace Astra
         static constexpr uint64_t kBucketBytes = 16;
         // The longest bucket an unordered container read here may have. Its read reserves
         // a bucket per element, so a hash that spreads values leaves buckets of a few
-        // entries (at a million random values the longest is about ten); one past this
-        // means the values were chosen to share a bucket, and each insert would walk all of
-        // them.
+        // entries (with libstdc++, the longest at a million random values is 8, at ten
+        // million 9). One past this means the values were chosen to share a bucket, and
+        // each insert would walk all of them.
         static constexpr size_t kMaxLoadedBucketLength = 32;
     };
 }

@@ -31,8 +31,8 @@ namespace Astra
         // Places a handle in the relationship tables by its id alone; FlatMap mixes the
         // bits. Registry::Load takes every entity's version from the archive, so a
         // placement that read the version would let an archive steer any number of live
-        // handles into one probe chain. Ids it cannot pick without paying for a live entity
-        // each, under the load's limits. Equality still compares the whole handle.
+        // handles into one probe chain. Each id it picks costs it a live entity, which the
+        // load's limits cap. Equality still compares the whole handle.
         struct KeyHash
         {
             ASTRA_NODISCARD std::size_t operator()(const Entity& entity) const noexcept
