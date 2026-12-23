@@ -2,6 +2,7 @@
 #include <Astra/Astra.hpp>
 
 #include <span>
+#include <type_traits>
 #include <vector>
 
 #include "../TestComponents.hpp"
@@ -164,3 +165,96 @@ TEST(SparseCarry, DefragmentCompactionCarries)
     }
     ExpectInvariants(reg);
 }
+
+// By-id add rebuilds every column of the destination: the added column is written from
+// the caller's bytes and every shared column is moved from the source, with its disabled
+// bit and its ticks. The four cases put the added column at each of the four sorted
+// positions of {Position, Velocity, TrackedVel, Tracked}. TrackedVel is the enableable
+// column: it must stay disabled unless it is the one being added (born enabled). The
+// source slot is refilled by the swap-removed tail, which keeps its own values, and
+// sparse presence follows both moves.
+namespace
+{
+    Astra::Entity MakeFullEntity(Astra::Registry& reg, float b, bool tvDisabled)
+    {
+        Astra::Entity e = reg.CreateEntityWith(Position{b, b + 1, b + 2}, Velocity{b + 3, b + 4, b + 5},
+                                               TrackedVel{b + 6, b + 7, b + 8}, Tracked{int(b)});
+        if (tvDisabled) EXPECT_TRUE(reg.SetEnabled<TrackedVel>(e, false));
+        return e;
+    }
+
+    void ExpectFullEntity(Astra::Registry& reg, Astra::Entity e, float b, bool tvDisabled)
+    {
+        const Position* p = reg.GetComponent<Position>(e);
+        ASSERT_NE(p, nullptr);
+        EXPECT_EQ(*p, Position(b, b + 1, b + 2));
+        const Velocity* v = reg.GetComponent<Velocity>(e);
+        ASSERT_NE(v, nullptr);
+        EXPECT_FLOAT_EQ(v->dx, b + 3); EXPECT_FLOAT_EQ(v->dy, b + 4); EXPECT_FLOAT_EQ(v->dz, b + 5);
+        const TrackedVel* tv = reg.GetComponent<TrackedVel>(e);
+        ASSERT_NE(tv, nullptr);
+        EXPECT_EQ(*tv, TrackedVel(b + 6, b + 7, b + 8));
+        const Tracked* t = reg.GetComponent<Tracked>(e);
+        ASSERT_NE(t, nullptr);
+        EXPECT_EQ(t->value, int(b));
+        EXPECT_EQ(reg.IsEnabled<TrackedVel>(e), !tvDisabled);
+    }
+
+    template<typename K> K CloneValue(const K& k) { return k; }
+    inline Tracked CloneValue(const Tracked& k) { return Tracked(k.value); }
+
+    template<typename K>
+    void ExpectByIdAddRebuildsTheEntity(const K& value)
+    {
+        constexpr bool addedIsEnableable = std::is_same_v<K, TrackedVel>;
+        const int liveBefore = Tracked::s_live;
+        {
+            Astra::Registry reg;
+            const Astra::Entity e = MakeFullEntity(reg, 10.0f, true);
+            const Astra::Entity f = MakeFullEntity(reg, 50.0f, false);   // tail of the same chunk
+            const Astra::Entity g = MakeFullEntity(reg, 90.0f, true);    // stays in the full archetype
+            reg.AddComponent<SpA>(e, SpA{1.0f});
+            reg.AddComponent<SpB>(g, SpB{3});
+            ASSERT_TRUE(reg.RemoveComponent<K>(e));
+            ASSERT_TRUE(reg.RemoveComponent<K>(f));
+            EXPECT_TRUE(PresentBit<SpA>(reg, e)) << "the remove carried e's presence";
+            // e and f share the {all \ K} chunk: e at 0, f at 1.
+            ASSERT_EQ(Locate(reg, e).first, Locate(reg, f).first);
+            ASSERT_EQ(Locate(reg, f).second, 1u);
+
+            K copy = CloneValue(value);
+            ASSERT_TRUE(reg.AddComponentByID(e, Astra::TypeID<K>::Value(), &copy, sizeof(K)));
+            ASSERT_EQ(Locate(reg, f).second, 0u) << "f swapped into e's slot";
+
+            // e: K written from the bytes, every other column carried, the disabled bit kept.
+            if constexpr (std::is_same_v<K, Position>)   { ASSERT_NE(reg.GetComponent<Position>(e), nullptr); EXPECT_EQ(*reg.GetComponent<Position>(e), value); }
+            if constexpr (std::is_same_v<K, Velocity>)   { ASSERT_NE(reg.GetComponent<Velocity>(e), nullptr); EXPECT_FLOAT_EQ(reg.GetComponent<Velocity>(e)->dy, value.dy); }
+            if constexpr (std::is_same_v<K, TrackedVel>) { ASSERT_NE(reg.GetComponent<TrackedVel>(e), nullptr); EXPECT_EQ(*reg.GetComponent<TrackedVel>(e), value); }
+            if constexpr (std::is_same_v<K, Tracked>)    { ASSERT_NE(reg.GetComponent<Tracked>(e), nullptr); EXPECT_EQ(reg.GetComponent<Tracked>(e)->value, value.value); }
+            if constexpr (!std::is_same_v<K, Position>)   EXPECT_EQ(*reg.GetComponent<Position>(e), Position(10, 11, 12));
+            if constexpr (!std::is_same_v<K, Velocity>)   EXPECT_FLOAT_EQ(reg.GetComponent<Velocity>(e)->dz, 15.0f);
+            if constexpr (!std::is_same_v<K, TrackedVel>) EXPECT_EQ(*reg.GetComponent<TrackedVel>(e), TrackedVel(16, 17, 18));
+            if constexpr (!std::is_same_v<K, Tracked>)    EXPECT_EQ(reg.GetComponent<Tracked>(e)->value, 10);
+            EXPECT_EQ(reg.IsEnabled<TrackedVel>(e), addedIsEnableable) << "a carried TrackedVel stays disabled; an added one is born enabled";
+            EXPECT_TRUE(PresentBit<SpA>(reg, e)) << "the by-id add carried e's presence";
+            EXPECT_FLOAT_EQ(reg.GetComponent<SpA>(e)->v, 1.0f);
+
+            // f, swapped into slot 0 of the source chunk, keeps everything but K.
+            if constexpr (!std::is_same_v<K, Position>)   EXPECT_EQ(*reg.GetComponent<Position>(f), Position(50, 51, 52));
+            if constexpr (!std::is_same_v<K, Tracked>)    EXPECT_EQ(reg.GetComponent<Tracked>(f)->value, 50);
+            if constexpr (!std::is_same_v<K, TrackedVel>) EXPECT_TRUE(reg.IsEnabled<TrackedVel>(f));
+            EXPECT_FALSE(PresentBit<SpA>(reg, f));
+
+            // g is untouched: e landed after it in the full archetype.
+            ExpectFullEntity(reg, g, 90.0f, true);
+            EXPECT_TRUE(PresentBit<SpB>(reg, g));
+            ExpectInvariants(reg);
+        }
+        EXPECT_EQ(Tracked::s_live, liveBefore) << "leak or double destruct";
+    }
+}
+
+TEST(SparseCarry, ByIdAddOfPositionRebuildsEveryColumnAndKeepsTheDisabledBit)   { ExpectByIdAddRebuildsTheEntity(Position{100, 101, 102}); }
+TEST(SparseCarry, ByIdAddOfVelocityRebuildsEveryColumnAndKeepsTheDisabledBit)   { ExpectByIdAddRebuildsTheEntity(Velocity{200, 201, 202}); }
+TEST(SparseCarry, ByIdAddOfTheEnableableColumnBornEnabled)                      { ExpectByIdAddRebuildsTheEntity(TrackedVel{300, 301, 302}); }
+TEST(SparseCarry, ByIdAddOfTrackedRebuildsEveryColumnAndKeepsTheDisabledBit)    { ExpectByIdAddRebuildsTheEntity(Tracked(400)); }
