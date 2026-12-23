@@ -729,6 +729,13 @@ namespace Astra
             const ArchetypeColumnMeta& dm = m_columnMeta;
             const ArchetypeColumnMeta& sm = srcArchetype.m_columnMeta;
 
+            // Sparse presence carry (storage policies, spec s5.3). Presence follows the
+            // entity whatever the column sets are; the source bits are cleared by the
+            // caller's swap-remove of the source. Done before the column walk, which
+            // touches no sparse bits, so nothing has to stay live across the loop for it.
+            if (srcChunk->HasSparseBlocks()) ASTRA_UNLIKELY
+                dstChunk->CarrySparseBits(*srcChunk, srcEntityIndex, dstEntityIndex);
+
             // Merge-join over the two archetypes' storage columns -- both sorted ascending by id
             // (BuildColumnMeta guarantees this). For each destination column: a matching source
             // column is moved (std::memcpy for a trivially-copyable component, MoveConstruct
@@ -778,12 +785,6 @@ namespace Astra
                 }
                 ++a;
             }
-
-            // Sparse presence carry (storage policies, spec s5.3). Presence follows the
-            // entity whatever the column sets are; the source bits are cleared by the
-            // caller's swap-remove of the source.
-            if (srcChunk->HasSparseBlocks()) ASTRA_UNLIKELY
-                dstChunk->CarrySparseBits(*srcChunk, srcEntityIndex, dstEntityIndex);
         }
 
         template<Component T>

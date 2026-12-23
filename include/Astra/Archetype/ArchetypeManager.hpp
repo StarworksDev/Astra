@@ -1540,6 +1540,13 @@ namespace Astra
             const ArchetypeColumnMeta& sm = srcArchetype->GetColumnMeta();
             const ComponentID newComponentId = TypeID<T>::Value();
 
+            // Sparse presence carry (storage policies, spec s5.3). The added component
+            // is a Table column (Sparse adds never move the entity). Done before the
+            // column walk, which touches no sparse bits, so nothing has to stay live
+            // across the loop for it.
+            if (srcChunk->HasSparseBlocks()) ASTRA_UNLIKELY
+                dstChunk->CarrySparseBits(*srcChunk, srcEntityIdx, dstEntityIdx);
+
             // Iterate the destination's storage columns; construct the new component in
             // place, move the shared ones from the source. (Tags carry no column.)
             for (uint16_t c = 0; c < dm.columnCount; ++c)
@@ -1587,11 +1594,6 @@ namespace Astra
                     }
                 }
             }
-
-            // Sparse presence carry (storage policies, spec s5.3). The added
-            // component is a Table column (Sparse adds never move the entity).
-            if (srcChunk->HasSparseBlocks()) ASTRA_UNLIKELY
-                dstChunk->CarrySparseBits(*srcChunk, srcEntityIdx, dstEntityIdx);
         }
 
         template<typename Predicate>
@@ -1804,57 +1806,54 @@ namespace Astra
             const ArchetypeColumnMeta& dm = dstArchetype->GetColumnMeta();
             const ArchetypeColumnMeta& sm = srcArchetype->GetColumnMeta();
 
-            // Iterate the destination's storage columns; write the new component from
-            // the type-erased data, move the shared ones from the source. (Tags carry
-            // no column, so a tag being added has no storage to write -- matching the
-            // old base==nullptr skip.)
-            for (uint16_t c = 0; c < dm.columnCount; ++c)
-            {
-                const ComponentID id = dm.columns[c].id;
-                // dstEntityIdx is < the dst chunk's count: AllocateEntitySlot (invoked by
-                // MoveEntityWithComponentByID before this runs) already bumped the destination
-                // slot's count, so the count-asserting GetComponentPointer is safe on the dst.
-                void* dstPtr = dstChunk->GetComponentPointer(id, dstEntityIdx);
-
-                if (id == newComponentId) ASTRA_UNLIKELY
-                {
-                    // Write the new component through the descriptor's ONE shared ladder
-                    // (memcpy for trivially copyable / constructWith / copy / move-out-of-buffer
-                    // for a move-only type / default). It writes nothing for size 0: an
-                    // enableable tag's bit-only column has no data, and the by-id add path may
-                    // pass componentData == nullptr for a tag.
-                    newDesc.ConstructFromErased(dstPtr, componentData);
-                }
-                else
-                {
-                    const int sc = sm.idToColumn[id];
-                    if (sc >= 0) ASTRA_LIKELY
-                    {
-                        // Carried-over (shared) column: move src -> dst. The per-column
-                        // is_trivially_copyable check is the CORRECTNESS GATE, not a mere
-                        // optimization -- memcpy of a move-only / lifetime-counting component
-                        // would skip its move ctor and corrupt it. Must NOT be a blanket memcpy.
-                        void* srcPtr = srcChunk->GetComponentPointer(id, srcEntityIdx);
-                        const ComponentDescriptor& desc = *dm.columns[c].descriptor;
-                        if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dm.columns[c].stride);
-                        else                            desc.MoveConstruct(dstPtr, srcPtr);
-                        // Disabled-bit carry (Task 2): mirror MoveAndAdd -- a shared
-                        // enableable column keeps its state; the added component (handled
-                        // in the id == newComponentId branch above) is born enabled.
-                        if (desc.isEnableable) ASTRA_UNLIKELY
-                            dstChunk->SetDisabled(c, dstEntityIdx, srcChunk->IsDisabled(sc, srcEntityIdx));
-                        // Tick carry (Task 6): mirror MoveAndAdd -- shared tracked column
-                        // keeps its ticks; the added component keeps AllocateEntitySlot's Now().
-                        if (desc.isChangeTracked) ASTRA_UNLIKELY
-                            dstChunk->CopyTicks(c, dstEntityIdx, *srcChunk, sc, srcEntityIdx);
-                    }
-                }
-            }
-
-            // Sparse presence carry (storage policies, spec s5.3). The added
-            // component is a Table column (Sparse adds never move the entity).
+            // Sparse presence carry (storage policies, spec s5.3). The added component
+            // is a Table column (Sparse adds never move the entity). Done before the
+            // column walk, which touches no sparse bits, so nothing has to stay live
+            // across the loop for it.
             if (srcChunk->HasSparseBlocks()) ASTRA_UNLIKELY
                 dstChunk->CarrySparseBits(*srcChunk, srcEntityIdx, dstEntityIdx);
+
+            // dstEntityIdx is < the dst chunk's count: AllocateEntitySlot (invoked by
+            // MoveEntityWithComponentByID before this runs) already bumped the destination
+            // slot's count, so the count-asserting GetColumnPointer is safe on the dst.
+
+            // The new component, written through the descriptor's ONE shared ladder
+            // (memcpy for trivially copyable / constructWith / copy / move-out-of-buffer
+            // for a move-only type / default). A plain tag has no column, so there is
+            // nothing to write; an enableable tag's bit-only column has no data, which
+            // the ladder's size-0 return covers (the by-id add path may pass
+            // componentData == nullptr for a tag). Born enabled: fresh slot bits are zero.
+            const int newColumn = dm.idToColumn[newComponentId];
+            if (newColumn >= 0) ASTRA_LIKELY
+                newDesc.ConstructFromErased(dstChunk->GetColumnPointer(static_cast<uint16_t>(newColumn), dstEntityIdx), componentData);
+
+            // Move the shared columns from the source. The new component is never one
+            // of them: the caller refuses an entity that already holds it, so the
+            // source has no column for it and the idToColumn test skips it.
+            for (uint16_t c = 0; c < dm.columnCount; ++c)
+            {
+                const int sc = sm.idToColumn[dm.columns[c].id];
+                if (sc >= 0) ASTRA_LIKELY
+                {
+                    // Carried-over (shared) column: move src -> dst. The per-column
+                    // is_trivially_copyable check is the CORRECTNESS GATE, not a mere
+                    // optimization -- memcpy of a move-only / lifetime-counting component
+                    // would skip its move ctor and corrupt it. Must NOT be a blanket memcpy.
+                    void* dstPtr = dstChunk->GetColumnPointer(c, dstEntityIdx);
+                    void* srcPtr = srcChunk->GetColumnPointer(static_cast<uint16_t>(sc), srcEntityIdx);
+                    const ComponentDescriptor& desc = *dm.columns[c].descriptor;
+                    if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dm.columns[c].stride);
+                    else                            desc.MoveConstruct(dstPtr, srcPtr);
+                    // Disabled-bit carry (Task 2): mirror MoveAndAdd -- a shared
+                    // enableable column keeps its state.
+                    if (desc.isEnableable) ASTRA_UNLIKELY
+                        dstChunk->SetDisabled(c, dstEntityIdx, srcChunk->IsDisabled(sc, srcEntityIdx));
+                    // Tick carry (Task 6): mirror MoveAndAdd -- shared tracked column
+                    // keeps its ticks; the added component keeps AllocateEntitySlot's Now().
+                    if (desc.isChangeTracked) ASTRA_UNLIKELY
+                        dstChunk->CopyTicks(c, dstEntityIdx, *srcChunk, sc, srcEntityIdx);
+                }
+            }
         }
 
         // The ONLY sanctioned writers of a record's storage fields (archetype/chunk/

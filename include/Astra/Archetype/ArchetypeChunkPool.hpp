@@ -484,7 +484,15 @@ namespace Astra
             
             const size_t lastIndex = m_count - 1;
             std::optional<Entity> movedEntity;
-            
+
+            // Sparse presence carry (storage policies, spec s5.3): the tail's bits
+            // fill the vacated slot, then the tail is cleared. With index == lastIndex
+            // this only clears the removed entity's own bits. Done first: the column
+            // and tick work below touches no sparse bits, and here only the arguments
+            // are live across the (cold) call.
+            if (m_hasSparse) ASTRA_UNLIKELY
+                SwapRemoveSparseBits(index, lastIndex);
+
             if (index != lastIndex) ASTRA_LIKELY
             {
                 // Move last entity to this position
@@ -541,12 +549,6 @@ namespace Astra
                     const uint16_t c = m_meta->trackedColumns[t];
                     m_columns[c].ticks[index] = m_columns[c].ticks[lastIndex];
                 }
-
-            // Sparse presence carry (storage policies, spec s5.3): the tail's bits
-            // fill the vacated slot, then the tail is cleared. With index == lastIndex
-            // this only clears the removed entity's own bits.
-            if (m_hasSparse) ASTRA_UNLIKELY
-                SwapRemoveSparseBits(index, lastIndex);
 
             // Remove last entity
             m_entities.pop_back();

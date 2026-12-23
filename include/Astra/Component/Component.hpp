@@ -300,8 +300,9 @@ namespace Astra
         // specialized constructWith, copy, MOVE out of `src` for a move-only type (the
         // CommandBuffer move-constructed the value into its own storage and destructs
         // it after flush), and finally default construction (never-UB floor). A tag
-        // (size 0) has nothing to write.
-        inline void ConstructFromErased(void* dst, const void* src) const
+        // (size 0) has nothing to write. Forced inline: on the by-id add the common
+        // case is a single memcpy, and a call around it costs more than the ladder.
+        ASTRA_FORCEINLINE void ConstructFromErased(void* dst, const void* src) const
         {
             if (size == 0)
                 return;
