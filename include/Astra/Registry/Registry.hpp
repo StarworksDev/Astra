@@ -3176,25 +3176,21 @@ namespace Astra
             return result;
         }
 
-        // The one log line of a load refused by its limits. Built from numbers only:
-        // nothing read from the archive appears in it as text.
+        // The one log line of a load refused by its limits: the field to raise and the least
+        // value that gets the load past the point where it stopped. The load stops at the
+        // first charge over the cap, so the archive may need more than that value. Built
+        // from numbers only: nothing read from the archive appears in it as text.
         static void LogLoadLimitRefusal(const LoadBudget& budget)
         {
-            const LoadLimits& limits = budget.Limits();
-            std::string msg;
-            if (budget.ExceededCap() == LoadBudget::Cap::Archetypes)
-            {
-                msg = "Astra: Registry::Load refused the archive: it would create more than Config::loadLimits.maxArchetypes ("
-                    + std::to_string(limits.maxArchetypes) + ") archetypes (" + std::to_string(budget.Archetypes())
-                    + " already counted, " + std::to_string(budget.RefusedRequest()) + " more requested).";
-            }
-            else
-            {
-                msg = "Astra: Registry::Load refused the archive: it needs more memory than Config::loadLimits.maxBytes ("
-                    + std::to_string(limits.maxBytes) + " bytes) allows (" + std::to_string(budget.HeldBytes())
-                    + " bytes held, " + std::to_string(budget.RefusedRequest()) + " more requested).";
-            }
-            msg += " Nothing was loaded. If the archive is trusted and this is expected, raise the limit in the Config passed to Load.";
+            const bool archetypes = budget.ExceededCap() == LoadBudget::Cap::Archetypes;
+            const char* const field = archetypes ? "Config::loadLimits.maxArchetypes" : "Config::loadLimits.maxBytes";
+            const uint64_t cap = archetypes ? budget.Limits().maxArchetypes : budget.Limits().maxBytes;
+            const std::string needed = std::to_string(budget.NeededAtLeast());
+            std::string msg = "Astra: Registry::Load refused the archive: it needs at least " + needed
+                + (archetypes ? " archetypes" : " bytes held at once") + ", more than " + field + " ("
+                + std::to_string(cap) + "). Nothing was loaded. If the archive is trusted, set " + field
+                + " to at least " + needed + " in the Config passed to Load; the load stopped at its first"
+                " request over the cap, so it may need more.";
             ASTRA_LOG_ERROR(msg);
         }
 

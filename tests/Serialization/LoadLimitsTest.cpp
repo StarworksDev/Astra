@@ -15,6 +15,7 @@
 #include "Astra/Serialization/LoadLimits.hpp"
 #include "../TestComponents.hpp"
 #include "../Support/ArchiveRecord.hpp"
+#include "../Support/DiagnosticsTestGuards.hpp"
 
 // Registry::Load treats archive bytes as untrusted: what it may build from one archive is
 // capped by Registry::Config::loadLimits, and an archive that needs more is refused with
@@ -167,6 +168,66 @@ namespace
     }
 }
 
+namespace
+{
+    void CaptureErrors(const Astra::LogRecord& r, void* user) noexcept
+    {
+        if (r.level == Astra::LogLevel::Error)
+            static_cast<std::vector<std::string>*>(user)->emplace_back(r.message);
+    }
+
+    // The value a refusal log tells the caller to set `field` to; 0 if it names another field.
+    uint64_t RaiseTo(const std::string& message, const std::string& field)
+    {
+        const std::string key = "set " + field + " to at least ";
+        const size_t at = message.find(key);
+        return at == std::string::npos ? 0 : std::stoull(message.substr(at + key.size()));
+    }
+
+    // The error lines one load logs, and its result.
+    std::vector<std::string> ErrorsOf(const std::vector<std::byte>& archive, const Astra::Registry::Config& config)
+    {
+        std::vector<std::string> errors;
+        Astra::Testing::ScopedLogSink sink(&CaptureErrors, &errors);
+        ExpectLimitExceeded(LoadWith(archive, config));
+        return errors;
+    }
+}
+
+// A refused load logs one line naming the field to raise and the least value that gets the
+// load past the charge it stopped at. Where that charge is the archive's whole need (the
+// archetype count it declares, or the last byte charge at the exact byte need), raising the
+// field to that value loads it.
+TEST(LoadLimits, RefusalLogNamesTheFieldToRaiseAndTheLeastValue)
+{
+#if MOSAIC_ACTIVE_LEVEL > MOSAIC_LEVEL_ERROR
+    GTEST_SKIP() << "error logs are compiled out of this build";
+#endif
+    const uint64_t defaultBytes = Astra::LoadLimits{}.maxBytes;
+
+    const uint32_t records = static_cast<uint32_t>(Astra::LoadLimits{}.maxArchetypes) + 1;
+    const auto flood = EmptyRecordFlood(records);
+    auto errors = ErrorsOf(flood, Astra::Registry::Config{});
+    ASSERT_EQ(errors.size(), 1u);
+    EXPECT_EQ(RaiseTo(errors[0], "Config::loadLimits.maxArchetypes"), records) << errors[0];
+    EXPECT_EQ(errors[0].find("maxBytes"), std::string::npos) << errors[0];
+    EXPECT_TRUE(LoadWith(flood, WithLimits(defaultBytes, records)).IsOk());
+
+    const auto archive = SaveOf(*SmallWorld(), Astra::CompressionMode::None);
+    const uint64_t need = SmallestByteLimitThatLoads(archive);
+    errors = ErrorsOf(archive, WithLimits(need - 1, 16));
+    ASSERT_EQ(errors.size(), 1u);
+    EXPECT_EQ(RaiseTo(errors[0], "Config::loadLimits.maxBytes"), need) << errors[0];
+    EXPECT_EQ(errors[0].find("maxArchetypes"), std::string::npos) << errors[0];
+
+    // Stopped early, the value is a lower bound: past the cap, at most the full need.
+    errors = ErrorsOf(archive, WithLimits(need / 2, 16));
+    ASSERT_EQ(errors.size(), 1u);
+    const uint64_t atLeast = RaiseTo(errors[0], "Config::loadLimits.maxBytes");
+    EXPECT_GT(atLeast, need / 2) << errors[0];
+    EXPECT_LE(atLeast, need) << errors[0];
+}
+
 TEST(LoadLimits, DefaultsAreDocumentedValues)
 {
     const Astra::LoadLimits limits;
@@ -301,13 +362,16 @@ TEST(LoadLimits, BudgetRefusesPastACapAndEveryChargeAfter)
     EXPECT_TRUE(budget.ChargeBytes(30));
     EXPECT_FALSE(budget.ChargeBytes(1));
     EXPECT_EQ(budget.ExceededCap(), Astra::LoadBudget::Cap::Bytes);
+    EXPECT_EQ(budget.NeededAtLeast(), 101u);
     budget.ReleaseBytes(100);
+    EXPECT_EQ(budget.NeededAtLeast(), 101u);   // fixed when refused, not lowered by unwinding
     EXPECT_FALSE(budget.ChargeBytes(1));       // a refused budget stays refused
 
     Astra::LoadBudget archetypes(Astra::LoadLimits{.maxArchetypes = 2, .maxBytes = UINT64_MAX});
     EXPECT_TRUE(archetypes.ChargeArchetypes(2, 10));
     EXPECT_FALSE(archetypes.ChargeArchetypes(1, 0));
     EXPECT_EQ(archetypes.ExceededCap(), Astra::LoadBudget::Cap::Archetypes);
+    EXPECT_EQ(archetypes.NeededAtLeast(), 3u);
 
     Astra::LoadBudget overflow(Astra::LoadLimits{.maxArchetypes = UINT64_MAX, .maxBytes = UINT64_MAX - 1});
     EXPECT_FALSE(overflow.ChargeArchetypes(UINT64_MAX / 2, 4));   // product saturates, then refuses

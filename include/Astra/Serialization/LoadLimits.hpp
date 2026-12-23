@@ -12,7 +12,11 @@ namespace Astra
      *
      * Set through Registry::Config::loadLimits; the Load overloads without a Config use the
      * defaults below. Raise them for a trusted archive that legitimately needs more, lower
-     * them to bound a load harder.
+     * them to bound a load harder. The defaults are sized for untrusted input, not for the
+     * largest world a program may hold: a caller that restores its own trusted data larger
+     * than them (an engine's hot-reload restore of a big scene, for example) must set the
+     * limits explicitly. A refused load logs which field to raise and the least value that
+     * gets the load past the point where it stopped.
      */
     struct LoadLimits
     {
@@ -99,6 +103,12 @@ namespace Astra
         [[nodiscard]] Cap ExceededCap() const noexcept { return m_exceeded; }
         // The charge that was refused (bytes, or an archetype count), for the error log.
         [[nodiscard]] uint64_t RefusedRequest() const noexcept { return m_refusedRequest; }
+        // What the refused charge would have brought the exceeded cap's account to, at the
+        // moment it was refused: bytes held at once, or archetypes created. The load stops
+        // at that charge, so this is a lower bound on its need: the least value of the cap
+        // that lets it get further. (Memory released while the refused load unwinds does
+        // not lower it.)
+        [[nodiscard]] uint64_t NeededAtLeast() const noexcept { return m_neededAtLeast; }
         [[nodiscard]] uint64_t HeldBytes() const noexcept { return m_bytes; }
         [[nodiscard]] uint64_t PeakBytes() const noexcept { return m_peakBytes; }
         [[nodiscard]] uint64_t Archetypes() const noexcept { return m_archetypes; }
@@ -107,8 +117,10 @@ namespace Astra
     private:
         bool Refuse(Cap cap, uint64_t request) noexcept
         {
+            const uint64_t counted = cap == Cap::Archetypes ? m_archetypes : m_bytes;
             m_exceeded = cap;
             m_refusedRequest = request;
+            m_neededAtLeast = request > UINT64_MAX - counted ? UINT64_MAX : counted + request;
             return false;
         }
 
@@ -117,6 +129,7 @@ namespace Astra
         uint64_t m_peakBytes = 0;
         uint64_t m_archetypes = 0;
         uint64_t m_refusedRequest = 0;
+        uint64_t m_neededAtLeast = 0;
         Cap m_exceeded = Cap::None;
     };
 
