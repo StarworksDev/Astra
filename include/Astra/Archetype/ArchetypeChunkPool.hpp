@@ -1168,6 +1168,9 @@ namespace Astra
         // path asks "does this chunk hold sparse bits" (spec s5.3) -- a cold-line load each
         // time if it read the vector. Written only where the block list changes.
         bool m_hasSparse{false};
+        // Set when the pool charged this chunk to a load budget: only such a chunk is
+        // credited back to the budget when it is destroyed.
+        bool m_loadCharged{false};
         Column m_columns[MAX_COMPONENTS]{};          // [0, m_meta->columnCount) live
         Tick* m_columnVersion{nullptr};              // arena-carved, [0, columnCount) live; 0 == never
         size_t m_chunkSize;
@@ -1230,7 +1233,7 @@ namespace Astra
                 if (chunk) ASTRA_LIKELY
                 {
                     if (pool && pool->m_loadBudget) ASTRA_UNLIKELY
-                        pool->m_loadBudget->ReleaseBytes(LoadChargeOfChunk(chunk->GetCapacity(), chunk->GetChunkBytes()));
+                        pool->CreditLoadCharge(*chunk);
                     delete chunk;
                     
                     if (pool && memory) ASTRA_LIKELY
@@ -1319,6 +1322,7 @@ namespace Astra
 
             auto* chunk = new Chunk(capacity, meta, memory, chunkBytes);
             chunk->m_sparseWords = &m_sparseWords;
+            chunk->m_loadCharged = m_loadBudget != nullptr;
             ChunkDeleter deleter{this, memory};
             return std::unique_ptr<Chunk, ChunkDeleter>(chunk, deleter);
         }
@@ -1350,6 +1354,8 @@ namespace Astra
         ASTRA_NODISCARD size_t GetChunkSize() const { return m_config.chunkSize; }
 
         // The budget Registry::Load charges chunk allocations to while it runs (null: none).
+        // Chunks that exist when it is attached were never charged to it, and are never
+        // credited to it.
         void SetLoadBudget(LoadBudget* budget) noexcept { m_loadBudget = budget; }
 
         // What one chunk costs a load: its bytes, its Chunk object, the entity-handle
@@ -1576,5 +1582,11 @@ namespace Astra
         std::atomic<size_t> m_blockAllocations{0};  // arenas acquired from the OS
         std::atomic<size_t> m_failedAcquires{0};
         LoadBudget* m_loadBudget = nullptr;   // set only while Registry::Load runs
+
+        void CreditLoadCharge(const Chunk& chunk) noexcept
+        {
+            if (chunk.m_loadCharged)
+                m_loadBudget->ReleaseBytes(LoadChargeOfChunk(chunk.GetCapacity(), chunk.GetChunkBytes()));
+        }
     };
 }

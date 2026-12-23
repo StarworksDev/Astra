@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <Astra/Archetype/ArchetypeChunkPool.hpp>
+#include <Astra/Serialization/LoadLimits.hpp>
 
 namespace
 {
@@ -186,4 +187,32 @@ TEST(ChunkPoolTest, FreshChunkColumnsStartAtNeverAndAddEntityStamps)
     EXPECT_EQ(c->GetColumnVersionOffset() % 8, 0u);
     EXPECT_GE(c->GetColumnVersionOffset(), c->GetColumnOffset(0) + 16u * 64u);
     EXPECT_LT(c->GetColumnVersionOffset(), c->GetChunkBytes());
+}
+
+// A pool charges the load budget it is given for each chunk it creates while the budget
+// is attached, and credits that chunk back when it is destroyed. A chunk created before
+// the budget was attached was never charged to it, so its destruction credits nothing.
+TEST(ChunkPoolTest, OnlyChunksChargedToALoadBudgetAreCreditedToIt)
+{
+    Astra::ArchetypeChunkPool pool;
+    auto meta = MakeSingleColumnMeta();
+    auto before = pool.CreateChunk(64, pool.GetChunkSize(), &meta);
+    ASSERT_NE(before, nullptr);
+
+    Astra::LoadBudget budget(Astra::LoadLimits{});
+    pool.SetLoadBudget(&budget);
+    ASSERT_TRUE(budget.ChargeBytes(1000));
+    before.reset();
+    EXPECT_EQ(budget.HeldBytes(), 1000u) << "a chunk the budget never paid for was credited to it";
+
+    auto during = pool.CreateChunk(64, pool.GetChunkSize(), &meta);
+    ASSERT_NE(during, nullptr);
+    EXPECT_EQ(budget.HeldBytes(), 1000u + Astra::ArchetypeChunkPool::LoadChargeOfChunk(64, pool.GetChunkSize()));
+    during.reset();
+    EXPECT_EQ(budget.HeldBytes(), 1000u);
+
+    auto later = pool.CreateChunk(64, pool.GetChunkSize(), &meta);
+    pool.SetLoadBudget(nullptr);
+    later.reset();
+    EXPECT_EQ(budget.HeldBytes(), 1000u + Astra::ArchetypeChunkPool::LoadChargeOfChunk(64, pool.GetChunkSize()));
 }
