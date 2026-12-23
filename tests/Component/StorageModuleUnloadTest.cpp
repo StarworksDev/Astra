@@ -151,6 +151,36 @@ TEST(ComponentStorageRelease, ReleaseSparseBlockDropsOnlyThatSlotsBlock)
     rec->chunk->ReleaseSparseBlock(slotName);   // no block: a no-op
 }
 
+// A chunk's swap-remove gates its enableable, change-tick and sparse carries behind one
+// flag: dropping the chunk's last sparse block must clear only the sparse part of it.
+TEST(ComponentStorageRelease, ReleasingTheLastSparseBlockKeepsTheEnableableSwapRemoveCarry)
+{
+    Astra::TestSupport::ScopedDefaultTypeContext ctx;
+    auto creg = std::make_shared<Astra::ComponentRegistry>();
+    creg->RegisterComponents<Position, Timer>();
+    const Astra::ComponentID nameId = Astra::TestSupport::InstallWithStorage<Name>(*creg, Astra::Storage::Sparse);
+    Astra::Registry reg(creg);
+    const Astra::Entity a = reg.CreateEntity<Position, Timer>();
+    const Astra::Entity b = reg.CreateEntity<Position, Timer>();
+    Name n("held");
+    ASSERT_TRUE(reg.AddComponentByID(a, nameId, &n, sizeof(n)));
+    ASSERT_TRUE(reg.RemoveComponentByID(a, nameId));   // the block stays, empty
+
+    Astra::ArchetypeManager* am = reg.GetArchetypeManager();
+    Astra::ArchetypeChunk* chunk = am->GetEntityRecord(b)->chunk;
+    ASSERT_EQ(am->GetEntityRecord(a)->chunk, chunk) << "a and b share one chunk";
+    ASSERT_EQ(am->GetEntityRecord(b)->location.GetEntityIndex(), 1u);
+    chunk->ReleaseSparseBlock(static_cast<uint16_t>(reg.GetComponentStorage()->SparseSlotOf(nameId)));
+    ASSERT_FALSE(chunk->HasSparseBlocks());
+
+    ASSERT_TRUE(reg.SetEnabled<Timer>(b, false));
+    reg.DestroyEntity(a);   // swap-remove: b moves from slot 1 into slot 0
+    ASSERT_EQ(am->GetEntityRecord(b)->location.GetEntityIndex(), 0u);
+    EXPECT_FALSE(reg.IsEnabled<Timer>(b)) << "b's disabled bit must follow it into slot 0";
+    EXPECT_FALSE(chunk->IsDisabled(am->GetEntityRecord(b)->archetype->GetColumnMeta().idToColumn[Astra::TypeID<Timer>::Value()], 1))
+        << "the vacated tail slot's bit is cleared";
+}
+
 TEST(ComponentStorageRelease, FreedSlotRoutesNothingSparseAndAReRegisteredTableDescriptorStaysTable)
 {
     Astra::TestSupport::ScopedDefaultTypeContext ctx;

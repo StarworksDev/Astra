@@ -151,7 +151,7 @@ namespace Astra
             m_count(other.m_count),
             m_entities(std::move(other.m_entities)),
             m_meta(other.m_meta),
-            m_hasSparse(other.m_hasSparse),
+            m_removeExtras(other.m_removeExtras),
             m_columnVersion(other.m_columnVersion),
             m_chunkSize(other.m_chunkSize),
             m_sparseBlocks(std::move(other.m_sparseBlocks)),
@@ -164,7 +164,7 @@ namespace Astra
             other.m_meta = nullptr;
             other.m_count = 0;
             other.m_sparseBlocks.clear();   // the blocks' words now belong to *this
-            other.m_hasSparse = false;
+            other.m_removeExtras = 0;
         }
         
         ArchetypeChunk(const ArchetypeChunk&) = delete;
@@ -485,14 +485,6 @@ namespace Astra
             const size_t lastIndex = m_count - 1;
             std::optional<Entity> movedEntity;
 
-            // Sparse presence carry (storage policies, spec s5.3): the tail's bits
-            // fill the vacated slot, then the tail is cleared. With index == lastIndex
-            // this only clears the removed entity's own bits. Done first: the column
-            // and tick work below touches no sparse bits, and here only the arguments
-            // are live across the (cold) call.
-            if (m_hasSparse) ASTRA_UNLIKELY
-                SwapRemoveSparseBits(index, lastIndex);
-
             if (index != lastIndex) ASTRA_LIKELY
             {
                 // Move last entity to this position
@@ -526,29 +518,11 @@ namespace Astra
                 }
             }
 
-            // Disabled-bit carry (Task 2), mirroring the component swap-remove above.
-            // For every enableable column: the moved (last) entity's bit fills the
-            // vacated slot, then the tail slot is cleared so bits at slots >= the new
-            // count stay 0 (invariant 2). SetDisabled keeps disabledCount == popcount,
-            // and its per-slot delta makes the count arithmetic correct even in the
-            // index == lastIndex (removing the last entity) case -- only the tail clear
-            // runs then, dropping exactly the removed entity's own bit.
-            for (uint16_t e = 0; e < m_meta->enableableColumnCount; ++e)
-            {
-                const uint16_t c = m_meta->enableableColumns[e];
-                if (index != lastIndex) ASTRA_LIKELY
-                    SetDisabled(c, index, IsDisabled(c, lastIndex));
-                SetDisabled(c, lastIndex, false);
-            }
-
-            // Tick carry: the moved (last) entity's ticks fill the vacated slot. No tail
-            // clear is needed (ticks are re-initialised when a slot is reused).
-            if (index != lastIndex) ASTRA_LIKELY
-                for (uint16_t t = 0; t < m_meta->trackedColumnCount; ++t)
-                {
-                    const uint16_t c = m_meta->trackedColumns[t];
-                    m_columns[c].ticks[index] = m_columns[c].ticks[lastIndex];
-                }
+            // Everything beyond the columns -- disabled bits, change ticks, sparse
+            // presence -- behind ONE flag, so a plain chunk pays a single test and none
+            // of that work's registers.
+            if (m_removeExtras) ASTRA_UNLIKELY
+                RemoveExtras(index, lastIndex);
 
             // Remove last entity
             m_entities.pop_back();
@@ -721,7 +695,7 @@ namespace Astra
                 SparseBlock fresh;
                 fresh.slot = slot;
                 m_sparseBlocks.insert(m_sparseBlocks.begin() + pos, fresh);
-                m_hasSparse = true;
+                m_removeExtras |= SparseExtras;
             }
             SparseBlock& b = m_sparseBlocks[pos];
             if (withDisabled && !b.disabled)
@@ -802,11 +776,45 @@ namespace Astra
             }
         }
 
+        // RemoveEntity's work beyond the columns (see m_removeExtras). Out of line: only a
+        // chunk with enableable or change-tracked columns or sparse members reaches it.
+        ASTRA_NOINLINE void RemoveExtras(size_t index, size_t lastIndex) noexcept
+        {
+            // Disabled-bit carry (Task 2), mirroring the component swap-remove above.
+            // For every enableable column: the moved (last) entity's bit fills the
+            // vacated slot, then the tail slot is cleared so bits at slots >= the new
+            // count stay 0 (invariant 2). SetDisabled keeps disabledCount == popcount,
+            // and its per-slot delta makes the count arithmetic correct even in the
+            // index == lastIndex (removing the last entity) case -- only the tail clear
+            // runs then, dropping exactly the removed entity's own bit.
+            for (uint16_t e = 0; e < m_meta->enableableColumnCount; ++e)
+            {
+                const uint16_t c = m_meta->enableableColumns[e];
+                if (index != lastIndex) ASTRA_LIKELY
+                    SetDisabled(c, index, IsDisabled(c, lastIndex));
+                SetDisabled(c, lastIndex, false);
+            }
+
+            // Tick carry: the moved (last) entity's ticks fill the vacated slot. No tail
+            // clear is needed (ticks are re-initialised when a slot is reused).
+            if (index != lastIndex) ASTRA_LIKELY
+                for (uint16_t t = 0; t < m_meta->trackedColumnCount; ++t)
+                {
+                    const uint16_t c = m_meta->trackedColumns[t];
+                    m_columns[c].ticks[index] = m_columns[c].ticks[lastIndex];
+                }
+
+            // Sparse presence carry (storage policies, spec s5.3): the tail's bits
+            // fill the vacated slot, then the tail is cleared. With index == lastIndex
+            // this only clears the removed entity's own bits.
+            if (HasSparseBlocks())
+                SwapRemoveSparseBits(index, lastIndex);
+        }
+
         // Swap-remove carry (spec s5.3): the tail slot's bits fill `index`, then the
         // tail is cleared. With index == lastIndex only the tail clear runs, which
         // drops exactly the removed entity's own bits.
-        // Out of line: RemoveEntity runs on every structural move, and this body (reached only
-        // by a chunk with sparse members) would otherwise be inlined into it.
+        // Out of line: reached only by a chunk with sparse members.
         ASTRA_NOINLINE void SwapRemoveSparseBits(size_t index, size_t lastIndex) noexcept
         {
             for (SparseBlock& b : m_sparseBlocks)
@@ -820,7 +828,7 @@ namespace Astra
         {
             return std::span<const SparseBlock>(m_sparseBlocks.data(), m_sparseBlocks.size());
         }
-        ASTRA_NODISCARD bool HasSparseBlocks() const noexcept { return m_hasSparse; }
+        ASTRA_NODISCARD bool HasSparseBlocks() const noexcept { return (m_removeExtras & SparseExtras) != 0; }
 
         // Drops one slot's block and returns its words (module unload, Task 36).
         void ReleaseSparseBlock(uint16_t slot) noexcept
@@ -831,7 +839,8 @@ namespace Astra
             m_sparseWords->Release(b->present, words);
             m_sparseWords->Release(b->disabled, words);
             m_sparseBlocks.erase(b);
-            m_hasSparse = !m_sparseBlocks.empty();
+            if (m_sparseBlocks.empty())
+                m_removeExtras &= static_cast<uint8_t>(~SparseExtras);
         }
 
         // ===================== Change detection: chunk column versions =====================
@@ -988,6 +997,7 @@ namespace Astra
             m_capacity(entitiesPerChunk),
             m_count(0),
             m_meta(meta),
+            m_removeExtras((meta->enableableColumnCount != 0 || meta->trackedColumnCount != 0) ? LayoutExtras : 0),
             m_chunkSize(chunkSize)
         {
             m_entities.reserve(m_capacity);
@@ -1081,7 +1091,7 @@ namespace Astra
 
         void ReleaseSparseBlocks() noexcept
         {
-            if (!m_hasSparse) return;
+            if (!HasSparseBlocks()) return;
             const size_t words = WordsForCapacity(m_capacity);
             for (SparseBlock& b : m_sparseBlocks)
             {
@@ -1089,7 +1099,7 @@ namespace Astra
                 m_sparseWords->Release(b.disabled, words);
             }
             m_sparseBlocks.clear();
-            m_hasSparse = false;
+            m_removeExtras &= static_cast<uint8_t>(~SparseExtras);
         }
 
         ASTRA_NODISCARD static bool TestSparseBit(const uint64_t* words, size_t i) noexcept
@@ -1164,11 +1174,16 @@ namespace Astra
         size_t m_count;
         std::vector<Entity> m_entities;
         const ArchetypeColumnMeta* m_meta{nullptr};  // shared per-archetype metadata (not owned)
-        // == !m_sparseBlocks.empty(), kept HERE beside the hot header: m_sparseBlocks sits
-        // behind the 4 KB column array, and every swap-remove and archetype move of the Table
-        // path asks "does this chunk hold sparse bits" (spec s5.3) -- a cold-line load each
-        // time if it read the vector. Written only where the block list changes.
-        bool m_hasSparse{false};
+        // The per-entity work a swap-remove has beyond the columns, as one byte RemoveEntity
+        // tests once. LayoutExtras: the archetype has enableable or change-tracked columns
+        // (fixed by m_meta for the chunk's life). SparseExtras == !m_sparseBlocks.empty(),
+        // kept HERE beside the hot header: m_sparseBlocks sits behind the 4 KB column array,
+        // and every swap-remove and archetype move of the Table path asks "does this chunk
+        // hold sparse bits" (spec s5.3) -- a cold-line load each time if it read the vector.
+        // Written only where the block list changes.
+        static constexpr uint8_t SparseExtras = 1;
+        static constexpr uint8_t LayoutExtras = 2;
+        uint8_t m_removeExtras{0};
         Column m_columns[MAX_COMPONENTS]{};          // [0, m_meta->columnCount) live
         Tick* m_columnVersion{nullptr};              // arena-carved, [0, columnCount) live; 0 == never
         size_t m_chunkSize;
