@@ -2251,10 +2251,14 @@ namespace Astra
         //
         // Not covered by the limits: memory a component's own Serialize hook or a
         // Universal's init callback allocates (that is the component's code, which Load
-        // runs as trusted). Load's work grows with the archive it reads and what it builds,
-        // with one exception: the relationship tables hash entity handles with an unkeyed
-        // hash, so an archive whose relationship keys are chosen to share one hash makes
-        // Load, and later lookups of those keys, quadratic in the number of such keys.
+        // runs as trusted). Load's work grows with the archive it reads and what it builds.
+        // Hash tables filled from the archive do not let it choose collisions for free:
+        // relationship handles must be live entities and are placed by id alone, so every
+        // colliding key costs a live entity under the limits; an unordered container read
+        // through BinaryReader is refused once one bucket holds more than a spreading hash
+        // would put there. The archetype table's mask hash can still be steered, but only
+        // across the maxArchetypes archetypes a load may create (about half a second of
+        // extra work at the default cap).
         static Result<std::unique_ptr<Registry>, SerializationError> Load(const std::filesystem::path& path, std::shared_ptr<ComponentRegistry> componentRegistry)
         {
             BinaryReader reader(path);
