@@ -314,3 +314,44 @@ TEST(LoadIntegrity, RelationshipNamingADeadOrStaleHandleIsRefused)
     ASSERT_TRUE(ok.IsOk()) << "error " << static_cast<int>(*ok.GetError());
     EXPECT_EQ((*ok.GetValue())->GetRelationshipGraph().GetParentChildCount(), 1u);
 }
+
+// ---- where relationship tables place a handle ---------------------------------------------
+
+// The relationship tables place a handle by its id alone. An archive picks the version of
+// every entity it restores, so a placement that read the version would let it steer any
+// number of live handles into one probe chain, and each insert would repeat the work of
+// all before it. Counted here as the pairs of handles that share a start slot.
+TEST(LoadIntegrity, RelationshipTablesPlaceHandlesByIdAlone)
+{
+    using Hash = Astra::RelationshipGraph::KeyHash;
+    constexpr size_t kKeys = 512;
+    constexpr size_t kSlots = 1024;   // a power of two, as FlatMap's capacity is
+    const auto slotOf = [](Astra::Entity e) { return Astra::SwissTable::Mix(Hash{}(e)) & (kSlots - 1); };
+
+    std::vector<size_t> perSlot(kSlots);
+    size_t sharedStarts = 0;
+    for (IDType id = 1; id <= kKeys; ++id)
+    {
+        Astra::Entity chosen(id, 1);
+        for (uint64_t v = 1; v <= 8 * kSlots && v <= Astra::Entity::VERSION_MASK; ++v)
+        {
+            const Astra::Entity e(id, static_cast<VersionType>(v));
+            if (slotOf(e) == 0) { chosen = e; break; }
+        }
+        sharedStarts += perSlot[slotOf(chosen)]++;
+    }
+    EXPECT_LE(sharedStarts, 4 * kKeys) << "versions steered handles into shared probe starts";
+
+    // Ordinary dense ids spread as well.
+    std::fill(perSlot.begin(), perSlot.end(), 0);
+    sharedStarts = 0;
+    for (IDType id = 0; id < kKeys; ++id)
+        sharedStarts += perSlot[slotOf(Astra::Entity(id, 1))]++;
+    EXPECT_LE(sharedStarts, 4 * kKeys);
+
+    // Placement ignores the version; equality does not.
+    Astra::RelationshipGraph graph;
+    graph.AddLink(Astra::Entity(1, 1), Astra::Entity(2, 1));
+    EXPECT_TRUE(graph.AreLinked(Astra::Entity(1, 1), Astra::Entity(2, 1)));
+    EXPECT_FALSE(graph.AreLinked(Astra::Entity(1, 2), Astra::Entity(2, 1)));
+}

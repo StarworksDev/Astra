@@ -28,6 +28,18 @@ namespace Astra
     class RelationshipGraph
     {
     public:
+        // Places a handle in the relationship tables by its id alone; FlatMap mixes the
+        // bits. Registry::Load takes every entity's version from the archive, so a
+        // placement that read the version would let an archive steer any number of live
+        // handles into one probe chain. Ids it cannot pick without paying for a live entity
+        // each, under the load's limits. Equality still compares the whole handle.
+        struct KeyHash
+        {
+            ASTRA_NODISCARD std::size_t operator()(const Entity& entity) const noexcept
+            {
+                return static_cast<std::size_t>(entity.GetID());
+            }
+        };
         using ChildrenContainer = SmallVector<Entity, 4>;
         using LinksContainer = SmallVector<Entity, 8>;
         
@@ -775,7 +787,7 @@ namespace Astra
             SmallVector<TraversalEntry, 64> queue;
             size_t readIdx = 0;
             
-            FlatSet<Entity> visited;
+            FlatSet<Entity, KeyHash> visited;
             visited.Reserve(estimatedSize);
             visited.Insert(root);
             
@@ -821,7 +833,7 @@ namespace Astra
             
             Entity current = entity;
             uint16_t depth = 0;
-            FlatSet<Entity> visited;
+            FlatSet<Entity, KeyHash> visited;
             visited.Reserve(16);  // Most hierarchies are shallow
             visited.Insert(entity);
             
@@ -929,13 +941,13 @@ namespace Astra
         }
     
         // Relationship management
-        FlatMap<Entity, Entity> m_parents;              // child -> parent
-        FlatMap<Entity, ChildrenContainer> m_children;  // parent -> children
-        FlatMap<Entity, LinksContainer> m_links;        // entity -> linked entities
+        FlatMap<Entity, Entity, KeyHash> m_parents;              // child -> parent
+        FlatMap<Entity, ChildrenContainer, KeyHash> m_children;  // parent -> children
+        FlatMap<Entity, LinksContainer, KeyHash> m_links;        // entity -> linked entities
         
         // Traversal caches
-        mutable FlatMap<Entity, TraversalCache> m_descendantCaches;
-        mutable FlatMap<Entity, TraversalCache> m_ancestorCaches;
+        mutable FlatMap<Entity, TraversalCache, KeyHash> m_descendantCaches;
+        mutable FlatMap<Entity, TraversalCache, KeyHash> m_ancestorCaches;
 
         // Mutex for thread-safe cache access (shared_mutex allows concurrent reads)
         mutable std::shared_mutex m_cacheMutex;
