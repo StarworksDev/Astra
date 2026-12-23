@@ -169,6 +169,24 @@ namespace Astra
             return m_desc.isChangeTracked ? m_ticks[d].changed : Tick{0};
         }
 
+        // Bytes an Insert(e) may newly allocate, for Registry::Load's budget: the element's
+        // share of the dense arrays at three times its size (a doubling regrowth holds the
+        // old and new arrays at once), the first growth's 8 elements for an empty set, and
+        // e's sparse page and page-index slots when they do not exist yet.
+        ASTRA_NODISCARD std::size_t InsertChargeOf(Entity e) const noexcept
+        {
+            const std::size_t element = sizeof(Entity) + m_desc.size + sizeof(EntityTicks) + sizeof(std::uint64_t);
+            std::size_t bytes = 3 * element;
+            if (m_dense.empty())
+                bytes += 8 * element;
+            const std::size_t pageIndex = PageOf(e);
+            if (pageIndex >= m_sparse.size())
+                bytes += 2 * (pageIndex + 1 - m_sparse.size()) * sizeof(std::unique_ptr<SparsePage>);
+            if (pageIndex >= m_sparse.size() || !m_sparse[pageIndex])
+                bytes += sizeof(SparsePage);
+            return bytes;
+        }
+
         ASTRA_NODISCARD std::size_t PageCount() const noexcept
         {
             std::size_t n = 0;

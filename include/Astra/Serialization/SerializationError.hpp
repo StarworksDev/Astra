@@ -19,6 +19,8 @@ namespace Astra
         ChecksumMismatch,
         IOError,
         OutOfMemory,
-        EntityWidthMismatch
+        EntityWidthMismatch,
+        // Registry::Load: the archive needs more than Registry::Config::loadLimits allows.
+        LimitExceeded
     };
 }

@@ -58,6 +58,10 @@ namespace Astra
             // multi-module (DLL) setups, the SAME instance into every module.
             std::shared_ptr<IWorkScheduler> workScheduler;
 
+            // Caps on what Load may build from an archive (see LoadLimits for the defaults
+            // and their reasons). Read only by Load; a registry built directly ignores it.
+            LoadLimits loadLimits;
+
             // Universal components (spec 2026-10-01 s3.2, D1): every entity of a registry built
             // from this Config holds them, in a slot-indexed column rather than an archetype
             // column. Retained in m_config, so it survives Clear(); Load builds the new registry
@@ -117,7 +121,7 @@ namespace Astra
             m_relationshipGraph(std::make_shared<RelationshipGraph>()),
             m_resourceStorage(m_componentRegistry),
             m_workScheduler(nullptr),
-            m_config{entityConfig, chunkConfig, {}, nullptr},
+            m_config{entityConfig, chunkConfig, {}, nullptr, {}, {}},
             m_instanceId(s_nextInstanceId.fetch_add(1, std::memory_order_relaxed))
         {
             m_componentStorage->SetTickSource(m_archetypeManager->TickSource());
@@ -2236,11 +2240,14 @@ namespace Astra
                 Result<std::vector<std::byte>, SerializationError>::Ok(std::move(buffer));
         }
 
-        // Load validates structural integrity enough to fail cleanly -- returning
-        // Err(SerializationError) -- on truncated, corrupt, or version-skewed input, without
-        // out-of-bounds access, unbounded allocation, or hangs. It is NOT a security boundary:
-        // it does not guarantee rejection of every maliciously-crafted archive, and callers must
-        // not load saves from untrusted sources without their own validation.
+        // Load accepts untrusted bytes. A truncated, corrupt, version-skewed or hostile
+        // archive is refused with Err(SerializationError); it never causes out-of-bounds
+        // access or other memory-unsafety, a crash, or a hang. What one archive may build is
+        // bounded by Config::loadLimits (see LoadLimits for the defaults): the archetypes it
+        // creates and the memory Load holds for its content are charged before they are
+        // allocated, and an archive that needs more is refused with LimitExceeded. The
+        // overloads without a Config use the default limits. A refused load leaves nothing
+        // behind; the caller's registries are untouched.
         static Result<std::unique_ptr<Registry>, SerializationError> Load(const std::filesystem::path& path, std::shared_ptr<ComponentRegistry> componentRegistry)
         {
             BinaryReader reader(path);
@@ -3135,9 +3142,63 @@ namespace Astra
         }
 
         /**
-         * Internal helper to load registry from reader
+         * Internal helper to load registry from reader. Runs the load against a budget
+         * built from config.loadLimits; a load the budget refused, at whatever step,
+         * fails with LimitExceeded and one log line naming the cap.
          */
         static Result<std::unique_ptr<Registry>, SerializationError> LoadInternal(BinaryReader& reader, std::shared_ptr<ComponentRegistry> componentRegistry, const Config& config)
+        {
+            LoadBudget budget(config.loadLimits);
+            LoadBudget* const previous = reader.GetLoadBudget();
+            reader.SetLoadBudget(&budget);
+            auto result = LoadArchive(reader, std::move(componentRegistry), config, budget);
+            reader.SetLoadBudget(previous);
+            if (result.IsErr() && budget.Exceeded())
+            {
+                LogLoadLimitRefusal(budget);
+                return Result<std::unique_ptr<Registry>, SerializationError>::Err(SerializationError::LimitExceeded);
+            }
+            return result;
+        }
+
+        // The one log line of a load refused by its limits. Built from numbers only:
+        // nothing read from the archive appears in it as text.
+        static void LogLoadLimitRefusal(const LoadBudget& budget)
+        {
+            const LoadLimits& limits = budget.Limits();
+            std::string msg;
+            if (budget.ExceededCap() == LoadBudget::Cap::Archetypes)
+            {
+                msg = "Astra: Registry::Load refused the archive: it would create more than Config::loadLimits.maxArchetypes ("
+                    + std::to_string(limits.maxArchetypes) + ") archetypes (" + std::to_string(budget.Archetypes())
+                    + " already counted, " + std::to_string(budget.RefusedRequest()) + " more requested).";
+            }
+            else
+            {
+                msg = "Astra: Registry::Load refused the archive: it needs more memory than Config::loadLimits.maxBytes ("
+                    + std::to_string(limits.maxBytes) + " bytes) allows (" + std::to_string(budget.HeldBytes())
+                    + " bytes held, " + std::to_string(budget.RefusedRequest()) + " more requested).";
+            }
+            msg += " Nothing was loaded. If the archive is trusted and this is expected, raise the limit in the Config passed to Load.";
+            ASTRA_LOG_ERROR(msg);
+        }
+
+        // Detaches a loading registry from the load's budget when the load returns, so
+        // nothing it holds can reach the budget after the load's frame is gone.
+        struct LoadBudgetAttachment
+        {
+            Registry* registry = nullptr;
+            ~LoadBudgetAttachment()
+            {
+                if (registry)
+                {
+                    registry->m_archetypeManager->SetLoadBudget(nullptr);
+                    registry->m_componentStorage->SetLoadBudget(nullptr);
+                }
+            }
+        };
+
+        static Result<std::unique_ptr<Registry>, SerializationError> LoadArchive(BinaryReader& reader, std::shared_ptr<ComponentRegistry> componentRegistry, const Config& config, LoadBudget& budget)
         {
             // Read and validate header
             auto headerResult = reader.ReadHeader();
@@ -3181,6 +3242,10 @@ namespace Astra
             registry->m_componentStorage->SetTickSource(registry->m_archetypeManager->TickSource());
             registry->m_archetypeManager->SetComponentStorage(registry->m_componentStorage.get());
             registry->m_hasUniversals = registry->m_componentStorage->HasUniversals();
+            // Declared after `registry`, so it detaches before the registry is destroyed.
+            registry->m_archetypeManager->SetLoadBudget(&budget);
+            registry->m_componentStorage->SetLoadBudget(&budget);
+            const LoadBudgetAttachment attachment{registry.get()};
             const StorageLoadHooks hooks{registry.get(), &LoadHookIsDiverted, &LoadHookAcquire, &LoadHookSetDisabled};
             if (!registry->m_archetypeManager->Deserialize(reader, &hooks))
             {
@@ -3373,7 +3438,20 @@ namespace Astra
         {
             if (!m_archetypeManager->ApplyMigratedTableComponents(m_componentStorage->PendingTableMigrations()))
                 return false;
-            FillMissingUniversals();
+            LoadBudget* budget = m_componentStorage->GetLoadBudget();
+            if (!FillMissingUniversals(budget))
+                return false;
+            // Each chunk takes a present and a disabled word block per sparse slot in use.
+            if (budget && m_componentStorage->UsedSparseSlotCount() > 0)
+            {
+                uint64_t words = 0;
+                for (const Archetype* archetype : m_archetypeManager->GetArchetypes())
+                    for (const auto& chunk : archetype->GetChunks())
+                        if (chunk)
+                            words += (static_cast<uint64_t>(chunk->GetCapacity()) + 63) / 64;
+                if (!budget->ChargeBytes(LoadChargeOf(words, 2 * sizeof(uint64_t) * m_componentStorage->UsedSparseSlotCount())))
+                    return false;
+            }
             return DeriveStoragePresence();
         }
 
@@ -3383,11 +3461,13 @@ namespace Astra
         // they are passed as `supplied`, exactly like a caller-supplied value at creation,
         // so this is ConstructUniversals' two passes (construct every missing universal,
         // then run the inits) over the declared, deduplicated specs.
-        void FillMissingUniversals()
+        // Under Registry::Load, `budget` is charged for every page before it is allocated;
+        // false when it refuses one (the load then fails).
+        bool FillMissingUniversals(LoadBudget* budget = nullptr)
         {
             const std::vector<UniversalSpec>& specs = m_componentStorage->UniversalSpecs();
             if (specs.empty())
-                return;
+                return true;
             std::vector<ComponentID> live;
             live.reserve(specs.size());
             for (Archetype* archetype : m_archetypeManager->GetArchetypes())
@@ -3400,17 +3480,23 @@ namespace Astra
                     {
                         const Entity e = entities[i];
                         live.clear();
+                        uint64_t charge = 0;
                         for (const UniversalSpec& spec : specs)
                         {
                             const UniversalColumn* column = m_componentStorage->FindUniversal(spec.id);
                             if (column && column->IsLive(e))
                                 live.push_back(spec.id);
+                            else if (budget)
+                                charge += m_componentStorage->UniversalConstructChargeOf(spec.id, e);
                         }
+                        if (charge != 0 && !budget->ChargeBytes(charge))
+                            return false;
                         if (live.size() != specs.size())
                             m_componentStorage->ConstructUniversals(e, live.data(), live.size());
                     }
                 }
             }
+            return true;
         }
 
         // Chunk presence blocks are never serialized (s8.2): rebuild P1 (present
@@ -3504,6 +3590,8 @@ namespace Astra
                 return false;
             if (r.CountExceedsRemaining(count, sizeof(Entity)))
                 return false;
+            if (!r.ChargeLoad(LoadChargeOf(count, sizeof(Entity))))
+                return false;
             std::vector<Entity> entities(count);
             for (Entity& e : entities) r(e);
             if (r.HasError())
@@ -3521,6 +3609,9 @@ namespace Astra
             {
                 // s8.3 bullet 2: archived Sparse/Universal, Table here. Stage the values
                 // (and disabled bits); FinishStorageLoad moves them into their archetypes.
+                // Held until FinishStorageLoad moves the values into their chunks.
+                if (!r.ChargeLoad(LoadChargeOf(entities.size(), desc.size + sizeof(Entity) + 2)))
+                    return false;
                 StagedTableColumn staged(desc, entities.size());
                 const bool ok = StorageFormat::ReadElementRun(r, entities.size(), desc, hasValues, hasDisabled,
                     [&](size_t i) { staged.EntityAt(i) = entities[i]; return staged.At(i); },
@@ -3605,10 +3696,13 @@ namespace Astra
                 inflated = std::move(*block.GetValue());
                 sub.emplace(std::span<const std::byte>(reinterpret_cast<const std::byte*>(inflated.data()), inflated.size()));
                 sub->SetChecksumEnabled(false);
+                sub->SetLoadBudget(r.GetLoadBudget());
                 in = &*sub;
             }
 
-            if (!Detail::ReadStoredPayload(*in, *this, registry, *desc, flags, count))
+            const bool read = Detail::ReadStoredPayload(*in, *this, registry, *desc, flags, count);
+            r.ReleaseLoad(inflated.size());   // the inflated copy dies with this iteration
+            if (!read)
                 return corrupt();
             if (in != &r && in->GetRemaining() != 0)
                 return corrupt();   // a framed block must be consumed exactly

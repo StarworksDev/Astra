@@ -175,6 +175,26 @@ namespace Astra
 
         ASTRA_NODISCARD std::size_t LiveCount() const noexcept { return m_liveCount; }
 
+        // Bytes a Construct(e) may newly allocate, for Registry::Load's budget: e's page
+        // when it does not exist yet, and the page-index slots up to it. Zero otherwise.
+        ASTRA_NODISCARD std::size_t ConstructChargeOf(Entity e) const noexcept
+        {
+            const std::size_t pageIndex = PageOf(e);
+            std::size_t bytes = 0;
+            if (pageIndex >= m_pages.size())
+                bytes += 2 * (pageIndex + 1 - m_pages.size()) * sizeof(std::unique_ptr<Page>);
+            if (pageIndex >= m_pages.size() || !m_pages[pageIndex])
+                bytes += PageChargeOf(m_desc);
+            return bytes;
+        }
+
+        // The same for a column that does not exist yet: the column, e's page and the
+        // page-index slots up to it.
+        ASTRA_NODISCARD static std::size_t FirstConstructChargeOf(const ComponentDescriptor& desc, Entity e) noexcept
+        {
+            return sizeof(UniversalColumn) + PageChargeOf(desc) + 2 * (PageOf(e) + 1) * sizeof(std::unique_ptr<Page>);
+        }
+
         ASTRA_NODISCARD std::size_t PageCount() const noexcept
         {
             std::size_t n = 0;
@@ -285,6 +305,14 @@ namespace Astra
 
     private:
         static std::size_t PageOf(Entity e) noexcept { return static_cast<std::size_t>(e.GetID()) / PAGE_SLOTS; }
+
+        // Every allocation one Page makes, whether or not the type needs its tick and
+        // disabled arrays.
+        static std::size_t PageChargeOf(const ComponentDescriptor& desc) noexcept
+        {
+            return sizeof(Page) + PAGE_SLOTS * (desc.size + sizeof(Entity) + sizeof(EntityTicks))
+                + PAGE_WORDS * sizeof(std::uint64_t) + desc.alignment;
+        }
         static std::size_t SlotOf(Entity e) noexcept { return static_cast<std::size_t>(e.GetID()) % PAGE_SLOTS; }
 
         static bool TestBit(const std::uint64_t* words, std::size_t i) noexcept { return ((words[i >> 6] >> (i & 63)) & 1ull) != 0; }

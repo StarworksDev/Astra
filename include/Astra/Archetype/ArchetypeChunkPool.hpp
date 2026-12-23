@@ -21,6 +21,7 @@
 #include "../Core/Tick.hpp"
 #include "../Core/Tlsf.hpp"
 #include "../Core/TypeID.hpp"
+#include "../Serialization/LoadLimits.hpp"
 #include "../Entity/Entity.hpp"
 
 namespace Astra
@@ -1228,6 +1229,8 @@ namespace Astra
             {
                 if (chunk) ASTRA_LIKELY
                 {
+                    if (pool && pool->m_loadBudget) ASTRA_UNLIKELY
+                        pool->m_loadBudget->ReleaseBytes(LoadChargeOfChunk(chunk->GetCapacity(), chunk->GetChunkBytes()));
                     delete chunk;
                     
                     if (pool && memory) ASTRA_LIKELY
@@ -1298,9 +1301,19 @@ namespace Astra
         {
             ASTRA_ASSERT(capacity > 0, "Chunk capacity must be positive");
 
+            // While Registry::Load runs, every chunk is charged to its budget before it is
+            // allocated, and credited back when it is destroyed.
+            if (m_loadBudget && !m_loadBudget->ChargeBytes(LoadChargeOfChunk(capacity, chunkBytes))) ASTRA_UNLIKELY
+            {
+                m_failedAcquires.fetch_add(1, std::memory_order_relaxed);
+                return nullptr;
+            }
+
             void* memory = AllocateChunkBytes(chunkBytes);
             if (!memory) ASTRA_UNLIKELY
             {
+                if (m_loadBudget)
+                    m_loadBudget->ReleaseBytes(LoadChargeOfChunk(capacity, chunkBytes));
                 return nullptr;
             }
 
@@ -1335,6 +1348,18 @@ namespace Astra
         }
 
         ASTRA_NODISCARD size_t GetChunkSize() const { return m_config.chunkSize; }
+
+        // The budget Registry::Load charges chunk allocations to while it runs (null: none).
+        void SetLoadBudget(LoadBudget* budget) noexcept { m_loadBudget = budget; }
+
+        // What one chunk costs a load: its bytes, its Chunk object, the entity-handle
+        // array it reserves for its capacity, and the allocator's per-allocation overhead.
+        ASTRA_NODISCARD static uint64_t LoadChargeOfChunk(size_t capacity, size_t chunkBytes) noexcept
+        {
+            constexpr uint64_t kAllocationOverhead = 128;   // TLSF block header + alignment slack
+            return LoadChargeOf(capacity, sizeof(Entity), static_cast<uint64_t>(chunkBytes) + sizeof(Chunk) + kAllocationOverhead);
+        }
+
         ASTRA_NODISCARD size_t GetMinChunkBytes() const noexcept { return m_config.minChunkBytes; }
         ASTRA_NODISCARD size_t GetMaxChunkBytes() const noexcept { return m_config.maxChunkBytes; }
         ASTRA_NODISCARD size_t GetGrowDivisor() const noexcept { return m_config.growDivisor; }
@@ -1550,5 +1575,6 @@ namespace Astra
         std::atomic<size_t> m_releaseCount{0};
         std::atomic<size_t> m_blockAllocations{0};  // arenas acquired from the OS
         std::atomic<size_t> m_failedAcquires{0};
+        LoadBudget* m_loadBudget = nullptr;   // set only while Registry::Load runs
     };
 }

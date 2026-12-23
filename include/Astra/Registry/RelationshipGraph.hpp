@@ -539,6 +539,11 @@ namespace Astra
                 return Result<RelationshipGraph, SerializationError>::Err(SerializationError::CorruptedData);
             }
 
+            // Hash-map slots are charged twice over: the table keeps spare capacity.
+            if (!reader.ChargeLoad(LoadChargeOf(parentCount, 2 * (sizeof(Entity) * 2 + 1))))
+            {
+                return Result<RelationshipGraph, SerializationError>::Err(reader.GetError());
+            }
             graph.m_parents.Reserve(parentCount);
             
             for (uint32_t i = 0; i < parentCount; ++i)
@@ -578,6 +583,10 @@ namespace Astra
                 return Result<RelationshipGraph, SerializationError>::Err(SerializationError::CorruptedData);
             }
 
+            if (!reader.ChargeLoad(LoadChargeOf(parentWithChildrenCount, 2 * (sizeof(Entity) + sizeof(ChildrenContainer) + 1))))
+            {
+                return Result<RelationshipGraph, SerializationError>::Err(reader.GetError());
+            }
             graph.m_children.Reserve(parentWithChildrenCount);
             
             for (uint32_t i = 0; i < parentWithChildrenCount; ++i)
@@ -604,6 +613,10 @@ namespace Astra
                     return Result<RelationshipGraph, SerializationError>::Err(SerializationError::CorruptedData);
                 }
 
+                if (!reader.ChargeLoad(LoadChargeOf(childCount, sizeof(Entity))))
+                {
+                    return Result<RelationshipGraph, SerializationError>::Err(reader.GetError());
+                }
                 Entity parent(parentValue);
                 auto& children = graph.m_children[parent];
                 children.reserve(childCount);
@@ -643,6 +656,10 @@ namespace Astra
                 return Result<RelationshipGraph, SerializationError>::Err(SerializationError::CorruptedData);
             }
 
+            if (!reader.ChargeLoad(LoadChargeOf(linkedEntityCount, 2 * (sizeof(Entity) + sizeof(LinksContainer) + 1))))
+            {
+                return Result<RelationshipGraph, SerializationError>::Err(reader.GetError());
+            }
             graph.m_links.Reserve(linkedEntityCount);
             
             for (uint32_t i = 0; i < linkedEntityCount; ++i)
@@ -670,6 +687,10 @@ namespace Astra
                 }
 
                 Entity entity(entityValue);
+                if (!reader.ChargeLoad(LoadChargeOf(linkCount, sizeof(Entity))))
+                {
+                    return Result<RelationshipGraph, SerializationError>::Err(reader.GetError());
+                }
                 auto& links = graph.m_links[entity];
                 links.reserve(linkCount);
                 

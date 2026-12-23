@@ -135,6 +135,19 @@ namespace Astra
 
         ASTRA_NODISCARD size_t UsedSparseSlotCount() const noexcept { return m_usedSlots; }
 
+        // The budget Registry::Load charges store allocations to while it runs (null: none).
+        void SetLoadBudget(LoadBudget* budget) noexcept { m_loadBudget = budget; }
+        ASTRA_NODISCARD LoadBudget* GetLoadBudget() const noexcept { return m_loadBudget; }
+
+        // Bytes ConstructUniversals may newly allocate for the declared universal `id` of `e`.
+        ASTRA_NODISCARD uint64_t UniversalConstructChargeOf(ComponentID id, Entity e) const noexcept
+        {
+            if (const UniversalColumn* column = FindUniversal(id))
+                return column->ConstructChargeOf(e);
+            const ComponentDescriptor* desc = m_registry ? m_registry->GetComponentDescriptor(id) : nullptr;
+            return desc ? UniversalColumn::FirstConstructChargeOf(*desc, e) : 0;
+        }
+
         ASTRA_NODISCARD const UniversalSpec* FindUniversalSpec(ComponentID id) const noexcept
         {
             for (const UniversalSpec& spec : m_universal)
@@ -395,5 +408,6 @@ namespace Astra
         Tick m_coarseVersion[MAX_COMPONENTS]{};   // untracked-Sparse coarse change version, by id
         std::uint32_t m_storeCount = 0;   // columns + sparse sets created so far (HasAnyStore)
         std::vector<StagedTableColumn> m_pendingTable;   // s8.3 staged Table-now values (load only)
+        LoadBudget* m_loadBudget = nullptr;              // set only while Registry::Load runs
     };
 }

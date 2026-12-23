@@ -507,6 +507,11 @@ namespace Astra
                 return Result<std::unique_ptr<EntityManager>, SerializationError>::Err(SerializationError::CorruptedData);
             }
 
+            // The list is read here, then copied into the id stack.
+            if (!reader.ChargeLoad(LoadChargeOf(recycledCount, 2 * sizeof(EntityIDStack::RecycledEntry))))
+            {
+                return Result<std::unique_ptr<EntityManager>, SerializationError>::Err(reader.GetError());
+            }
             std::vector<EntityIDStack::RecycledEntry> recycledEntries;
             recycledEntries.reserve(recycledCount);
 
@@ -581,6 +586,21 @@ namespace Astra
                 return Result<std::unique_ptr<EntityManager>, SerializationError>::Err(SerializationError::CorruptedData);
             }
 
+            // Every live id restores its segment of records: entitiesPerSegment records,
+            // however few of its ids are live. Ids one segment apart make each 8-byte entry
+            // cost a whole segment, so each new segment is charged before SetVersion creates
+            // it, along with the segment index entries up to it (doubled: the index may
+            // reallocate while the old one still exists). The live count alone already
+            // needs ceil(aliveCount / entitiesPerSegment) segments.
+            const uint64_t segmentBytes = LoadChargeOf(manager->m_config.tableConfig.entitiesPerSegment, sizeof(EntityRecord));
+            const uint64_t minSegments = (static_cast<uint64_t>(aliveCount) + manager->m_config.tableConfig.entitiesPerSegment - 1)
+                / manager->m_config.tableConfig.entitiesPerSegment;
+            if (!reader.CheckLoadFits(LoadChargeOf(minSegments, segmentBytes)))
+            {
+                return Result<std::unique_ptr<EntityManager>, SerializationError>::Err(reader.GetError());
+            }
+            uint64_t indexedSegments = 0;
+
             // Recreate table with the restored configuration (not default)
             manager->m_table = EntityTable(manager->m_config.tableConfig);
             
@@ -626,6 +646,17 @@ namespace Astra
                 if ((static_cast<uint64_t>(id) >> manager->m_config.tableConfig.entitiesPerSegmentShift) >= kMaxSegmentsOnLoad)
                 {
                     return Result<std::unique_ptr<EntityManager>, SerializationError>::Err(SerializationError::CorruptedData);
+                }
+
+                if (!manager->m_table.GetRecord(id))
+                {
+                    const uint64_t segIdx = static_cast<uint64_t>(id) >> manager->m_config.tableConfig.entitiesPerSegmentShift;
+                    const uint64_t newIndexEntries = segIdx + 1 > indexedSegments ? segIdx + 1 - indexedSegments : 0;
+                    if (!reader.ChargeLoad(LoadChargeOf(newIndexEntries, 2 * sizeof(size_t), segmentBytes)))
+                    {
+                        return Result<std::unique_ptr<EntityManager>, SerializationError>::Err(reader.GetError());
+                    }
+                    indexedSegments += newIndexEntries;
                 }
 
                 manager->m_table.SetVersion(id, version);

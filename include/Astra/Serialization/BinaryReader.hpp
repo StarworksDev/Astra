@@ -18,6 +18,7 @@
 
 #include "BinaryArchive.hpp"
 #include "Compression/Compression.hpp"
+#include "LoadLimits.hpp"
 #include "../Core/Log.hpp"
 #include "../Core/Result.hpp"
 #include "../Core/TypeID.hpp"
@@ -238,11 +239,15 @@ namespace Astra
                     m_error = SerializationError::CorruptedData;
                     return Result<std::vector<uint8_t>, SerializationError>::Err(SerializationError::CorruptedData);
                 }
+                // The returned block stays charged; its caller releases it (ReleaseLoad).
+                if (!ChargeLoad(originalSize))
+                    return Result<std::vector<uint8_t>, SerializationError>::Err(m_error);
                 std::vector<uint8_t> data(originalSize);
                 ReadBytes(data.data(), originalSize);
                 
                 if (HasError())
                 {
+                    ReleaseLoad(originalSize);
                     return Result<std::vector<uint8_t>, SerializationError>::Err(m_error);
                 }
                 
@@ -266,31 +271,42 @@ namespace Astra
                     return Result<std::vector<uint8_t>, SerializationError>::Err(SerializationError::CorruptedData);
                 }
 
+                // Both the compressed copy and the output are charged before either is
+                // allocated, and the decoder may not produce more than originalSize, so
+                // a block that claims a small size cannot inflate past its charge. The
+                // copy is released on return; the returned block stays charged and its
+                // caller releases it (ReleaseLoad).
+                if (!ChargeLoad(compressedSize))
+                    return Result<std::vector<uint8_t>, SerializationError>::Err(m_error);
+                if (!ChargeLoad(originalSize))
+                {
+                    ReleaseLoad(compressedSize);
+                    return Result<std::vector<uint8_t>, SerializationError>::Err(m_error);
+                }
+                const auto fail = [&](SerializationError why)
+                {
+                    ReleaseLoad(static_cast<uint64_t>(compressedSize) + originalSize);
+                    if (m_error == SerializationError::None) m_error = why;
+                    return Result<std::vector<uint8_t>, SerializationError>::Err(m_error);
+                };
+
                 std::vector<uint8_t> compressedData(compressedSize);
                 ReadBytes(compressedData.data(), compressedSize);
                 
                 if (HasError())
-                {
-                    return Result<std::vector<uint8_t>, SerializationError>::Err(m_error);
-                }
+                    return fail(m_error);
                 
-                // Decompress
-                auto result = Compression::DecompressBlock(compressedData.data(), compressedSize);
+                auto result = Compression::DecompressBlock(compressedData.data(), compressedSize, originalSize);
                 if (result.IsErr())
-                {
-                    m_error = SerializationError::CorruptedData;
-                    return Result<std::vector<uint8_t>, SerializationError>::Err(SerializationError::CorruptedData);
-                }
+                    return fail(SerializationError::CorruptedData);
                 
                 auto& decompressed = *result.GetValue();
                 
                 // Verify size matches
                 if (decompressed.size() != originalSize)
-                {
-                    m_error = SerializationError::SizeMismatch;
-                    return Result<std::vector<uint8_t>, SerializationError>::Err(SerializationError::SizeMismatch);
-                }
+                    return fail(SerializationError::SizeMismatch);
                 
+                ReleaseLoad(compressedSize);
                 return Result<std::vector<uint8_t>, SerializationError>::Ok(std::move(decompressed));
             }
         }
@@ -318,26 +334,35 @@ namespace Astra
             std::vector<uint8_t> plain;
             if (m_compressionMode == CompressionMode::LZ4)
             {
-                auto blk = ReadCompressedBlock(n);
+                auto blk = ReadCompressedBlock(n);   // charged; released below
                 if (blk.IsErr())
                     return false;
                 plain = std::move(*blk.GetValue());
                 if (m_position - start != n)
                 {
+                    ReleaseLoad(plain.size());
                     m_error = SerializationError::CorruptedData;
                     return false;
                 }
             }
             else
             {
+                if (!ChargeLoad(n))
+                    return false;
                 plain.resize(static_cast<size_t>(n));
                 ReadBytes(plain.data(), plain.size());
                 if (HasError())
+                {
+                    ReleaseLoad(n);
                     return false;
+                }
             }
             BinaryReader sub(std::span<const std::byte>(reinterpret_cast<const std::byte*>(plain.data()), plain.size()));
             sub.SetChecksumEnabled(false);
-            if (!decode(sub) || sub.HasError() || sub.GetRemaining() != 0)
+            sub.SetLoadBudget(m_budget);
+            const bool decoded = decode(sub) && !sub.HasError() && sub.GetRemaining() == 0;
+            ReleaseLoad(plain.size());   // the payload copy dies here; what decode built stays charged
+            if (!decoded)
             {
                 if (m_error == SerializationError::None)
                     m_error = sub.HasError() ? sub.GetError() : SerializationError::CorruptedData;
@@ -382,6 +407,8 @@ namespace Astra
                 m_error = SerializationError::CorruptedData;
                 return *this;
             }
+            if (!ChargeLoad(LoadChargeOf(len, 1, 1)))
+                return *this;
 
             str.resize(static_cast<size_t>(len));
             ReadBytes(str.data(), static_cast<size_t>(len));
@@ -422,6 +449,9 @@ namespace Astra
                     return *this;
                 }
             }
+
+            if (!ChargeLoad(LoadChargeOf(size, sizeof(T))))
+                return *this;
 
             vec.clear();
             vec.reserve(static_cast<size_t>(size)); // bounded by the checks above
@@ -538,6 +568,9 @@ namespace Astra
                 return *this;
             }
 
+            if (!ChargeLoad(LoadChargeOf(size, sizeof(std::pair<const K, V>) + kNodeOverheadBytes)))
+                return *this;
+
             map.clear();
             for (uint64_t i = 0; i < size; ++i)
             {
@@ -576,6 +609,9 @@ namespace Astra
                 return *this;
             }
 
+            if (!ChargeLoad(LoadChargeOf(size, sizeof(std::pair<const K, V>) + kNodeOverheadBytes + kBucketBytes)))
+                return *this;
+
             map.clear();
             map.reserve(static_cast<size_t>(size));
             for (uint64_t i = 0; i < size; ++i)
@@ -605,6 +641,9 @@ namespace Astra
                 m_error = SerializationError::CorruptedData;
                 return *this;
             }
+
+            if (!ChargeLoad(LoadChargeOf(size, sizeof(T) + kNodeOverheadBytes)))
+                return *this;
 
             set.clear();
             for (uint64_t i = 0; i < size; ++i)
@@ -642,6 +681,9 @@ namespace Astra
                 m_error = SerializationError::CorruptedData;
                 return *this;
             }
+
+            if (!ChargeLoad(LoadChargeOf(size, sizeof(T) + kNodeOverheadBytes + kBucketBytes)))
+                return *this;
 
             set.clear();
             set.reserve(static_cast<size_t>(size));
@@ -922,6 +964,55 @@ namespace Astra
          * Used by column deserializers to choose the compressed vs inline path.
          */
         [[nodiscard]] CompressionMode GetCompressionMode() const noexcept { return m_compressionMode; }
+
+        /**
+         * The budget Registry::Load charges this reader's allocations to (null: none).
+         * Sub-readers made for a decoded payload inherit it.
+         */
+        void SetLoadBudget(LoadBudget* budget) noexcept { m_budget = budget; }
+        [[nodiscard]] LoadBudget* GetLoadBudget() const noexcept { return m_budget; }
+
+        // Charges `bytes` the caller is about to allocate for archive content. With no
+        // budget it always succeeds; once the budget refuses, the reader fails with
+        // LimitExceeded and the caller must not allocate.
+        [[nodiscard]] bool ChargeLoad(uint64_t bytes) noexcept
+        {
+            if (!m_budget || m_budget->ChargeBytes(bytes))
+                return true;
+            if (m_error == SerializationError::None)
+                m_error = SerializationError::LimitExceeded;
+            return false;
+        }
+
+        // The archetype form of ChargeLoad: `count` archetypes of `bytesEach` bytes.
+        [[nodiscard]] bool ChargeLoadArchetypes(uint64_t count, uint64_t bytesEach) noexcept
+        {
+            if (!m_budget || m_budget->ChargeArchetypes(count, bytesEach))
+                return true;
+            if (m_error == SerializationError::None)
+                m_error = SerializationError::LimitExceeded;
+            return false;
+        }
+
+        // Fails like ChargeLoad if `bytes` could not be charged now, charging nothing: for
+        // refusing a declared count before the work that charges it piece by piece.
+        [[nodiscard]] bool CheckLoadFits(uint64_t bytes) noexcept
+        {
+            if (!ChargeLoad(bytes))
+                return false;
+            ReleaseLoad(bytes);
+            return true;
+        }
+
+        // Credits back charged memory the caller has freed.
+        void ReleaseLoad(uint64_t bytes) noexcept
+        {
+            if (m_budget)
+                m_budget->ReleaseBytes(bytes);
+        }
+
+        // True once the load budget has refused a charge.
+        [[nodiscard]] bool LoadLimitExceeded() const noexcept { return m_budget && m_budget->Exceeded(); }
         
     private:
         std::ifstream m_file;
@@ -940,5 +1031,13 @@ namespace Astra
         
         // Compression support
         CompressionMode m_compressionMode = CompressionMode::None;
+
+        LoadBudget* m_budget = nullptr;
+
+        // Per-element allocator overhead charged for node-based containers, above the
+        // element itself: tree/list links and the allocation header; for hashed ones,
+        // a bucket slot as well.
+        static constexpr uint64_t kNodeOverheadBytes = 48;
+        static constexpr uint64_t kBucketBytes = 16;
     };
 }

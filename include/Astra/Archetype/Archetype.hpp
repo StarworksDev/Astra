@@ -1139,6 +1139,12 @@ namespace Astra
                 return ResultType::Err(SerializationError::CorruptedData);
             }
 
+            // The record's descriptors are held three times: the two lists below and the
+            // archetype's own copy.
+            if (!reader.ChargeLoad(LoadChargeOf(descriptorCount, 3 * sizeof(ComponentDescriptor))))
+            {
+                return ResultType::Err(reader.GetError());
+            }
             std::vector<ComponentDescriptor> descriptors;
             descriptors.reserve(descriptorCount);
 
@@ -1285,6 +1291,14 @@ namespace Astra
                 return ResultType::Err(SerializationError::CorruptedData);
             }
             
+            // Every declared chunk is at least a one-entity chunk: refuse a count the load
+            // budget cannot cover before building any of them.
+            if (!reader.CheckLoadFits(LoadChargeOf(chunkCount,
+                    ArchetypeChunkPool::LoadChargeOfChunk(1, archetype->ChunkBytesToHold(1)))))
+            {
+                return ResultType::Err(reader.GetError());
+            }
+
             // Clear the pre-allocated chunk. m_totalCapacity is the running sum
             // over m_chunks, so it has to be reset alongside it.
             archetype->m_chunks.clear();
@@ -1389,13 +1403,15 @@ namespace Astra
                         {
                             auto blk = reader.ReadCompressedBlock();
                             if (blk.IsErr())
-                                return ResultType::Err(SerializationError::CorruptedData);
+                                return ResultType::Err(reader.LoadLimitExceeded() ? reader.GetError() : SerializationError::CorruptedData);
                             const auto& bytes = *blk.GetValue();   // std::vector<uint8_t>
                             BinaryReader sub(std::span<const std::byte>(
                                 reinterpret_cast<const std::byte*>(bytes.data()), bytes.size()));
                             sub.SetChecksumEnabled(false);
+                            sub.SetLoadBudget(reader.GetLoadBudget());
                             ok = DivertColumn(sub, chunk, desc, chunkEntityCount,
                                               column.diskSize > 0, column.hasDisabledSection, *hooks);
+                            reader.ReleaseLoad(bytes.size());
                         }
                         else
                         {
@@ -1452,14 +1468,16 @@ namespace Astra
                     {
                         auto blk = reader.ReadCompressedBlock();
                         if (blk.IsErr())
-                            return ResultType::Err(SerializationError::CorruptedData);
+                            return ResultType::Err(reader.LoadLimitExceeded() ? reader.GetError() : SerializationError::CorruptedData);
                         const auto& bytes = *blk.GetValue();   // std::vector<uint8_t>
                         BinaryReader sub(std::span<const std::byte>(
                             reinterpret_cast<const std::byte*>(bytes.data()), bytes.size()));
                         sub.SetChecksumEnabled(false);
+                        sub.SetLoadBudget(reader.GetLoadBudget());
                         colResult = DeserializeColumn(sub, chunk, archetype.get(), desc,
                                                       static_cast<size_t>(chunkEntityCount),
                                                       column.diskSize > 0, column.hasDisabledSection);
+                        reader.ReleaseLoad(bytes.size());
                     }
                     else
                     {

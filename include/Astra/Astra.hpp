@@ -71,6 +71,7 @@
 #include "Serialization/BinaryWriter.hpp"
 #include "Serialization/Compression/Compression.hpp"
 #include "Serialization/Compression/LZ4Decoder.hpp"
+#include "Serialization/LoadLimits.hpp"
 #include "Serialization/SerializationError.hpp"
 
 // Reflection

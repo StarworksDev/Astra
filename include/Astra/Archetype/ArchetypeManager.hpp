@@ -739,6 +739,14 @@ namespace Astra
 
         ArchetypeChunkPool& GetChunkPool() { return m_chunkPool; }
 
+        // The budget Registry::Load charges this manager's allocations to while it runs
+        // (null: none): archetypes it creates and, through the pool, every chunk.
+        void SetLoadBudget(LoadBudget* budget) noexcept
+        {
+            m_loadBudget = budget;
+            m_chunkPool.SetLoadBudget(budget);
+        }
+
         // Storage policies (spec 2026-10-01 s6): the owning Registry's ComponentStorage,
         // so View and Relations -- which hold only this manager -- reach sparse sets and
         // universal columns. Non-owning, exactly like m_records: never retain a manager
@@ -1071,6 +1079,8 @@ namespace Astra
             // mis-set macro otherwise looks exactly like a corrupt file.
             const auto refuseRecords = [&reader, legacyRecords]
             {
+                if (reader.LoadLimitExceeded())
+                    return false;   // not a parse failure: Registry::Load logs the limit
                 if (!legacyRecords)
                 {
                     const std::string msg = "Astra: an archetype record of this format-v"
@@ -1107,6 +1117,13 @@ namespace Astra
             // entityIndex(4), all written unconditionally per entity below.
             constexpr uint64_t kMinBytesPerEntityRecord = sizeof(Entity) + sizeof(uint32_t) * 3;
             if (reader.CountExceedsRemaining(entityCount, kMinBytesPerEntityRecord))
+                return false;
+
+            // Every record builds an Archetype, several kilobytes before it holds anything,
+            // from a record as small as 36 bytes: the declared count is charged against the
+            // load's archetype and byte caps before any is built. (A v2 archive declares the
+            // root it does not write, so its count is the archetypes it can create too.)
+            if (!reader.ChargeLoadArchetypes(archetypeCount, kArchetypeLoadBytes))
                 return false;
 
             // Reserve space (archetypes only; the shared record table's sizing is
@@ -1350,7 +1367,13 @@ namespace Astra
                 for (auto& [entity, location] : group.batch)
                     location = m_records->GetRecord(entity.GetID())->location;
 
-                Archetype* dst = GetOrCreateArchetypeByMask(group.src->GetMask() | group.added);
+                // A destination this load has not seen is a new archetype: charged to the
+                // load's caps like the archive's own records.
+                const ComponentMask dstMask = group.src->GetMask() | group.added;
+                if (m_loadBudget && m_archetypeMap.Find(dstMask) == m_archetypeMap.end()
+                    && !m_loadBudget->ChargeArchetypes(1, kArchetypeLoadBytes))
+                    return false;
+                Archetype* dst = GetOrCreateArchetypeByMask(dstMask);
                 if (!dst)
                     return false;
 
@@ -1965,6 +1988,12 @@ namespace Astra
         }
 
         ArchetypeChunkPool m_chunkPool;
+        LoadBudget* m_loadBudget = nullptr;   // set only while Registry::Load runs
+
+        // What one archetype costs a load before it holds a chunk: the Archetype object
+        // (its column tables are sized for every ComponentID), its list entry, and its
+        // mask-map and duplicate-list slots.
+        static constexpr uint64_t kArchetypeLoadBytes = sizeof(Archetype) + sizeof(ArchetypeEntry) + 2 * sizeof(ComponentMask) + 64;
         std::weak_ptr<ComponentRegistry> m_componentRegistry;
         std::vector<ArchetypeEntry> m_archetypes;
         FlatMap<ComponentMask, Archetype*, BitmapHash<MAX_COMPONENTS>> m_archetypeMap;

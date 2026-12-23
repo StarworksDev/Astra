@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -211,11 +213,14 @@ namespace Astra::Compression
      * This is what we'll use in BinaryReader for archetype decompression
      * @param blockData Pointer to [BlockHeader][Compressed Data]
      * @param blockSize Total size including header
+     * @param maxOutput Most bytes the caller accepts; the decoder never produces more,
+     *        whatever the block's own header claims
      * @return Decompressed data or error
      */
     inline Result<std::vector<uint8_t>, SerializationError> DecompressBlock(
         const void* blockData,
-        size_t blockSize)
+        size_t blockSize,
+        size_t maxOutput = SIZE_MAX)
     {
         if (blockData == nullptr || blockSize < sizeof(BlockHeader))
         {
@@ -237,7 +242,8 @@ namespace Astra::Compression
         // through as the output cap -- a corrupt/crafted block cannot expand
         // past what it claimed to decompress to (~255x amplification defense).
         const uint8_t* compressedData = static_cast<const uint8_t*>(blockData) + sizeof(BlockHeader);
-        return DecompressLZ4(compressedData, header->compressedSize, header->uncompressedSize);
+        return DecompressLZ4(compressedData, header->compressedSize,
+                             std::min<size_t>(header->uncompressedSize, maxOutput));
     }
     
     /**

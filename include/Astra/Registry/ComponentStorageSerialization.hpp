@@ -53,11 +53,18 @@ namespace Astra
                 SparseSet* set = storage.Sparse(desc.id);
                 if (!set)
                     return nullptr;
-                void* element = set->Contains(e) ? set->Get(e) : set->Insert(e);
+                if (set->Contains(e))
+                    return desc.size == 0 ? EmptyComponentSentinel() : set->Get(e);
+                if (LoadBudget* budget = storage.GetLoadBudget(); budget && !budget->ChargeBytes(set->InsertChargeOf(e)))
+                    return nullptr;
+                void* element = set->Insert(e);
                 return desc.size == 0 ? EmptyComponentSentinel() : element;
             }
             case StorageKind::Universal:
             {
+                if (LoadBudget* budget = storage.GetLoadBudget();
+                    budget && !budget->ChargeBytes(storage.UniversalConstructChargeOf(desc.id, e)))
+                    return nullptr;
                 UniversalColumn* column = storage.Universal(desc.id);
                 if (!column)
                     return nullptr;
