@@ -97,7 +97,7 @@ namespace Astra
     template<typename T>
     inline constexpr bool HasSystemTraits_v = HasSystemTraits<T>::value;
     
-    // NOTE (Task 2): a void(SystemContext&) callable has an operator() and is
+    // NOTE: a void(SystemContext&) callable has an operator() and is
     // NOT invocable with Registry&, so without the trailing !ContextSystem<T>
     // clause it would satisfy LambdaLike and be misrouted into the
     // view-lambda ExtractAndExecute path below (which expects
@@ -194,7 +194,7 @@ namespace Astra
         {
             static_assert(std::is_same_v<BaseType<First>, Entity>, "First parameter must be Entity");
 
-            // IM-23: build the View once (const-ness of components preserved:
+            // Build the View once (const-ness of components preserved:
             // const T& -> const T, T& -> T) and PERSIST it across Execute()
             // calls. The View's ctor collects matching archetypes from
             // generation 0 (full scan + match-test + sort); creating a fresh
@@ -222,7 +222,7 @@ namespace Astra
             m_view->ForEach(m_lambda);
         }
 
-        // IM-23: the View type this system iterates -- identical to what the
+        // The View type this system iterates -- identical to what the
         // CreateView<...> call above returns -- computed once from the lambda's
         // component parameters so it can be held as a persistent member.
         template<typename Tuple, size_t... Is>

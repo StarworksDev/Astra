@@ -258,7 +258,7 @@ namespace Astra
             using AddedComponents    = typename FilterByModifier<Added, QueryArgs...>::type;
         };
 
-        // ============ Change-detection filter well-formedness (spec 2026-09-10 §3.4) ============
+        // ============ Change-detection filter well-formedness ============
         //
         // Changed<T>/Added<T> are filter-only this stage: T must ALSO be listed as a
         // required component of the same view (bare, const, or IncludeDisabled), so
@@ -279,13 +279,13 @@ namespace Astra
             AllTermsIn<typename QueryClassifier<QueryArgs...>::RequiredComponents, typename QueryClassifier<QueryArgs...>::ChangedComponents>::value &&
             AllTermsIn<typename QueryClassifier<QueryArgs...>::RequiredComponents, typename QueryClassifier<QueryArgs...>::AddedComponents>::value;
 
-        // ============ Enableable-components query-filter type sets (spec §5) ============
+        // ============ Enableable-components query-filter type sets ============
         //
         // The enabled-filter set of a view = required + optional components that
         // are IsEnableableV and NOT wrapped in IncludeDisabled. Built directly from
         // the raw query args (for required) and from the already-classified optional
         // tuple. When both sets are empty the view compiles to the pre-existing,
-        // byte-identical iteration loops (invariant 1: zero cost when unused).
+        // byte-identical iteration loops (zero cost when unused).
 
         // Bare (unwrapped) required components that are enableable. A modifier --
         // Optional/Not/Any/OneOf/IncludeDisabled -- is skipped, so IncludeDisabled<T>
@@ -350,7 +350,7 @@ namespace Astra
         template<typename... Args>
         struct AccessWrites { using type = decltype(std::tuple_cat(std::declval<typename ArgAccess<Args>::Write>()...)); };
 
-        // ============ Storage policies (spec 2026-10-01 s6.1) ============
+        // ============ Storage policies ============
         // Compile-time half of the per-argument storage classification. Table vs Sparse
         // is the component TYPE's trait; Universal is a per-registry runtime fact that
         // View resolves against its registry. Only Table-trait members can ever be in an
@@ -428,7 +428,7 @@ namespace Astra
         static_assert(Component<T>, "With can only be used with valid components");
     };
 
-    // Change-detection filters (spec 2026-09-10 §3.4). Match-only like With<T>: T must
+    // Change-detection filters. Match-only like With<T>: T must
     // be present, T is NOT yielded, zero ViewAccess footprint. A chunk passes iff T's
     // column version is newer than the querying tick ("since"); for a change-tracked T
     // (AstraChangeTracked) the per-entity ticks are then scanned too. Iteration-only
@@ -452,7 +452,7 @@ namespace Astra
     // filtering. `CreateView<IncludeDisabled<T>>` matches (and hands the callback)
     // every entity that has T, disabled ones included -- the DOTS "include
     // disabled" query. T is still required for matching; it is only removed from
-    // the per-view enabled-filter set (spec §5).
+    // the per-view enabled-filter set.
     template<typename T>
     struct IncludeDisabled
     {
@@ -477,7 +477,7 @@ namespace Astra
     };
 
     /**
-     * Mutable handle to a change-TRACKED component (spec 2026-09-10 §3.3). Handed out
+     * Mutable handle to a change-TRACKED component. Handed out
      * by views in place of `T&` when T is requested non-const and IsChangeTrackedV<T>.
      * Any mutable access marks the entity's `changed` tick with the current run's tick
      * (one store); Read() never marks. The implicit `T&` conversion keeps existing
@@ -508,7 +508,7 @@ namespace Astra
         ASTRA_FORCEINLINE T* operator->() noexcept            { m_ticks->changed = m_now; return m_value; }
         ASTRA_NODISCARD ASTRA_FORCEINLINE const T& Read() const noexcept { return *m_value; }
 
-        // Compare-then-store opt-in (spec §2.4): stores + marks ONLY when v != current.
+        // Compare-then-store opt-in: stores + marks ONLY when v != current.
         bool SetIfNeq(const T& v) requires std::equality_comparable<T>
         {
             if (*m_value == v) return false;
@@ -575,7 +575,7 @@ namespace Astra
                  | MakeMaskFromTuple<typename Classifier::AddedComponents>();
         }
 
-        // Storage policies (spec 2026-10-01 s6.1): the archetype-mask candidates. A
+        // Storage policies: the archetype-mask candidates. A
         // Sparse-TRAIT member is never in an archetype mask, so it is left out here;
         // View additionally removes the members its registry declares Universal.
         static ComponentMask GetTableRequiredMask()
@@ -639,9 +639,9 @@ namespace Astra
         }
         
         // Check if archetype matches this query, by the archetype MASK alone. Table-only:
-        // a Sparse or Universal member is in no archetype mask (spec 2026-10-01 s3.1), so a
+        // a Sparse or Universal member is in no archetype mask, so a
         // query naming one would reject every archetype here. Views match through
-        // View::MatchesArchetype, which takes those members out of the masks (s6.1).
+        // View::MatchesArchetype, which takes those members out of the masks.
         static bool Matches(const ComponentMask& archetypeMask)
         {
             // Must have all required AND all With AND all Changed/Added components

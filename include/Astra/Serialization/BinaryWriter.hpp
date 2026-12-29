@@ -296,7 +296,7 @@ namespace Astra
 
             // A type may be BOTH trivially copyable AND define a Serialize hook;
             // scalar dispatch prefers the hook, so the bulk memcpy would silently
-            // bypass it. Only take the bulk path when no hook exists (IM-8).
+            // bypass it. Only take the bulk path when no hook exists.
             if constexpr (std::is_trivially_copyable_v<T> && !HasSerializeMethod<T, BinaryWriter>)
             {
                 // Write all at once for POD types
@@ -320,7 +320,7 @@ namespace Astra
         BinaryWriter& operator()(const std::array<T, N>& arr)
         {
             // See the vector overload: a hook-bearing trivially-copyable T must
-            // route element-wise so its Serialize hook is not bypassed (IM-8).
+            // route element-wise so its Serialize hook is not bypassed.
             if constexpr (std::is_trivially_copyable_v<T> && !HasSerializeMethod<T, BinaryWriter>)
             {
                 // Write all at once for POD types
@@ -399,7 +399,7 @@ namespace Astra
             (*this)(size);
             // unordered_map iterates in hash-bucket order, which is unspecified and
             // varies with insertion history / load factor / stdlib -> non-deterministic
-            // bytes and checksum. Emit in a canonical key-sorted order (IM-10).
+            // bytes and checksum. Emit in a canonical key-sorted order.
             std::vector<const std::pair<const K, V>*> entries;
             entries.reserve(map.size());
             for (const auto& entry : map)
@@ -442,7 +442,7 @@ namespace Astra
             uint64_t size = set.size();
             (*this)(size);
             // See the unordered_map overload: bucket order is non-deterministic, so
-            // emit in a canonical value-sorted order for stable bytes/checksum (IM-10).
+            // emit in a canonical value-sorted order for stable bytes/checksum.
             std::vector<const T*> items;
             items.reserve(set.size());
             for (const auto& item : set)

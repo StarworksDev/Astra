@@ -12,8 +12,8 @@
 
 namespace Astra
 {
-    // RAII owner of a module's component registrations (spec 2026-08-09;
-    // meta lifetime per spec 2026-09-09). Open() captures the EXPLICITLY
+    // RAII owner of a module's component registrations (meta lifetime
+    // follows module residency). Open() captures the EXPLICITLY
     // INSTALLED TypeContext and this module's identity -- all ids and metas
     // route through the captured context, never ambient per-module state.
     // Register<Ts...>() must be instantiated in the module whose code the
@@ -44,7 +44,6 @@ namespace Astra
     // Several registries per context are supported: each registration holds
     // its own ref on the type's meta binder, and a meta is erased only when
     // no registry, no handle, and no resident module holds it any more
-    // (spec 2026-09-09 §3.3).
     class ComponentModule
     {
     public:
@@ -183,7 +182,7 @@ namespace Astra
                 // swaps content to `fresh` when this module's binder is top,
                 // and leaves content alone when another module is above us.
                 // Either way the returned pointer is the address the descriptor
-                // must cache (spec 2026-09-09 §3.5 flow 3).
+                // must cache.
                 const BindResult bound = m_context->Meta().Bind(TypeID<T>::Hash(), m_identity, thunk, &fresh);
                 if (bound.outcome == BindOutcome::Refused)
                 {
@@ -287,8 +286,7 @@ namespace Astra
     // the meta to whichever module survives on top. If this module still
     // holds refs from another registry, its binder stays and nothing
     // rebinds; if its last ref goes, the stack rebinds to the survivor or --
-    // when nothing else holds the type -- erases the meta (spec 2026-09-09
-    // §3.5 flow 4).
+    // when nothing else holds the type -- erases the meta.
     inline void ComponentModule::Reset()
     {
         if (*this)

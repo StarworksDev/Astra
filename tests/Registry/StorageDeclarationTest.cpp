@@ -235,6 +235,37 @@ TEST(ComponentStorage, SparseSlotCapRefusesBeyondMaxSparseComponents)
     EXPECT_EQ(storage.AcquireSparseSlot(5), 5);                   // existing assignments still answer
 }
 
+namespace
+{
+    struct ErrorCount { int errors = 0; };
+    void CountErrorsSink(const Astra::LogRecord& r, void* user) noexcept
+    {
+        if (r.level == Astra::LogLevel::Error)
+            ++static_cast<ErrorCount*>(user)->errors;
+    }
+}
+
+TEST(ComponentStorage, SparseSlotRefusalLogsOneErrorPerIdNotPerCall)
+{
+    auto creg = std::make_shared<Astra::ComponentRegistry>();
+    Astra::ComponentStorage storage(creg, {});
+    for (size_t i = 0; i < Astra::MAX_SPARSE_COMPONENTS; ++i)
+        ASSERT_EQ(storage.AcquireSparseSlot(static_cast<Astra::ComponentID>(i)), static_cast<int>(i));
+
+    const auto a = static_cast<Astra::ComponentID>(Astra::MAX_SPARSE_COMPONENTS);
+    const auto b = static_cast<Astra::ComponentID>(Astra::MAX_SPARSE_COMPONENTS + 1);
+    int asserts = 0;
+    ErrorCount cap;
+    Astra::Testing::ScopedAssertHandler guard(&CountingContinue, &asserts);
+    Astra::Testing::ScopedLogSink sink(&CountErrorsSink, &cap);
+    for (int i = 0; i < 1000; ++i)
+        EXPECT_EQ(storage.AcquireSparseSlot(a), -1);
+    EXPECT_EQ(cap.errors, 1);                                     // many refusals of one id: one error
+    for (int i = 0; i < 1000; ++i)
+        EXPECT_EQ(storage.AcquireSparseSlot(b), -1);
+    EXPECT_EQ(cap.errors, 2);                                     // a different id logs its own
+}
+
 // ---------------- Registry::Config::AddUniversal + Registry ownership (spec s3.2, s4) ----------------
 
 TEST(StorageConfig, AddUniversalRecordsTheSpecAndChains)

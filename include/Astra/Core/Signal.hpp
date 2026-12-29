@@ -125,9 +125,8 @@ namespace Astra
             void* component;
         };
 
-        // Enableable-components signal pair (spec 2026-07-25 §2). Gated OFF by
-        // default like every other signal; no emission wired up yet -- Task 1
-        // is groundwork only (enum bits + Events structs).
+        // Enableable-components signal pair. Gated OFF by
+        // default like every other signal; dispatch is in the table below.
         struct ComponentEnabled
         {
             static constexpr Signal flag = Signal::ComponentEnabled;
@@ -299,9 +298,8 @@ namespace Astra
         {
             // ComponentEnabled/ComponentDisabled appended at the END so every existing
             // slot index is unchanged. The order here MUST stay in lockstep with the
-            // m_handlers tuple below (IndexOf<E> indexes it). Task 1 declared the Events
-            // structs + enum bits but did not wire dispatch; Task 2 completes it so the
-            // enableable signal pair can actually Emit (spec §8 / invariant 6).
+            // m_handlers tuple below (IndexOf<E> indexes it). The enableable
+            // signal pair is dispatched like any other signal.
             return Detail::EventIndex<E,
                 Events::EntityCreated,
                 Events::EntityDestroyed,

@@ -13,7 +13,7 @@ namespace Astra
     /**
      * Block source for CommandByteBuffer's stable segmented storage (one per
      * Registry). Hands out raw byte blocks that NEVER move until released --
-     * the property the Commands C1 fix rests on.
+     * the property pointer-stable command storage rests on.
      *
      * Threading: Acquire/Release serialize on m_mutex (per-worker
      * CommandBuffers may grow concurrently during parallel recording). The

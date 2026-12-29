@@ -15,11 +15,11 @@
 
 namespace Astra::StorageFormat
 {
-    // Format v6 ComponentStorage block (spec 2026-10-01 s8.2).
+    // Format v6 ComponentStorage block.
     inline constexpr uint8_t KIND_SPARSE    = 1;
     inline constexpr uint8_t KIND_UNIVERSAL = 2;
 
-    // The flags byte records what the archive CARRIES (the IM-9 rule), so a reader
+    // The flags byte records what the archive CARRIES, so a reader
     // never infers stream layout from its own build's descriptor.
     inline constexpr uint8_t FLAG_HAS_DISABLED = 0x01;   // a disabled bitmap follows the values
     inline constexpr uint8_t FLAG_HAS_VALUES   = 0x02;   // per-element serializeVersioned values (absent for tags)
@@ -80,12 +80,12 @@ namespace Astra::StorageFormat
     }
 
     // The shared "values, then the disabled bitmap" body of every reader that loads an
-    // element run into a store (spec s8.2/s8.3): the v6 block reader and the diverted
+    // element run into a store: the v6 block reader and the diverted
     // Table-in-archive column. `acquire(i)` returns the constructed element to
     // deserialize over for the i-th entity (a sentinel for a tag; nullptr refuses) and
     // is called for every element, values or not; `setDisabled(i)` runs for each set bit
-    // iff the loading type is enableable (otherwise the bitmap is validated and dropped,
-    // IM-9). `hasValues`/`hasDisabled` are what the ARCHIVE carries, never this build's
+    // iff the loading type is enableable (otherwise the bitmap is validated and dropped).
+    // `hasValues`/`hasDisabled` are what the ARCHIVE carries, never this build's
     // descriptor: values this build's type cannot decode (a tag here) are refused.
     template<typename Acquire, typename SetDisabled>
     ASTRA_NODISCARD bool ReadElementRun(BinaryReader& r, size_t count, const ComponentDescriptor& desc,
@@ -117,7 +117,7 @@ namespace Astra::StorageFormat
 
 namespace Astra
 {
-    // Load-time diversion seam (spec s8.3). Archetype::Deserialize meets columns of
+    // Load-time diversion seam. Archetype::Deserialize meets columns of
     // components the LOADING registry does not keep in tables and hands their
     // values to ComponentStorage through these callbacks (Archetype cannot see
     // Registry or ComponentStorage). Null hooks mean no diversion: every caller
@@ -134,7 +134,7 @@ namespace Astra
         ASTRA_NODISCARD bool IsDiverted(ComponentID id) const { return isDiverted && isDiverted(ctx, id); }
     };
 
-    // s8.3 bullet 2: values archived Sparse/Universal for a component the loading
+    // Values archived Sparse/Universal for a component the loading
     // registry keeps in tables. Elements are default-constructed in an aligned
     // buffer, deserialized over, and later moved into their destination columns by
     // ArchetypeManager::ApplyMigratedTableComponents. Whatever is not moved out is

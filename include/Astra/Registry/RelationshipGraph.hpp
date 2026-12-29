@@ -165,7 +165,7 @@ namespace Astra
         // SetParent's `index` sentinel: append (and, for the current parent, "no move").
         static constexpr std::size_t npos = static_cast<std::size_t>(-1);
 
-        // Ordered children (Astra "now" batch, 2026-09-30). `index` is a
+        // Ordered children. `index` is a
         // position in the parent's child list AFTER `child` is removed from it,
         // clamped to that list's size. npos appends.
         //   - same parent + npos: a no-op -> false, with no version bump (the
@@ -795,7 +795,7 @@ namespace Astra
         // Returns a value snapshot copied under m_cacheMutex, never a reference into
         // the live cache map: the caches live in a non-pointer-stable FlatMap, so a
         // concurrent caller that inserts a new entry can rehash and dangle any
-        // reference that escaped the lock (IM-5). Copying the TraversalCache (and its
+        // reference that escaped the lock. Copying the TraversalCache (and its
         // owned entries vector) under the lock keeps the returned snapshot immune.
         TraversalCache GetDescendantsCached(Entity root) const
         {
@@ -826,7 +826,7 @@ namespace Astra
 
         // Get cached ancestors for an entity.
         // Returns a value snapshot copied under m_cacheMutex - see
-        // GetDescendantsCached for why a reference must never escape the lock (IM-5).
+        // GetDescendantsCached for why a reference must never escape the lock.
         TraversalCache GetAncestorsCached(Entity entity) const
         {
             uint32_t currentVersion = m_structureVersion.load(std::memory_order_acquire);

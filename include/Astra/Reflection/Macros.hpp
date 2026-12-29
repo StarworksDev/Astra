@@ -201,7 +201,7 @@ namespace Astra
      * Use this for types where macros are inconvenient (e.g., templates).
      * Retains the builder as this module's rebuild factory and installs a
      * baseline binder under this module's identity, exactly like the
-     * ASTRA_REFLECT_TYPE static path (spec 2026-09-09 §3.5 flow 1).
+     * ASTRA_REFLECT_TYPE static path.
      *
      * @tparam T The type to register
      * @param builderFunc Function that configures the TypeMetaBuilder

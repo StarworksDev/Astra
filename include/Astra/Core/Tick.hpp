@@ -9,7 +9,7 @@
 namespace Astra
 {
     /**
-     * Change-detection time (spec 2026-09-10 §3.1). A Tick is a process-relative,
+     * Change-detection time. A Tick is a process-relative,
      * monotonically increasing counter owned by the Registry's ArchetypeManager
      * and advanced once per system group by the scheduler (or by hand via
      * Registry::AdvanceTick for unscheduled use). Tick 0 means "never": a fresh
@@ -29,7 +29,7 @@ namespace Astra
     }
 
     /**
-     * Shared-location tick accesses for the PARALLEL view drivers (RULINGS Task 28).
+     * Shared-location tick accesses for the PARALLEL view drivers.
      * A location several workers can reach in one walk (the untracked-Sparse coarse
      * version slot, a chunk's column version written from a dense non-chunk-partitioned
      * range, a Universal page version) is written with StoreTickRelaxed and read with
@@ -62,7 +62,7 @@ namespace Astra
     }
 
     /**
-     * Per-entity ticks for a change-tracked column (spec §3.2, opt-in tier):
+     * Per-entity ticks for a change-tracked column (opt-in tier):
      * `added` = the tick the component was added to this entity, `changed` = the
      * tick of the last mark. 8 bytes per entity per tracked column, carved into
      * the chunk arena beside the enableable disabled words.

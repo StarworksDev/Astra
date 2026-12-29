@@ -1,6 +1,6 @@
 #pragma once
 
-// Read-only Registry introspection facade (AstraStudio MVP, spec 2026-07-27).
+// Read-only Registry introspection facade (AstraStudio MVP).
 // Opt-in: NOT included by Astra.hpp. Snapshots internals into POD structs so
 // tools never hold pointers into live engine state. This header is the single
 // sanctioned place that walks ArchetypeManager/Archetype/ColumnMeta for
@@ -35,7 +35,7 @@ namespace Astra::Debug
         uint32_t disabledCount = 0;
     };
 
-    // One sparse presence block of one chunk (spec 2026-10-01 s5.1). Side allocation
+    // One sparse presence block of one chunk. Side allocation
     // from the chunk pool's word freelist -- NOT part of the chunk arena (chunkBytes).
     struct SparseBlockInfo
     {
@@ -73,7 +73,7 @@ namespace Astra::Debug
         size_t bytesReserved = 0;            // true arena footprint: sum of chunkBytes
     };
 
-    // One component's storage, as the Studio storage panel shows it (s9.4). Table entries
+    // One component's storage, as the Studio storage panel shows it. Table entries
     // are listed when the component is held or churned; Sparse/Universal ones always.
     struct StoreInfo
     {
@@ -89,8 +89,8 @@ namespace Astra::Debug
         size_t archetypeCount = 0;               // Table: archetypes whose mask holds it
         size_t pairedArchetypeCount = 0;         // Table: archetypes whose mask-minus-it also exists
         size_t presenceBlockCount = 0;           // chunks with a SparseBlock for sparseSlot
-        size_t presenceBitsSet = 0;              // sum of presentCount (== population for Sparse: P1)
-        size_t disabledCount = 0;                // Sparse/Universal: sum of the disabled mirror (P3)
+        size_t presenceBitsSet = 0;              // sum of presentCount (== population for Sparse)
+        size_t disabledCount = 0;                // Sparse/Universal: sum of the disabled mirror
         uint64_t adds = 0;                       // ChurnTracker counts (0 without a tracker)
         uint64_t removes = 0;
         bool looksSparseShaped = false;          // ADVISORY only; nothing is promoted automatically
@@ -160,7 +160,7 @@ namespace Astra::Debug
         std::size_t m_removedId = 0;
     };
 
-    // Advisory thresholds (s9.4). Heuristics, deliberately conservative.
+    // Advisory thresholds. Heuristics, deliberately conservative.
     inline constexpr uint64_t kAdvisoryMinRemoves = 64;          // toggled: at least this many removes...
     inline constexpr size_t kAdvisoryMinPairedArchetypes = 4;    // rare: splits at least this many archetypes...
     inline constexpr size_t kAdvisoryRareDivisor = 10;           // ...while held by < 1/10 of live entities
@@ -191,7 +191,7 @@ namespace Astra::Debug
     // never to entity count; per-entity copies live in CaptureChunkDetail
     // (selected chunk only). Read-only: it never creates a store, a column or a
     // sparse slot (FindSparse/FindUniversal only), so a suspended Universal (module
-    // unloaded, spec s4.4) is reported as declared-Universal with no column.
+    // unloaded) is reported as declared-Universal with no column.
     inline void Capture(Registry& registry, InspectorSnapshot& out, const ChurnTracker* churn = nullptr)
     {
         out.registry = RegistrySnapshot{};
@@ -227,7 +227,7 @@ namespace Astra::Debug
             {
                 if (!mask.Test(bit))
                     continue;
-                // Each mask bit is a Table component (Sparse and Universal never enter masks, s3.1).
+                // Each mask bit is a Table component (Sparse and Universal never enter masks).
                 tablePopulation[bit] += archetype->GetEntityCount();
                 ++tableArchetypes[bit];
                 ComponentMask without = mask;
@@ -313,7 +313,7 @@ namespace Astra::Debug
                 }
                 ch.slackBytes = ch.chunkBytes - cursor;
 
-                // Sparse presence blocks (s5.1): side allocations, reported separately.
+                // Sparse presence blocks: side allocations, reported separately.
                 const size_t blockWordBytes = ((ch.capacity + 63) / 64) * 8;
                 for (const ArchetypeChunk::SparseBlock& block : chunk->GetSparseBlocks())   // sorted by slot
                 {
@@ -348,8 +348,8 @@ namespace Astra::Debug
         }
         out.registry.archetypeCount = out.archetypes.size();
 
-        // ---- Per-component storage (s9.4) ------------------------------------------
-        // Visited in place, ascending id: no per-frame descriptor copy (final review M6).
+        // ---- Per-component storage ------------------------------------------
+        // Visited in place, ascending id: no per-frame descriptor copy.
         components->ForEachComponent([&](ComponentID, const ComponentDescriptor& d)
         {
             if (d.id >= MAX_COMPONENTS)

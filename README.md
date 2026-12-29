@@ -4,9 +4,9 @@ A high-performance, archetype-based Entity Component System (ECS) library for mo
 
 ## Features
 
-- **Archetype-based storage** - Entities with identical component sets grouped in contiguous 16KB chunks
+- **Archetype-based storage** - Entities with identical component sets grouped in contiguous chunks that grow with the archetype (4 KB to 512 KB, exact capacity)
 - **Storage policies** - Per-component Table / Sparse / Universal layouts behind one API: Sparse components never fragment archetypes, Universal ones never move
-- **SIMD acceleration** - Hardware-optimized operations (SSE2/SSE4.2/AVX2/NEON)
+- **SIMD acceleration** - SSE2 baseline on x86-64, with SSE4.2/AVX/AVX2 and NEON paths where the compiler enables them (see "SIMD Configuration")
 - **Relationship graphs** - Hierarchical parent-child and bidirectional entity links
 - **Advanced queries** - Compile-time optimized queries with Optional, Not, Any, OneOf modifiers
 - **Memory optimized** - Custom chunk allocator with huge page support (2MB pages)
@@ -54,22 +54,28 @@ int main() {
 
 ### Requirements
 
-- C++20 compatible compiler:
-  - MSVC 2022+ (Windows)
-  - GCC 11+ (Linux)
-  - Clang 13+ (macOS/Linux)
+- C++20 compatible compiler. The floor is GCC 14; the other compilers are
+  supported as CI tests them:
+  - GCC 14 (Linux)
+  - Clang 19 (Linux) and Apple clang (macOS, Xcode 16.4)
+  - MSVC from Visual Studio 2026 (Windows)
 - Premake 5.0.0-beta6 or newer
 
 ### Build Instructions
 
 #### Windows (Visual Studio)
 ```bash
-# Generate Visual Studio 2022 (or later) solution
+# Visual Studio 2026: generate Astra.slnx
+premake5 vs2026
+
+# Visual Studio 2022: generate Astra.sln
 scripts/generate_vs2022.bat
 
-# Open generated solution
-Astra.sln
+# Or let the script pick the action from the installed Visual Studio and build
+scripts/build.ps1
 ```
+
+Open `Astra.slnx` (VS 2026) or `Astra.sln` (VS 2022).
 
 CI downloads premake 5.0.0-beta6 automatically. For local builds the premake5
 binary must be on PATH or the scripts directory.
@@ -84,17 +90,22 @@ binary must be on PATH or the scripts directory.
 
 ### Archetype-Based Storage
 
-Astra groups entities with identical component sets into "archetypes", storing components in Structure-of-Arrays format within 16KB memory chunks:
+Astra groups entities with identical component sets into "archetypes", storing components in Structure-of-Arrays format within memory chunks:
 
 ```
 Archetype [Position, Velocity]:
-  Chunk 0 (16KB):
+  Chunk 0:
     [Position][Position][Position]... (contiguous array)
     [Velocity][Velocity][Velocity]... (contiguous array)
     [Entity][Entity][Entity]...       (entity IDs)
-  Chunk 1 (16KB):
+  Chunk 1:
     ... more entities ...
 ```
+
+Chunks are variable-sized. Each new chunk is sized from the archetype's current
+data footprint (about half of it by default), clamped to 4 KB-512 KB, so a small
+archetype costs 4 KB and a large one uses large chunks. A chunk holds exactly as
+many entities as fit; capacity is not rounded to a power of two.
 
 This design ensures:
 - **Cache locality** - Components accessed together are stored together
@@ -142,7 +153,7 @@ registry.RemoveComponent<Identity>(e);                 // refused: ASTRA_ASSERT 
 Rules:
 - **Universality is per registry.** A registry that does not declare `T` universal uses `T`'s trait. Registries that share one `ComponentRegistry` do not affect each other.
 - **Keep Universal types engine-resident.** If the module that registered a Universal type unloads, the registry drops its column and "always present" is suspended for that type: no entity holds it until the type is registered again, and the next create then rebuilds the column for every live entity (default + `init`). Declare universals for types your engine or host owns, not for types a plugin can unload.
-- **Sparse slots.** A registry holds at most `ASTRA_MAX_SPARSE_COMPONENTS` (default 32) Sparse components. Past the cap, Debug asserts. In Release an add (`AddComponent`, `EmplaceComponent`, `AddComponentByID`) is refused and returns `false`, but a create (`CreateEntity<...>`, `CreateEntityWith`, `CreateEntities*`) has no way to report it: the entity is created and the Sparse member past the cap is dropped.
+- **Sparse slots.** A registry holds at most `ASTRA_MAX_SPARSE_COMPONENTS` (default 32) Sparse components. Past the cap, Debug asserts and Release logs an error. In Release an add (`AddComponent`, `EmplaceComponent`, `AddComponentByID`) is refused and returns `false`, but a create (`CreateEntity<...>`, `CreateEntityWith`, `CreateEntities*`) has no way to report it: the entity is created and the Sparse member past the cap is dropped.
 - **The Debug iteration guard sees every Sparse membership change.** Inside a `ForEach`, adding or removing ANY Sparse component (even one the view does not name), or destroying an entity that holds one, trips the structural-mutation assert after the walk, exactly like a Table change that creates a new archetype. A Table add that moves a bystander into an archetype that already exists does not trip it. Defer such changes into a `CommandBuffer`.
 - **Tags.** Every tag may be enableable. Enableable Table tags use a bit-only column (a non-enableable tag still has no column); Sparse tags keep the bit in the store.
 - **Adding a present component** is a no-op, for every layout, and no signal fires. The typed `AddComponent`/`EmplaceComponent` return `true`; the by-id form (`AddComponentByID`) returns `false`. A Universal component is always present, so adding one is always this no-op.
@@ -554,8 +565,11 @@ Configure memory allocation via `ArchetypeChunkPool::Config`:
 
 ```cpp
 Astra::Registry::Config config;
-config.chunkPoolConfig.chunkSize     = 16384;  // bytes per chunk (default 16KB)
-config.chunkPoolConfig.chunksPerBlock = 128;   // chunks per allocator block
+config.chunkPoolConfig.minChunkBytes = 4096;   // smallest chunk (first chunk of an archetype)
+config.chunkPoolConfig.maxChunkBytes = 524288; // largest chunk (grow-as-populate ceiling, max 1MB)
+config.chunkPoolConfig.growDivisor   = 2;      // new chunk ~ archetype bytes / growDivisor
+config.chunkPoolConfig.chunkSize     = 16384;  // legacy fixed size; only sizes allocator arenas (chunksPerBlock x chunkSize)
+config.chunkPoolConfig.chunksPerBlock = 128;   // arena size, in chunkSize units
 config.chunkPoolConfig.maxChunks     = 4096;   // hard cap
 config.chunkPoolConfig.initialBlocks = 0;      // pre-warm blocks at startup
 config.chunkPoolConfig.useHugePages  = true;   // 2MB huge pages when available
@@ -620,10 +634,44 @@ under the loader lock during unload.
 
 ### SIMD Configuration
 
-Astra automatically detects and uses available SIMD instructions:
+Astra selects SIMD paths from the compiler's predefined macros:
 
-- **x86/x64**: SSE2 (required), SSE4.2, AVX2
+- **x86/x64**: SSE2 is the baseline (always on for x64). SSE4.2, AVX and AVX2 paths
+  are compiled in only when the compiler defines `__SSE4_2__`, `__AVX__` and
+  `__AVX2__` (e.g. `-msse4.2`, `-mavx`, `-mavx2`).
+- **MSVC** predefines none of the SSE macros, even under `/arch:AVX`. Pass
+  `/D__SSE2__ /D__SSE4_2__` alongside `/arch:AVX` (the repo's premake does) to get the
+  SSE4.2 paths.
 - **ARM**: NEON
+
+### Debug-only iteration guard
+
+After a `ForEach` walk, Debug builds (`ASTRA_BUILD_DEBUG`) assert that the body made
+no structural change. The check compares two counters: the archetype counter, which
+moves only when an archetype is created or removed, and the Sparse membership
+counter. So it trips on a change that creates a new archetype, or that adds or
+removes a Sparse component (or destroys an entity holding one). It does not trip on
+a destroy of a Table-only entity, or on an add that moves an entity into an
+archetype that already exists. It is a diagnostic, not a safety net: Release and
+Dist make no check at all, and a structural change during iteration is unsupported in
+every configuration. Defer such changes into a `CommandBuffer`.
+
+### Precompiled header
+
+Astra is header-only, and `<Astra/Astra.hpp>` is large. Precompiling it cuts
+compile time for every translation unit that includes it.
+
+```cpp
+// pch.h
+#pragma once
+#include <Astra/Astra.hpp>
+```
+
+- **MSVC**: compile `pch.cpp` (which includes `pch.h`) with `/Ycpch.h`, and the rest
+  with `/Yupch.h /FIpch.h`.
+- **GCC / Clang**: `g++ -std=c++20 -I include -x c++-header pch.h -o pch.h.gch`
+  (clang: `pch.h.pch`), then compile sources with `-include pch.h`. Use the same
+  flags as the sources, including any `-m` and `-D` options.
 
 ## Examples
 

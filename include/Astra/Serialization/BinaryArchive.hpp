@@ -85,7 +85,7 @@ namespace Astra
      * v4: Persists per-chunk disabled-bit state (disabledCount + words) for
      *     each ASTRA_ENABLEABLE column, written immediately after that
      *     column's component array (Archetype::Serialize/Deserialize).
-     *     Non-enableable columns write nothing (zero-cost, invariant 1).
+     *     Non-enableable columns write nothing (zero-cost).
      *     Pre-v4 archives never wrote this section; Deserialize skips reading
      *     it for them, so every enableable component loads enabled (chunks
      *     are already zero-init/all-enabled from construction).
@@ -95,7 +95,7 @@ namespace Astra
      *     compressionMode == None are layout-identical to v4 (inline per-element
      *     columns, uncompressed).
      * v6: ComponentStorage block between the archetype records and the
-     *     relationship graph (storage policies, spec 2026-10-01 s8): one entry
+     *     relationship graph: one entry
      *     per non-empty Sparse set / Universal column, sorted by type hash --
      *     {hash, version, kind, flags, count} then entities (ascending id),
      *     values (per-element serializeVersioned), disabled bitmap; the payload

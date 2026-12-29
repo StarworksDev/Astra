@@ -94,10 +94,10 @@ namespace Astra
             CommitPlacement(entity, archetype, archetype->AddEntityWith(entity, std::forward<Components>(components)...));
         }
 
-        // Spec s7.1, for a creation pack that names a type this registry declares Universal:
+        // For a creation pack that names a type this registry declares Universal:
         // the Table members that are NOT universal choose the archetype, decided at run time
         // (`mask`), and the entity is placed there in ONE placement. No root hop and no
-        // per-member move, so no intermediate archetype is ever created (final review I1).
+        // per-member move, so no intermediate archetype is ever created.
         // The caller has registered every id in `mask`. This form default-constructs every
         // column (the named-only create).
         void AddEntityByMask(Entity entity, const ComponentMask& mask)
@@ -566,14 +566,14 @@ namespace Astra
                 return nullptr;
 
             // Load-bearing guard, not decoration: the old path's safety for
-            // over-ceiling/collision-refused ids (INVALID_COMPONENT, Theme E) came
+            // over-ceiling/collision-refused ids (INVALID_COMPONENT) came
             // from Bitmap::Test's internal range check, which this fast path skips.
             // Without it, idToColumn[id] is an OOB read in Release. Register-only
             // compare -- zero memory traffic. Spec sec 4.4/4.5.
             if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY
                 return nullptr;
 
-            // Defense-in-depth (Lever 1 final-review Minor #1): a record can hold
+            // Defense-in-depth: a record can hold
             // archetype != nullptr with chunk == nullptr only via SetEntityLocation
             // fed a degenerate location -- unreachable today, but the ByID sites
             // all guard, so the typed path matches them rather than null-deref.
@@ -616,12 +616,12 @@ namespace Astra
             }
         }
 
-        // Non-const component access IS a write for change detection (spec §3.3):
+        // Non-const component access IS a write for change detection:
         // stamp T's column in the entity's chunk and, for a change-tracked T, mark
         // the entity's `changed` tick. Same validation and result as GetComponent<T>.
         // Par=true is for parallel workers that may share a chunk (Relations' dense
         // descendant range): the column-version stamp goes through the relaxed shared
-        // store (RULINGS Task 28); the per-entity `changed` tick stays plain.
+        // store; the per-entity `changed` tick stays plain.
         template<Component T, bool Par = false>
         ASTRA_NODISCARD T* GetComponentMut(Entity entity)
         {
@@ -738,7 +738,7 @@ namespace Astra
 
         ArchetypeChunkPool& GetChunkPool() { return m_chunkPool; }
 
-        // Storage policies (spec 2026-10-01 s6): the owning Registry's ComponentStorage,
+        // Storage policies: the owning Registry's ComponentStorage,
         // so View and Relations -- which hold only this manager -- reach sparse sets and
         // universal columns. Non-owning, exactly like m_records: never retain a manager
         // (or a View) past its Registry. Clear() keeps it (the storage is cleared in place).
@@ -765,7 +765,7 @@ namespace Astra
             m_sparseStructuralCounter.fetch_add(1, std::memory_order_release);
         }
 
-        // ---- Change-detection time (spec 2026-09-10 §3.1) ----
+        // ---- Change-detection time ----
         // The one counter every stamp in this registry reads. Advanced by the
         // scheduler between system groups (SystemExecutor::BeginSystemGroup) or by
         // Registry::AdvanceTick for unscheduled use; NEVER advanced concurrently
@@ -780,7 +780,7 @@ namespace Astra
         }
 
         // Address of the change-detection counter, for stores that stamp outside a chunk
-        // (ComponentStorage, spec 2026-10-01 s4). Stable for this manager's lifetime; a
+        // (ComponentStorage). Stable for this manager's lifetime; a
         // Load builds a new manager, so the registry re-points its stores (LoadInternal).
         ASTRA_NODISCARD const Tick* TickSource() const noexcept { return &m_tick; }
 
@@ -1106,7 +1106,7 @@ namespace Astra
             // so the duplicate check below (and later empty-mask lookups) see it.
             if (firstArchetypeIndex == 1 && m_rootArchetype)
                 m_archetypeMap[m_rootArchetype->GetMask()] = m_rootArchetype;
-            std::vector<Archetype*> duplicates;   // s8.3 collapsed masks, merged below
+            std::vector<Archetype*> duplicates;   // collapsed masks, merged below
             for (uint32_t i = firstArchetypeIndex; i < archetypeCount; ++i)
             {
                 // The on-disk archetype index isn't otherwise used by this loop
@@ -1128,7 +1128,7 @@ namespace Astra
                 // Read entity count for validation
                 uint64_t entityCount;
                 reader(entityCount);
-                // S1 (2026-09-11): this count was read and discarded. It must agree
+                // This count was read and discarded. It must agree
                 // with the archetype just rebuilt (whose own count is now the chunk
                 // sum, verified in Archetype::Deserialize); refuse the load otherwise.
                 if (reader.HasError() || entityCount != archetype->GetEntityCount()) ASTRA_UNLIKELY
@@ -1149,7 +1149,7 @@ namespace Astra
                     // Add to storage
                     ArchetypeEntry entry;
                     entry.archetype = std::move(archetype);
-                    // s8.3: diverting a column out of an archived archetype can make
+                    // Diverting a column out of an archived archetype can make
                     // its mask equal an earlier one's (or the root's). The map keeps
                     // the first; the duplicate is merged into it once every record
                     // is located (below).
@@ -1196,7 +1196,7 @@ namespace Astra
                 // GetSegment bounds-checks segIdx against the existing segment index
                 // (EntityTable.hpp:577) -- so a crafted huge id (the 64-bit unbounded-resize
                 // DoS) and a mapping to a dead/never-restored entity both fail the load
-                // instead of allocating or silently corrupting (2026-07-27 review P0).
+                // instead of allocating or silently corrupting.
                 EntityRecord* rec = m_records->GetRecord(entity.GetID());
                 if (!rec || rec->version == 0 || rec->version != entity.GetVersion())
                     return false;
@@ -1208,7 +1208,7 @@ namespace Astra
             return duplicates.empty() || MergeDuplicateArchetypes(duplicates);
         }
 
-        // Load-only (spec s8.3 bullet 2): moves values archived Sparse/Universal into
+        // Load-only: moves values archived Sparse/Universal into
         // the Table columns this registry uses for them. Entities are grouped by
         // (source archetype, set of staged components); each group makes ONE batched
         // move per (source, destination) pair into source-mask | staged-mask, so no
@@ -1405,8 +1405,8 @@ namespace Astra
             return ptr;
         }
 
-        // Find-or-create for an arbitrary mask (load-time staging, s8.3). Creates no
-        // edges; the single-component edge paths stay untouched (S4).
+        // Find-or-create for an arbitrary mask (load-time staging). Creates no
+        // edges; the single-component edge paths stay untouched.
         Archetype* GetOrCreateArchetypeByMask(const ComponentMask& mask)
         {
             auto it = m_archetypeMap.Find(mask);
@@ -1572,14 +1572,14 @@ namespace Astra
                         const ComponentDescriptor& desc = *dm.columns[c].descriptor;
                         if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dm.columns[c].stride);
                         else                            desc.MoveConstruct(dstPtr, srcPtr);
-                        // Disabled-bit carry (Task 2): shared enableable column keeps its
+                        // Disabled-bit carry: shared enableable column keeps its
                         // state across the add transition. dst slot is freshly allocated
                         // (born enabled); the src bit is cleared by the caller's source
                         // swap-remove. The newly ADDED component (id == newComponentId)
                         // takes the born-enabled branch above -- no bit write.
                         if (desc.isEnableable) ASTRA_UNLIKELY
                             dstChunk->SetDisabled(c, dstEntityIdx, srcChunk->IsDisabled(sc, srcEntityIdx));
-                        // Tick carry (Task 6): a shared tracked column keeps the entity's
+                        // Tick carry: a shared tracked column keeps the entity's
                         // own {added, changed}. The newly ADDED component keeps the
                         // InitTicks(Now()) value AllocateEntitySlot gave it.
                         if (desc.isChangeTracked) ASTRA_UNLIKELY
@@ -1588,7 +1588,7 @@ namespace Astra
                 }
             }
 
-            // Sparse presence carry (storage policies, spec s5.3). The added
+            // Sparse presence carry. The added
             // component is a Table column (Sparse adds never move the entity).
             if (srcChunk->HasSparseBlocks()) ASTRA_UNLIKELY
                 dstChunk->CarrySparseBits(*srcChunk, srcEntityIdx, dstEntityIdx);
@@ -1719,7 +1719,7 @@ namespace Astra
             return BatchMoveEntitiesInternal(srcArchetype, dstArchetype, entityBatch, [](Archetype*, const std::vector<EntityLocation>&) { /* No component operation needed for removal */ });
         }
 
-        // Load-only (s8.3): every entity of a duplicate archetype moves, in ONE
+        // Load-only: every entity of a duplicate archetype moves, in ONE
         // batched move, into the mapped archetype with the same mask (all columns
         // shared: values, disabled bits and ticks carry), then the drained
         // duplicate is dropped. Records are already located, and
@@ -1838,12 +1838,12 @@ namespace Astra
                         const ComponentDescriptor& desc = *dm.columns[c].descriptor;
                         if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dm.columns[c].stride);
                         else                            desc.MoveConstruct(dstPtr, srcPtr);
-                        // Disabled-bit carry (Task 2): mirror MoveAndAdd -- a shared
+                        // Disabled-bit carry: mirror MoveAndAdd -- a shared
                         // enableable column keeps its state; the added component (handled
                         // in the id == newComponentId branch above) is born enabled.
                         if (desc.isEnableable) ASTRA_UNLIKELY
                             dstChunk->SetDisabled(c, dstEntityIdx, srcChunk->IsDisabled(sc, srcEntityIdx));
-                        // Tick carry (Task 6): mirror MoveAndAdd -- shared tracked column
+                        // Tick carry: mirror MoveAndAdd -- shared tracked column
                         // keeps its ticks; the added component keeps AllocateEntitySlot's Now().
                         if (desc.isChangeTracked) ASTRA_UNLIKELY
                             dstChunk->CopyTicks(c, dstEntityIdx, *srcChunk, sc, srcEntityIdx);
@@ -1851,14 +1851,14 @@ namespace Astra
                 }
             }
 
-            // Sparse presence carry (storage policies, spec s5.3). The added
+            // Sparse presence carry. The added
             // component is a Table column (Sparse adds never move the entity).
             if (srcChunk->HasSparseBlocks()) ASTRA_UNLIKELY
                 dstChunk->CarrySparseBits(*srcChunk, srcEntityIdx, dstEntityIdx);
         }
 
         // The ONLY sanctioned writers of a record's storage fields (archetype/chunk/
-        // location). NEVER touch rec->version (EntityManager owns it). Spec 4.3.
+        // location). NEVER touch rec->version (EntityManager owns it).
         static void SetRecordLocation(EntityRecord* rec, Archetype* arch,
                                       ArchetypeChunk* chunk, EntityLocation loc) noexcept
         {
@@ -1900,11 +1900,11 @@ namespace Astra
         
         std::atomic<uint32_t> m_structuralChangeCounter{0};  // Fast path check
         std::atomic<uint32_t> m_archetypeRemovalCounter{0};  // Bumped when archetypes are deleted; views must fully re-collect
-        // Storage policies (spec s7.2/s4.3): bumped by every Sparse membership change
+        // Storage policies: bumped by every Sparse membership change
         // (add, remove, destroy-walk erase, Clear). Sparse changes never touch the
         // archetype set, so m_structuralChangeCounter stays put (no view-cache
         // invalidation); this separate counter feeds the iteration-safety guard
-        // (Task 25) for views that walk sparse dense arrays.
+        // for views that walk sparse dense arrays.
         std::atomic<uint32_t> m_sparseStructuralCounter{0};
         uint32_t m_generation = 1;  // Generation counter for new archetypes
         Tick m_tick = 1;   // change-detection time; see CurrentTick()

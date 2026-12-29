@@ -11,13 +11,13 @@
 #include <vector>
 
 #include "../Archetype/Archetype.hpp"  // For MakeComponentMask
-#include "../Commands/CommandBuffer.hpp"  // ParallelCommandBuffer (Task 2: owned command sink)
+#include "../Commands/CommandBuffer.hpp"  // ParallelCommandBuffer (owned command sink)
 #include "../Component/Component.hpp"
 #include "../Core/Base.hpp"
 #include "../Core/Delegate.hpp"
 #include "../Core/Log.hpp"
 #include "../Core/Result.hpp"
-#include "../Core/Tick.hpp"  // Tick / IsNewer (Ruling H lastRun staleness check in Execute)
+#include "../Core/Tick.hpp"  // Tick / IsNewer (lastRun staleness check in Execute)
 #include "../Core/TypeID.hpp"
 #include "../Registry/Registry.hpp"
 #include "System.hpp"
@@ -99,8 +99,8 @@ namespace Astra
         // must not race Execute. The counter exists to (a) make the one
         // practical mistake safe (a system, on a worker, calling Remove/Add
         // mid-frame no-ops) and (b) stay truthful under reentrant Execute.
-        // A deferred-command flush happens at EVERY SyncPoint segment boundary
-        // (Phase E); depth returning to zero is only the LAST such flush point.
+        // A deferred-command flush happens at EVERY SyncPoint segment boundary;
+        // depth returning to zero is only the LAST such flush point.
         class ExecutionGuard
         {
         public:
@@ -126,7 +126,7 @@ namespace Astra
 
         // Class-typed registration for a void(Registry&) system. A type that
         // ALSO offers operator()(SystemContext&) is routed to the ContextSystem
-        // overload below instead (spec 2026-09-10 §2.6: the SystemContext&
+        // overload below instead (the SystemContext&
         // signature is preferred, since only it carries change-detection ticks),
         // hence the `!ContextSystem<T>` subtraction -- without it a type
         // satisfying both concepts would be an ambiguous call.
@@ -134,7 +134,7 @@ namespace Astra
         requires (!ContextSystem<T>)
         ASTRA_NODISCARD Result<void, SystemError> AddSystem(Args&&... args)
         {
-            // Uniform-graceful misuse policy (decision 2026-07-13): NO
+            // Uniform-graceful misuse policy: NO
             // ASTRA_ASSERT here — the Result channel below IS the contract, so
             // asserting-and-aborting on the same condition would make the error
             // unreachable/untestable in Debug. Return the typed error instead.
@@ -149,7 +149,7 @@ namespace Astra
             if (m_systemIndices.Contains(typeId))
             {
                 // No ASTRA_ASSERT — duplicate registration is a handleable
-                // runtime error (uniform-graceful policy, decision 2026-07-13).
+                // runtime error.
                 return Result<void, SystemError>::Err(SystemError::AlreadyRegistered);
             }
 
@@ -194,7 +194,7 @@ namespace Astra
         // T is always given explicitly (AddSystem<MySystem>(args...)). A type
         // invocable with BOTH Registry& and SystemContext& lands here: the
         // System<T> overload above is constrained `!ContextSystem<T>`, so the
-        // SystemContext& signature always wins (spec 2026-09-10 §2.6) -- it is
+        // SystemContext& signature always wins -- it is
         // the only one that receives LastRun()/ThisRun().
         template<ContextSystem T, typename... Args>
         ASTRA_NODISCARD Result<void, SystemError> AddSystem(Args&&... args)
@@ -262,8 +262,8 @@ namespace Astra
 
         // Param-function system: a lambda/functor whose params are
         // View<...>&/Res<T>/ResMut<T>/Commands. Access is derived from the
-        // params (design §5); a named functor may add ORDERING through
-        // SystemTraits<Before/After/AmbiguousWith> (input-seam spec s5.1).
+        // params; a named functor may add ORDERING through
+        // SystemTraits<Before/After/AmbiguousWith>.
         // Deduces the param pack off operator().
         template<typename Fn>
         requires (ParamFunctor<Fn> && !Detail::ParamOrdering<std::decay_t<Fn>>::HasAccessTraits)
@@ -291,7 +291,7 @@ namespace Astra
         }
 
         // Insert a sync-point fence at the current end of the registration
-        // sequence (Phase E). Systems registered after it are in a later segment
+        // sequence. Systems registered after it are in a later segment
         // and never reorder/group across it; all deferred structural commands
         // recorded before the fence are applied before the next segment runs.
         ASTRA_NODISCARD Result<void, SystemError> AddSyncPoint()
@@ -312,13 +312,13 @@ namespace Astra
         // Number of segments = number of SyncPoint fences + 1.
         ASTRA_NODISCARD size_t GetSegmentCount() const noexcept { return m_currentSegment + 1; }
 
-        // IM-25: constrained by System<T> || ContextSystem<T> so a pure
+        // Constrained by System<T> || ContextSystem<T> so a pure
         // context system (invocable only with SystemContext&, which fails the
         // System<T> concept) can be removed symmetrically with how it was
         // added. The body keys purely on Detail::SystemKey<T>(), so either concept
         // is sufficient; both AddSystem overloads store under the same key.
         // ParamFunctor<T>: a named param functor is keyed by its own type
-        // (KeyOf), so it is removable by that type too (input-seam spec s5.1).
+        // (KeyOf), so it is removable by that type too.
         template<typename T>
         requires (System<T> || ContextSystem<T> || ParamFunctor<T>)
         void RemoveSystem()
@@ -356,7 +356,7 @@ namespace Astra
         }
 
         // Symmetric with AddSystem<FnPtr>() / HasSystem<FnPtr>() (free-function
-        // param-system registration, task 5): FnPtr is a non-type template
+        // param-system registration): FnPtr is a non-type template
         // argument (a function, not a type), so it cannot go through the
         // template<typename T> overload above. Reconstruct the identical
         // FreeFunctionSystemWrapper via RemoveFreeFnParamSystemImpl and erase it
@@ -371,10 +371,10 @@ namespace Astra
             RemoveFreeFnParamSystemImpl<FnPtr>(FnPtr);
         }
 
-        // IM-25: see RemoveSystem above -- relaxed to accept a context system
+        // See RemoveSystem above -- relaxed to accept a context system
         // (invocable only with SystemContext&) so add/remove/has are symmetric.
         // ParamFunctor<T>: a named param functor is keyed by its own type
-        // (KeyOf), so HasSystem<Fn>() finds it (input-seam spec s5.1).
+        // (KeyOf), so HasSystem<Fn>() finds it.
         template<typename T>
         requires (System<T> || ContextSystem<T> || ParamFunctor<T>)
         ASTRA_NODISCARD bool HasSystem() const
@@ -383,7 +383,7 @@ namespace Astra
         }
 
         // Symmetric with AddSystem<FnPtr>() (free-function param-system
-        // registration, task 5): FnPtr is a non-type template argument (a
+        // registration): FnPtr is a non-type template argument (a
         // function, not a type), so it cannot go through the template<typename T>
         // overload above. Reconstruct the identical FreeFunctionSystemWrapper via
         // HasFreeFnParamSystemImpl and key-check it the same way.
@@ -402,7 +402,7 @@ namespace Astra
         
         void Execute(Registry& registry, ISystemExecutor* executor)
         {
-            // Task 4: this call's deferred-command errors start empty --
+            // this call's deferred-command errors start empty --
             // GetLastDeferredErrors() must never return a PRIOR call's
             // errors, including on the early-return paths below.
             m_lastDeferredErrors.clear();
@@ -419,7 +419,7 @@ namespace Astra
                 "Reentrant SystemScheduler::Execute is unsupported; if a system must "
                 "re-run systems, do it from an Astra::Exclusive system. (The depth "
                 "counter keeps this safe, but nesting is almost always a design error.)");
-            // IM-22 made m_context shared member state, so a reentrant Execute() would
+            // m_context is shared member state, so a reentrant Execute() would
             // clobber the outer call's context mid-iteration in Release (where the assert
             // above is compiled out). Reentrancy is unsupported regardless -- refuse it
             // gracefully in all configs (a no-op, per the project's graceful-misuse policy)
@@ -437,7 +437,7 @@ namespace Astra
             // has no rebind API, so a change of registry between Execute()
             // calls requires a fresh ParallelCommandBuffer; ordinary usage
             // (and every test) calls Execute() repeatedly with the SAME
-            // registry, so in practice this allocates once. Since Task 3 (below)
+            // registry, so in practice this allocates once. Since Execute() (below)
             // flushes and clears m_commandBuffer before every Execute() call
             // returns, a caller switching registries between calls never finds
             // leftover unflushed commands here -- the old buffer is already
@@ -454,14 +454,14 @@ namespace Astra
                     md.lastRun = 0;
             }
 
-            // Change detection (Ruling H): the pointer-identity reset above cannot
+            // Change detection: the pointer-identity reset above cannot
             // see a Registry destroyed and re-created at the SAME address (stack
             // re-entry, unique_ptr reset+make_unique -- the "reload level" flow):
             // the new registry's ticks restart at 1 while every cached lastRun is
             // far ahead, so nothing would read as changed until the tick caught up.
             // A cached lastRun that is not strictly OLDER than the registry's
             // current tick cannot have come from this registry -- after every
-            // Execute() the post-segment advance (Ruling G) leaves CurrentTick()
+            // Execute() the post-segment advance leaves CurrentTick()
             // newer than every lastRun, and nothing rewinds a registry's tick.
             // Seeing one means the Registry at this address was destroyed and
             // re-created (ticks restart at 1) or replaced by a loaded one: reset
@@ -478,7 +478,7 @@ namespace Astra
 
             {
                 // The ExecutionGuard now wraps the WHOLE segment loop below,
-                // not just a single executor->Execute() call: with Phase E
+                // not just a single executor->Execute() call: with sync points
                 // sync points, a "frame" is potentially several run+flush
                 // pairs, and the reentrancy guard must stay armed for all of
                 // them (a system on segment 1 must not be able to kick off a
@@ -488,12 +488,11 @@ namespace Astra
                 // ever happens immediately after THAT segment's
                 // executor->Execute(context) has RETURNED, i.e. every system
                 // in that segment has completed and no worker is still
-                // recording into m_commandBuffer's per-thread buffers. See
-                // Task 3's original comment (now folded into the loop below)
-                // for why that makes the flush safe.
+                // recording into m_commandBuffer's per-thread buffers. That
+                // is what makes the flush below safe.
                 ExecutionGuard guard(m_executionDepth);
 
-                // IM-22: the frame-invariant parts of the context
+                // The frame-invariant parts of the context
                 // (systems/contextSystems/metadata) are cached in m_context and
                 // rebuilt only when the plan is rebuilt (RebuildContextCache,
                 // called from BuildExecutionPlan just above). Here we bind only
@@ -505,7 +504,7 @@ namespace Astra
                 m_context.commandBuffer = m_commandBuffer.get();
 
                 // Run the plan segment-by-segment. Groups are emitted in
-                // segment-major order (Task 1), so groups sharing a segment
+                // segment-major order, so groups sharing a segment
                 // are contiguous in m_executionPlan; m_planGroupSegment[g] is
                 // group g's segment. Every segment boundary is a sync point:
                 // flush all deferred structural commands recorded by that
@@ -531,7 +530,7 @@ namespace Astra
                     // Execute via the provided executor
                     executor->Execute(m_context);
 
-                    // Change detection (spec §3.5; ruling G): the executor advanced
+                    // Change detection the executor advanced
                     // the tick once per GROUP (BeginSystemGroup), so right now
                     // CurrentTick() == the tick of this segment's LAST group ==
                     // exactly the lastRun those systems just recorded. Anything
@@ -540,12 +539,12 @@ namespace Astra
                     // Execute() returns (e.g. an editor moving a transform between
                     // frames) -- would read as NOT newer than that lastRun, and
                     // those systems would silently miss it next frame: a false
-                    // negative, which the spec forbids. Advance once more here so
+                    // negative, which is never acceptable. Advance once more here so
                     // the flush and everything after it are stamped strictly newer
                     // than every system's lastRun.
                     registry.AdvanceTick();
 
-                    // Task 3/Task 4, per segment: executor->Execute() above
+                    // Per segment: executor->Execute() above
                     // has just returned, so every system in this segment has
                     // completed and no worker is still recording into
                     // m_commandBuffer's per-thread buffers -- flush every
@@ -558,14 +557,13 @@ namespace Astra
                     // ParallelCommandBuffer::ExecuteSorted()'s documented
                     // precondition.
                     auto flushResult = m_commandBuffer->ExecuteSorted();
-                    // CR-2: ExecuteSorted() now returns Err(AllocationFailed) when a worker
+                    // ExecuteSorted() now returns Err(AllocationFailed) when a worker
                     // buffer was truncated by a record-time allocation failure (a single
                     // command exceeding the command arena's ~32MB ceiling, or OOM). The
                     // buffer is skipped wholesale so state stays consistent, but the dropped
                     // structural changes must not vanish silently -- surface it in ALL build
                     // configs (the Debug-only Allocate() assert compiles out in Release). A
-                    // programmatic failure channel is a follow-up (the uniform
-                    // failure-reporting convention noted for IM-24).
+                    // programmatic failure channel does not exist yet.
                     if (flushResult.IsErr()) ASTRA_UNLIKELY
                     {
                         ASTRA_LOG_ERROR("SystemScheduler::Execute: a deferred command buffer was "
@@ -595,7 +593,7 @@ namespace Astra
                     // ExecuteSorted's internals never changing.
                     m_commandBuffer->Clear();
 
-                    // Task 3: if the fence that just flushed this segment was
+                    // if the fence that just flushed this segment was
                     // labeled, surface that label in a Debug-level log line.
                     // Fence `seg` sits between segment `seg` and `seg + 1`, so
                     // it's the fence THIS flush corresponds to; m_fenceLabels.
@@ -604,7 +602,7 @@ namespace Astra
                     // last segment has no following fence). ASTRA_LOG_DEBUG is
                     // off at the default Info level -> zero production cost.
                     //
-                    // Final-review M2: the whole block (including the message
+                    // The whole block (including the message
                     // construction) is behind this compile-time floor check, not
                     // just the ASTRA_LOG_DEBUG call, so a labeled fence does not
                     // heap-allocate `msg` on every flush in Release/Dist -- there
@@ -631,7 +629,7 @@ namespace Astra
         /**
          * Total number of deferred commands recorded across every context
          * system's per-worker CommandBuffer that have not yet been flushed.
-         * Since Task 3, Execute() flushes and clears m_commandBuffer before
+         * Execute() flushes and clears m_commandBuffer before
          * it returns, so this is 0 between Execute() calls; it is only
          * meaningfully non-zero while inspected from inside a system mid-
          * Execute(). Exposed so callers/tests can observe that a
@@ -645,7 +643,7 @@ namespace Astra
 
         /**
          * Deferred-command errors from the most recent Execute() call's
-         * flush (Task 4): commands skipped because their target entity/
+         * flush: commands skipped because their target entity/
          * component state no longer permitted the op (e.g. an earlier
          * system's deferred command destroyed the entity first), plus
          * anything a system explicitly reported via SystemContext::
@@ -679,7 +677,7 @@ namespace Astra
             // outlive the scheduler state that produced them.
             m_lastDeferredErrors.clear();
 
-            // IM-22: drop the cached context. Its systems/contextSystems
+            // Drop the cached context. Its systems/contextSystems
             // Delegates captured raw `instance` pointers that the m_systems
             // clear above just deleted -- they must not linger (a later
             // Execute() early-returns on the now-empty m_systems, but keep the
@@ -693,11 +691,11 @@ namespace Astra
             m_context.registry = nullptr;
             m_context.commandBuffer = nullptr;
 
-            // M2 (Task 2 review fix): Clear() used to leave any pending-but-
+            // Clear() used to leave any pending-but-
             // unflushed deferred commands sitting in m_commandBuffer, so a
             // later Execute() with a completely different set of systems
             // could still flush stale commands recorded by systems Clear()
-            // just removed. Drop them here too, consistent with the Task 3
+            // just removed. Drop them here too, consistent with the
             // flush lifecycle (every Execute() call starts and ends with an
             // empty buffer; Clear() must not be the one path that leaves it
             // dirty). m_commandBuffer may still be null if Execute() was
@@ -755,7 +753,7 @@ namespace Astra
             Delegate<void(Registry&)> execute;               // Execution delegate (more efficient than std::function)
             SystemMetadata metadata;                         // System metadata
 
-            // Execution delegate for void(SystemContext&) systems (Task 2).
+            // Execution delegate for void(SystemContext&) systems.
             // Empty (default-constructed -> falsy) for ordinary void(Registry&)
             // systems and view-lambda systems, which instead populate `execute`
             // above; exactly one of the two delegates is non-empty per entry.
@@ -887,7 +885,7 @@ namespace Astra
                 if (pick == UNKNOWN)
                 {
                     // Cycle: no ready node but systems remain. Force the lowest
-                    // unplaced index (deterministic), recording it for Task 3.
+                    // unplaced index (deterministic), recording it for the cycle report.
                     m_scheduleHadCycle = true;
                     for (size_t k = 0; k < n; ++k)
                         if (!placed[k]) { pick = k; break; }
@@ -982,7 +980,7 @@ namespace Astra
                 return it == m_systemIndices.end() ? UNKNOWN : it->second;
             };
             // Rebuild the successor adjacency (same convention as ComputeScheduleOrder,
-            // INCLUDING its same-segment filter (Phase E/final-review I1): a Before/After
+            // INCLUDING its same-segment filter a Before/After
             // edge whose endpoints sit in different segments is never followed by the
             // scheduler either, so an edge like that must not manufacture a transitive
             // ordering path here -- otherwise this function could believe a same-segment
@@ -1021,14 +1019,14 @@ namespace Astra
         // grows from its opener until the first system that conflicts (mask
         // overlap), is Exclusive, or declares no traits. This keeps Sequential
         // and Parallel executors in identical observable order and never lets a
-        // later system's effects appear before an earlier system's (I3). O(n).
+        // later system's effects appear before an earlier system's. O(n).
         void BuildExecutionPlan()
         {
             m_executionPlan.clear();
             m_planGroupSegment.clear();
             if (m_systems.empty())
             {
-                RebuildContextCache();   // IM-22: clears the cached context (no systems)
+                RebuildContextCache();   // Clears the cached context (no systems)
                 m_needsRebuild = false;
                 return;
             }
@@ -1115,7 +1113,7 @@ namespace Astra
                 ASTRA_LOG_ERROR(msg);
             }
 
-            // IM-22: refresh the frame-invariant context cache AFTER
+            // Refresh the frame-invariant context cache AFTER
             // ComputeScheduleOrder has stamped metadata.scheduleOrder above, so
             // the cached metadata carries the current schedule order.
             RebuildContextCache();
@@ -1126,7 +1124,7 @@ namespace Astra
                 ReportAmbiguities();
         }
 
-        // IM-22: rebuild the frame-invariant part of the shared execution
+        // Rebuild the frame-invariant part of the shared execution
         // context (systems/contextSystems/metadata) from m_systems. Called from
         // BuildExecutionPlan on every plan rebuild, so Execute() only sets the
         // frame-varying bits (registry/commandBuffer/parallelGroups). MUST run
@@ -1248,7 +1246,7 @@ namespace Astra
         template<typename SystemType, typename MakeEntry>
         ASTRA_NODISCARD Result<void, SystemError> RegisterSystemImpl(SystemType system, MakeEntry makeEntry)
         {
-            // Uniform-graceful misuse policy (decision 2026-07-13): NO ASTRA_ASSERT
+            // Uniform-graceful misuse policy: NO ASTRA_ASSERT
             // here -- the Result channel below IS the contract.
             if (IsExecuting())
                 return Result<void, SystemError>::Err(SystemError::SchedulerExecuting);
@@ -1258,7 +1256,7 @@ namespace Astra
             // already-registered; astronomically unlikely, but it is a hash, not a
             // dense unique id.
             // Keyed by KeyOf<SystemType>: a param FunctionSystemWrapper keys by
-            // its functor (input-seam spec s5.1), every other system by itself.
+            // its functor, every other system by itself.
             const uint64_t typeId = Detail::SystemKey<typename Detail::KeyOf<SystemType>::type>();
             if (m_systemIndices.Contains(typeId))
                 return Result<void, SystemError>::Err(SystemError::AlreadyRegistered);
@@ -1327,27 +1325,27 @@ namespace Astra
 
         std::vector<SystemEntry> m_systems;                             // All registered systems
         FlatMap<uint64_t, size_t> m_systemIndices;                      // key: Detail::SystemKey<T>() — systems must not consume dense ComponentIDs
-        bool m_scheduleHadCycle = false;            // set by ComputeScheduleOrder; surfaced in Task 3
-        std::vector<size_t> m_cycleMembers;         // insertionOrders forced during a cycle break (Task 3 log)
-        bool m_reportAmbiguities = false;  // opt-in ambiguity reporting (Phase D §12)
+        bool m_scheduleHadCycle = false;            // set by ComputeScheduleOrder; surfaced in the plan-build log
+        std::vector<size_t> m_cycleMembers;         // insertionOrders forced during a cycle break
+        bool m_reportAmbiguities = false;  // opt-in ambiguity reporting
         mutable std::vector<std::vector<size_t>> m_executionPlan;       // Cached parallel groups
         mutable bool m_needsRebuild = true;                             // Whether execution plan needs rebuild
         mutable std::atomic<int> m_executionDepth{0};                   // reentrancy-safe; each segment boundary is a sync point, ==0 is the last
 
-        size_t m_currentSegment = 0;                 // segment stamped onto systems registered now (Phase E)
+        size_t m_currentSegment = 0;                 // segment stamped onto systems registered now
         std::vector<std::string> m_fenceLabels;      // label of each fence i (between segment i and i+1); "" if unlabeled
         mutable std::vector<size_t> m_planGroupSegment;  // segment index of each group in m_executionPlan (parallel)
 
-        // Task 2: owned per-worker deferred-command sink, lazily (re)bound to
+        // owned per-worker deferred-command sink, lazily (re)bound to
         // whichever Registry Execute() is called with (see Execute() above).
         std::unique_ptr<ParallelCommandBuffer> m_commandBuffer;
         Registry* m_commandBufferRegistry = nullptr;                    // registry m_commandBuffer is currently bound to
 
-        // Task 4: this scheduler's per-system error channel -- see
+        // this scheduler's per-system error channel -- see
         // GetLastDeferredErrors().
         std::vector<DeferredCommandError> m_lastDeferredErrors;
 
-        // IM-22: frame-invariant execution context reused across Execute()
+        // Frame-invariant execution context reused across Execute()
         // calls. Its stable parts (systems/contextSystems/metadata) are rebuilt
         // only when the plan is rebuilt (RebuildContextCache, from
         // BuildExecutionPlan); Execute() sets registry/commandBuffer and assigns
