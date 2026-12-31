@@ -560,13 +560,14 @@ namespace Astra
                 movedEntity = m_entities[index];
                 
                 // Move components column by column (every column has real storage)
-                // Read once: element stores in the loop below may alias the table pointer.
-                const ArchetypeColumnMeta::ColumnDesc* const descs = m_meta->columns.data();
+                // The descriptor table's pointer is loaded per column, not kept across the
+                // loop: the loop needs every callee-saved register, and gcc spilled an index
+                // to hold it.
                 for (uint16_t c = 0; c < m_meta->columnCount; ++c)
                 {
                     std::byte* base = static_cast<std::byte*>(Columns()[c].base);
                     const uint32_t stride = Columns()[c].stride;
-                    const ComponentDescriptor& desc = *descs[c].descriptor;
+                    const ComponentDescriptor& desc = *m_meta->columns[c].descriptor;
 
                     void* dstPtr = base + index * stride;
                     void* srcPtr = base + lastIndex * stride;
@@ -616,8 +617,22 @@ namespace Astra
             }
             else
             {
-                return static_cast<T*>(GetComponentPointer(TypeID<T>::Value(), index));
+                const int col = m_meta->ColumnOf(TypeID<T>::Value());
+                return col < 0 ? nullptr : GetColumnElement<T>(col, index);
             }
+        }
+
+        // Element `index` of data column `column` (from ColumnOf, >= 0), which must hold T.
+        // The element size is sizeof(T), known at compile time, so the column's stride is
+        // not loaded and nothing is multiplied by a run-time value.
+        template<Component T>
+        ASTRA_NODISCARD ASTRA_FORCEINLINE T* GetColumnElement(int column, size_t index) const noexcept
+        {
+            static_assert(!std::is_empty_v<T>, "a tag has no element");
+            ASTRA_ASSERT(column >= 0 && column < m_meta->columnCount, "column ordinal out of range");
+            ASTRA_ASSERT(index < m_count, "Entity index out of bounds");
+            ASTRA_ASSERT(Columns()[column].stride == sizeof(T), "the column holds another type");
+            return static_cast<T*>(Columns()[column].base) + index;
         }
         
         template<Component T>

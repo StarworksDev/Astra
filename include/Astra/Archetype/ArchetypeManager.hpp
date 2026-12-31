@@ -588,14 +588,24 @@ namespace Astra
         template<Component T>
         ASTRA_NODISCARD T* GetComponent(Entity entity)
         {
-            return GetComponentWithID<T>(entity, TypeID<T>::Value());
+            // A hot cached id settles two questions with one compare: the id is resolved,
+            // and it is hot. Everything else takes the out-of-line fetch.
+            if constexpr (!std::is_empty_v<T>)
+            {
+                const ComponentID id = TypeID<T>::Cached();
+                if (id >= kHotComponentThreshold) ASTRA_UNLIKELY
+                    return static_cast<T*>(FetchCold(entity, TypeID<T>::Value()));
+                return GetComponentWithID<T>(entity, id);
+            }
+            else
+                return GetComponentWithID<T>(entity, TypeID<T>::Value());
         }
 
         // The one body of the typed fetch. `id` MUST be TypeID<T>::Value(): a caller that
         // walks many entities (the Relations traversals) resolves it once instead of paying
         // the runtime TypeID lookup per entity. A tag ignores it (presence is the mask's).
         template<Component T>
-        ASTRA_NODISCARD T* GetComponentWithID(Entity entity, ComponentID id)
+        ASTRA_NODISCARD ASTRA_FORCEINLINE T* GetComponentWithID(Entity entity, ComponentID id)
         {
             if constexpr (std::is_empty_v<T>)
             {
@@ -608,11 +618,26 @@ namespace Astra
             }
             else
             {
+                // One test decides hot or cold for the whole fetch, so the hot half has no
+                // call in it and compiles to the single load of the hot column map.
+                if (id >= kHotComponentThreshold) ASTRA_UNLIKELY
+                    return static_cast<T*>(FetchCold(entity, id));
                 EntityRecord* rec = ColumnRecord(entity, id);
                 if (!rec) ASTRA_UNLIKELY
                     return nullptr;
-                return static_cast<T*>(rec->chunk->GetComponentPointer(id, rec->location.GetEntityIndex()));
+                const int col = rec->archetype->GetColumnMeta().ColumnOf(id);
+                if (col < 0) ASTRA_UNLIKELY
+                    return nullptr;   // absent
+                return rec->chunk->template GetColumnElement<T>(col, rec->location.GetEntityIndex());
             }
+        }
+
+        // GetComponentWithID for any id of a data component, out of line: a cold one, one
+        // not cached yet, or INVALID_COMPONENT, which finds nothing.
+        ASTRA_NODISCARD ASTRA_NOINLINE void* FetchCold(Entity entity, ComponentID id)
+        {
+            EntityRecord* rec = ColumnRecord(entity, id);
+            return rec ? rec->chunk->GetComponentPointer(id, rec->location.GetEntityIndex()) : nullptr;
         }
 
         // Non-const component access IS a write for change detection (spec §3.3):
@@ -624,13 +649,21 @@ namespace Astra
         template<Component T, bool Par = false>
         ASTRA_NODISCARD T* GetComponentMut(Entity entity)
         {
-            return GetComponentMutWithID<T, Par>(entity, TypeID<T>::Value());
+            if constexpr (!std::is_empty_v<T>)
+            {
+                const ComponentID id = TypeID<T>::Cached();   // as in GetComponent
+                if (id >= kHotComponentThreshold) ASTRA_UNLIKELY
+                    return static_cast<T*>(FetchMutCold<Par>(entity, TypeID<T>::Value()));
+                return GetComponentMutWithID<T, Par>(entity, id);
+            }
+            else
+                return GetComponentMutWithID<T, Par>(entity, TypeID<T>::Value());
         }
 
         // GetComponentMut with the caller's resolved `id` (== TypeID<T>::Value()): ONE record
         // lookup, then the column, the pointer and the stamp all from that chunk.
         template<Component T, bool Par = false>
-        ASTRA_NODISCARD T* GetComponentMutWithID(Entity entity, ComponentID id)
+        ASTRA_NODISCARD ASTRA_FORCEINLINE T* GetComponentMutWithID(Entity entity, ComponentID id)
         {
             if constexpr (std::is_empty_v<T>)
             {
@@ -638,6 +671,8 @@ namespace Astra
             }
             else
             {
+                if (id >= kHotComponentThreshold) ASTRA_UNLIKELY
+                    return static_cast<T*>(FetchMutCold<Par>(entity, id));
                 EntityRecord* rec = ColumnRecord(entity, id);
                 if (!rec) ASTRA_UNLIKELY
                     return nullptr;
@@ -645,12 +680,30 @@ namespace Astra
                 if (col < 0) ASTRA_UNLIKELY
                     return nullptr;   // absent
                 const size_t index = rec->location.GetEntityIndex();
-                T* ptr = static_cast<T*>(rec->chunk->GetColumnPointer(static_cast<uint16_t>(col), index));
+                T* ptr = rec->chunk->template GetColumnElement<T>(col, index);
                 rec->chunk->template StampColumn<Par>(col, m_tick);
                 if constexpr (IsChangeTrackedV<T>)
                     rec->chunk->GetTicks(col)[index].changed = m_tick;
                 return ptr;
             }
+        }
+
+        // FetchCold for a write: GetComponentMutWithID's stamps, with the type's change
+        // tracking read from the column (only a tracked one has ticks).
+        template<bool Par>
+        ASTRA_NODISCARD ASTRA_NOINLINE void* FetchMutCold(Entity entity, ComponentID id)
+        {
+            EntityRecord* rec = ColumnRecord(entity, id);
+            if (!rec)
+                return nullptr;
+            const int col = rec->archetype->GetColumnMeta().ColumnOf(id);
+            if (col < 0)
+                return nullptr;   // absent
+            const size_t index = rec->location.GetEntityIndex();
+            rec->chunk->template StampColumn<Par>(col, m_tick);
+            if (EntityTicks* ticks = rec->chunk->GetTicks(col))
+                ticks[index].changed = m_tick;
+            return rec->chunk->GetColumnPointer(static_cast<uint16_t>(col), index);
         }
 
         // Explicit "I wrote T on this entity" for raw-pointer code (Registry::Modified).
@@ -1431,7 +1484,14 @@ namespace Astra
             {
                 return target;
             }
+            return FindModifiedArchetype(from, componentId, setEdge, maskOp);
+        }
 
+        // The first transition over an edge: finds or creates the target by its mask and
+        // caches the edge. Out of line, so the cached path saves no registers for the mask.
+        template<typename SetEdgeFunc, typename MaskOp>
+        ASTRA_NOINLINE Archetype* FindModifiedArchetype(Archetype* from, ComponentID componentId, SetEdgeFunc& setEdge, MaskOp& maskOp)
+        {
             ComponentMask newMask = from->GetMask();
             maskOp(newMask, componentId);
 

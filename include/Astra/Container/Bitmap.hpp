@@ -70,7 +70,7 @@ namespace Astra
         }
         
         // Every whole pair of words is one 128-bit compare; an odd last word is scalar.
-        ASTRA_NODISCARD bool HasAll(const Bitmap& mask) const noexcept
+        ASTRA_NODISCARD ASTRA_FORCEINLINE bool HasAll(const Bitmap& mask) const noexcept
         {
             size_t i = 0;
             if constexpr (WORD_COUNT >= SIMD_WORDS)

@@ -724,19 +724,14 @@ namespace Astra
             AssertContextAffinity();
             if (!m_entityManager.IsValid(entity))
                 return nullptr;
-            if (RoutesToStore<T>()) ASTRA_UNLIKELY
+            if constexpr (StorageOfV<T> == Storage::Sparse)
+                return StoreGetMut<T>(entity);
+            else
             {
-                // A mutable fetch is a write (spec s3.3), as for a chunk column. A tag has
-                // no value to stamp.
-                T* component = StoreGet<T>(entity);
-                if constexpr (!std::is_empty_v<T>)
-                {
-                    if (component) ASTRA_LIKELY
-                        (void)MarkStoreWritten(entity, TypeID<T>::Value());
-                }
-                return component;
+                if (RoutesToStore<T>()) ASTRA_UNLIKELY
+                    return UniversalGetMut<T>(entity);
+                return m_archetypeManager->GetComponentMut<T>(entity);
             }
-            return m_archetypeManager->GetComponentMut<T>(entity);
         }
 
         template<Component T>
@@ -757,7 +752,7 @@ namespace Astra
             if (!m_entityManager.IsValid(entity))
                 return false;
             if (RoutesToStore<T>()) ASTRA_UNLIKELY
-                return StoreLookup(entity, TypeID<T>::Value()) != nullptr;
+                return StoreGet<T>(entity) != nullptr;
             return m_archetypeManager->HasComponent<T>(entity);
         }
 
@@ -2446,7 +2441,19 @@ namespace Astra
             return m_archetypeManager->MarkWritten(entity, id);
         }
 
-        bool MarkStoreWritten(Entity entity, ComponentID id)
+        // One test decides hot or cold for the whole call: the body below asks several
+        // per-id tables, and each would otherwise repeat the test and keep a call to its own
+        // cold half. The same holds for StoreLookup.
+        ASTRA_FORCEINLINE bool MarkStoreWritten(Entity entity, ComponentID id)
+        {
+            if (id < kHotComponentThreshold) ASTRA_LIKELY
+                return MarkStoreWrittenBody(entity, id);
+            return MarkColdStoreWritten(entity, id);
+        }
+
+        ASTRA_NOINLINE bool MarkColdStoreWritten(Entity entity, ComponentID id) { return MarkStoreWrittenBody(entity, id); }
+
+        ASTRA_FORCEINLINE bool MarkStoreWrittenBody(Entity entity, ComponentID id)
         {
             if (!m_entityManager.IsValid(entity)) ASTRA_UNLIKELY
                 return false;
@@ -2504,7 +2511,16 @@ namespace Astra
 
         // Non-stamping, type-erased store lookup: the element pointer (or
         // EmptyComponentSentinel() for a present tag), or nullptr when absent or stale.
-        ASTRA_NODISCARD void* StoreLookup(Entity entity, ComponentID id) const noexcept
+        ASTRA_NODISCARD ASTRA_FORCEINLINE void* StoreLookup(Entity entity, ComponentID id) const noexcept
+        {
+            if (id < kHotComponentThreshold) ASTRA_LIKELY
+                return StoreLookupBody(entity, id);
+            return StoreLookupCold(entity, id);
+        }
+
+        ASTRA_NODISCARD ASTRA_NOINLINE void* StoreLookupCold(Entity entity, ComponentID id) const noexcept { return StoreLookupBody(entity, id); }
+
+        ASTRA_NODISCARD ASTRA_FORCEINLINE void* StoreLookupBody(Entity entity, ComponentID id) const noexcept
         {
             if (id == INVALID_COMPONENT) ASTRA_UNLIKELY
                 return nullptr;
@@ -2559,6 +2575,30 @@ namespace Astra
             else
                 return static_cast<T*>(p);
         }
+
+        // The mutable fetch from a store. It is a write (spec s3.3), as for a chunk column. A
+        // tag has no value to stamp.
+        template<Component T>
+        ASTRA_NODISCARD ASTRA_FORCEINLINE T* StoreGetMut(Entity entity)
+        {
+            const ComponentID id = TypeID<T>::Value();
+            void* p = StoreLookup(entity, id);
+            if (!p) ASTRA_UNLIKELY
+                return nullptr;
+            if constexpr (std::is_empty_v<T>)
+                return StoreTagInstance<T>();
+            else
+            {
+                (void)MarkStoreWritten(entity, id);
+                return static_cast<T*>(p);
+            }
+        }
+
+        // StoreGetMut for a Table-trait T that this registry declares universal. Out of line:
+        // it sits beside the chunk fetch in every typed GetComponent, which must stay small
+        // enough to be inlined into its callers.
+        template<Component T>
+        ASTRA_NODISCARD ASTRA_NOINLINE T* UniversalGetMut(Entity entity) { return StoreGetMut<T>(entity); }
 
         // ---- Storage policies: the Sparse funnel (spec s7.2) ----
 

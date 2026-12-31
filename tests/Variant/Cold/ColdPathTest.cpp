@@ -220,6 +220,76 @@ TEST(ColdPath, ChangeDetectionCold)
     EXPECT_FALSE(reg.IsChanged<TrackedPos>(es[4], afterAdd));
 }
 
+// A non-const typed fetch is a write and a const one is not, for a cold column whose type
+// tracks changes per entity (TrackedPos) and for one that does not (Health).
+TEST(ColdPath, TypedFetchStampsAColdColumn)
+{
+    ASSERT_GE(Astra::TypeID<TrackedPos>::Value(), Astra::kHotComponentThreshold);
+    Astra::Registry reg;
+    const Astra::Registry& creg = reg;
+    const Astra::Entity a = reg.CreateEntityWith(Health{1, 2}, TrackedPos{});
+    const Astra::Entity b = reg.CreateEntityWith(Health{3, 4}, TrackedPos{});
+    const Astra::Entity without = reg.CreateEntity<Position>();
+    const Astra::Tick before = reg.CurrentTick();
+    reg.AdvanceTick();
+
+    ASSERT_NE(creg.GetComponent<Health>(b), nullptr);
+    EXPECT_EQ(*creg.GetComponent<Health>(b), Health(3, 4));
+    EXPECT_NE(creg.GetComponent<TrackedPos>(b), nullptr);
+    EXPECT_FALSE(reg.IsChanged<Health>(b, before));
+    EXPECT_FALSE(reg.IsChanged<TrackedPos>(b, before));
+
+    ASSERT_NE(reg.GetComponent<Health>(b), nullptr);
+    EXPECT_EQ(*reg.GetComponent<Health>(b), Health(3, 4));
+    EXPECT_TRUE(reg.IsChanged<Health>(b, before));
+    EXPECT_FALSE(reg.IsChanged<TrackedPos>(b, before));   // another column of the same chunk
+
+    EXPECT_NE(reg.GetComponent<TrackedPos>(b), nullptr);
+    EXPECT_TRUE(reg.IsChanged<TrackedPos>(b, before));
+    EXPECT_FALSE(reg.IsChanged<TrackedPos>(a, before));   // another entity of the same chunk
+
+    EXPECT_EQ(reg.GetComponent<Health>(without), nullptr);
+    EXPECT_EQ(creg.GetComponent<Health>(without), nullptr);
+    reg.DestroyEntity(b);
+    EXPECT_EQ(reg.GetComponent<Health>(b), nullptr);
+    EXPECT_EQ(creg.GetComponent<TrackedPos>(b), nullptr);
+}
+
+// The same for a cold component kept in a store: a sparse set (PosS) and a universal column
+// (Timer).
+TEST(ColdPath, TypedFetchStampsAColdStore)
+{
+    Astra::Registry::Config cfg;
+    cfg.AddUniversal<Timer>();
+    Astra::Registry reg(cfg);
+    const Astra::Registry& creg = reg;
+    const Astra::Entity e = reg.CreateEntity<Position>();
+    const Astra::Entity without = reg.CreateEntity<Position>();
+    ASSERT_TRUE(reg.AddComponent(e, PosS{5, 6, 7}));
+    const Astra::Tick before = reg.CurrentTick();
+    reg.AdvanceTick();
+
+    ASSERT_NE(creg.GetComponent<PosS>(e), nullptr);
+    EXPECT_NE(creg.GetComponent<Timer>(e), nullptr);
+    EXPECT_FALSE(reg.IsChanged<PosS>(e, before));
+    EXPECT_FALSE(reg.IsChanged<Timer>(e, before));
+
+    ASSERT_NE(reg.GetComponent<PosS>(e), nullptr);
+    EXPECT_EQ(*reg.GetComponent<PosS>(e), (PosS{5, 6, 7}));
+    EXPECT_TRUE(reg.IsChanged<PosS>(e, before));
+    EXPECT_FALSE(reg.IsChanged<Timer>(e, before));
+    EXPECT_NE(reg.GetComponent<Timer>(e), nullptr);
+    EXPECT_TRUE(reg.IsChanged<Timer>(e, before));
+
+    EXPECT_TRUE(reg.HasComponent<PosS>(e));
+    EXPECT_TRUE(reg.HasComponent<Timer>(e));
+    EXPECT_FALSE(reg.HasComponent<PosS>(without));
+    EXPECT_EQ(reg.GetComponent<PosS>(without), nullptr);
+    reg.DestroyEntity(e);
+    EXPECT_EQ(reg.GetComponent<Timer>(e), nullptr);
+    EXPECT_FALSE(reg.HasComponent<Timer>(e));
+}
+
 TEST(ColdPath, CommandsCold)
 {
     Astra::Registry reg;

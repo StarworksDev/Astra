@@ -1092,6 +1092,17 @@ TEST_F(ArchetypeManagerTest, WithIDFormsMatchTheTypedForms)
     EXPECT_EQ(rec->chunk->GetTicks(tcol)[rec->location.GetEntityIndex()].changed, trackedNow);
     EXPECT_EQ(rec->chunk->GetColumnVersion(tcol), trackedNow);
 
+    // The out-of-line fetch answers for a hot id too: a typed fetch whose id is not cached
+    // yet lands there before it knows whether the id is hot.
+    const Astra::Tick coldNow = manager->AdvanceTick();
+    EXPECT_EQ(manager->FetchCold(e, trackedId), tp);
+    EXPECT_EQ(rec->chunk->GetColumnVersion(tcol), trackedNow);
+    EXPECT_EQ(manager->FetchMutCold<false>(e, trackedId), tp);
+    EXPECT_EQ(rec->chunk->GetColumnVersion(tcol), coldNow);
+    EXPECT_EQ(rec->chunk->GetTicks(tcol)[rec->location.GetEntityIndex()].changed, coldNow);
+    EXPECT_EQ(manager->FetchMutCold<false>(e, posId), manager->GetComponent<Position>(e));
+    EXPECT_EQ(manager->FetchMutCold<false>(e, velId), nullptr);   // absent
+
     // Tag forms: a present tag yields the typed form's static instance and stamps nothing
     // (an enableable tag's bit-only column keeps its version); an absent tag misses.
     const Astra::ComponentID playerId = Astra::TypeID<Player>::Value();

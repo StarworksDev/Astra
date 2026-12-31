@@ -2200,13 +2200,19 @@ namespace Astra
         template<typename... Components, typename Func, size_t... Is>
         ASTRA_FORCEINLINE void ForEachImpl(ArchetypeChunk* chunk, size_t count, Func&& func, std::index_sequence<Is...>)
         {
-            auto arrays = std::tuple{chunk->GetComponentArray<Components>()...};
-            (void)arrays; // silence -Wunused-but-set-variable when Components is empty
-            const auto& entities = chunk->GetEntities();
+            ForEachRow<Components...>(chunk->GetEntities(), count, func, chunk->GetComponentArray<Components>()...);
+        }
 
+        // One chunk's entity loop. The arrays are parameters, not a tuple: MSVC inlines up to a
+        // size limit per calling function, and in a caller that has used it up a tuple's
+        // constructor stays a call that takes the arrays' addresses, so the loop reloads every
+        // one of them from the stack for each entity.
+        template<typename... Components, typename Func, typename... Arrays>
+        ASTRA_FORCEINLINE static void ForEachRow(const std::vector<Entity>& entities, size_t count, Func& func, Arrays*... arrays)
+        {
             for (size_t i = 0; i < count; ++i)
             {
-                func(entities[i], GetComponentValue<Components>(std::get<Is>(arrays), i)...);
+                func(entities[i], GetComponentValue<Components>(arrays, i)...);
             }
         }
 
@@ -2215,14 +2221,7 @@ namespace Astra
         template<typename... Components, typename Func, size_t... Is>
         ASTRA_FORCEINLINE void ForEachImplColumns(ArchetypeChunk* chunk, size_t count, Func&& func, const int* cols, std::index_sequence<Is...>)
         {
-            auto arrays = std::tuple{ColumnArray<Components>(chunk, cols[Is])...};
-            (void)arrays; // silence -Wunused-but-set-variable when Components is empty
-            const auto& entities = chunk->GetEntities();
-
-            for (size_t i = 0; i < count; ++i)
-            {
-                func(entities[i], GetComponentValue<Components>(std::get<Is>(arrays), i)...);
-            }
+            ForEachRow<Components...>(chunk->GetEntities(), count, func, ColumnArray<Components>(chunk, cols[Is])...);
         }
 
         // The typed array of column ordinal `col` in `chunk` (nullptr for a tag or an absent
@@ -2242,8 +2241,19 @@ namespace Astra
         // Column ordinal of every component, in pack order, or -1 when the archetype does
         // not store it. Tags are resolved too, so an ordinal's index is its pack position;
         // a tag yields no array and is never stamped.
+        //
+        // A call of its own on MSVC (one per archetype and walk). MSVC inlines up to a size
+        // limit per calling function; with five lookups expanded in front of the entity loop,
+        // a ForEach caller reached it and the callback became a call per entity. The callback
+        // itself must never be handed to an out-of-line function instead: what it captures by
+        // reference would then live in memory during the loop, on every compiler.
         template<typename... Components>
-        ASTRA_FORCEINLINE void ResolveColumns([[maybe_unused]] int* cols) const noexcept
+#if defined(_MSC_VER) && !defined(__clang__)
+        ASTRA_NOINLINE
+#else
+        ASTRA_FORCEINLINE
+#endif
+        void ResolveColumns([[maybe_unused]] int* cols) const noexcept
         {
             [[maybe_unused]] size_t i = 0;
             ((cols[i++] = m_columnMeta.ColumnOf(TypeID<std::remove_const_t<Components>>::Value())), ...);
