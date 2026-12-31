@@ -696,7 +696,7 @@ Expected: green in all three; counts = baseline 724/722/722 + this branch's new 
 
 ```powershell
 cd bench-compare
-cmd /c '"D:\dev\starworks\Astra\bench-compare\build_one.bat" /std:c++20 /O2 /DNDEBUG /EHsc /nologo /I..\include /I..\vendor\Mosaic\include bench_astra.cpp advapi32.lib'
+cmd /c '"build_one.bat" /std:c++20 /O2 /DNDEBUG /EHsc /nologo /I..\include /I..\vendor\Mosaic\include bench_astra.cpp advapi32.lib'
 ```
 Expected: `bench_astra.exe` builds clean (advapi32 required for huge-page privilege syms).
 

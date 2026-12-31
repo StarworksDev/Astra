@@ -17,7 +17,7 @@
 - Build (whole solution; `-t:AstraTest` does NOT work — projects nest in solution folders):
   `"C:/Program Files/Microsoft Visual Studio/18/Community/MSBuild/Current/Bin/MSBuild.exe" Astra.sln -p:Configuration=<Debug|Release|Dist> -p:Platform=x64 -m -v:minimal`
 - Test: `bin/<Config>-windows-x86_64/AstraTest/AstraTest.exe --gtest_brief=1`. **Gate for every task: full suite green in Debug AND Release** (Dist for tasks that change headers used by the benchmark; always for the final task).
-- After adding a NEW test file, regenerate the solution so the local build sees it: `D:/dev/_shared/tools/premake5 vs2022`. Adding a `TEST`/`TEST_F` to an EXISTING test file needs no regen.
+- After adding a NEW test file, regenerate the solution so the local build sees it: `premake5 vs2022`. Adding a `TEST`/`TEST_F` to an EXISTING test file needs no regen.
 - **Commit tracked source only.** `ide/`, `Astra.sln`, `Makefile`, `*.make` are gitignored — never `git add ide/`. Stage only `include/`, `tests/`, `docs/`, `premake5.lua`, `README.md`, `include/Astra/Core/Version.hpp`.
 - **Test-count note:** current baseline on `dev`/this branch is **527** (Debug/Release/Dist). Plan tasks add tests; gate on "both configs green + exactly the intended new tests," not on an absolute number.
 - End every commit message body with:
@@ -85,7 +85,7 @@ TEST(ResourceStorageGuard, SetAndGetRoundTripsOnNormalPath)
 
 - [ ] **Step 2: Regenerate + build Release, verify it builds and passes on the normal path**
 
-Run `D:/dev/_shared/tools/premake5 vs2022`, build Release, run `--gtest_filter=ResourceStorageGuard.*`. (This test is a regression guard; the defects it protects are the un-forceable OOM/exhaustion arms.)
+Run `premake5 vs2022`, build Release, run `--gtest_filter=ResourceStorageGuard.*`. (This test is a regression guard; the defects it protects are the un-forceable OOM/exhaustion arms.)
 
 - [ ] **Step 3: Apply the guards**
 

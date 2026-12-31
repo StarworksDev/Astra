@@ -15,7 +15,7 @@
 - Branch: `perf/phase-2-dynamic-chunk-sizing` off `dev @ cb68bf3` (or current dev head). Never push; merge is user-gated at the end.
 - Header-only, exception-free (`nullptr`/`Result` on failure, never throw), RTTI-free, C++20, ASCII comments. Match surrounding style (Allman braces, `m_` members, `ASTRA_NODISCARD`/`ASTRA_ASSERT`/`ASTRA_LIKELY`).
 - Baseline test counts (dev `cb68bf3`): **Debug 697 / Release 695 / Dist 695**. Gate = all configs green + intended new tests; the 2-test Debug delta is `EXPECT_DEATH`-only, expected.
-- Build: `& "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" Astra.sln -p:Configuration=Debug -p:Platform=x64 -m` (PowerShell; also Release/Dist). If `Astra.sln` is missing (fresh worktree) or after ADDING files, regen: `D:\dev\_shared\tools\premake5 vs2022` from repo root.
+- Build: `& "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" Astra.sln -p:Configuration=Debug -p:Platform=x64 -m` (PowerShell; also Release/Dist). If `Astra.sln` is missing (fresh worktree) or after ADDING files, regen: `premake5 vs2022` from repo root.
 - Tests: `bin/<Config>-windows-x86_64/AstraTest/AstraTest.exe`. Known flake: a LONE `CompressionTest.PerformanceBenchmark` failure = rerun isolated, not a regression.
 - **TypeID ceiling:** the test binary is near the 128-component ceiling. New tests MUST reuse existing component types (`tests/TestComponents.hpp` — `Astra::Test::Position`, `Astra::Test::Tracked`, etc.), never define fresh component structs. `Tlsf` tests are componentless (unaffected).
 - Commit messages end with the project's standard `Co-Authored-By: Claude` trailer; one commit per green step as written in each task.
@@ -246,7 +246,7 @@ TEST(TlsfTest, DeterministicStressPattern)
 - [ ] **Step 3: Regen projects, build, verify the tests FAIL to compile**
 
 ```powershell
-D:\dev\_shared\tools\premake5 vs2022
+premake5 vs2022
 & "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" Astra.sln -p:Configuration=Debug -p:Platform=x64 -m
 ```
 Expected: FAIL — `Astra/Core/Tlsf.hpp: No such file or directory`.
@@ -904,7 +904,7 @@ TEST(ChunkPoolTest, DefragmentReleasesEmptyArenasKeepingReserve)
 - [ ] **Step 2: Regen + build + run new tests against the OLD pool** — they must PASS already (except possibly `DefragmentReleasesEmptyArenasKeepingReserve`, whose block-vs-arena counts differ; note actual behavior). This pins current semantics BEFORE the rewire:
 
 ```powershell
-D:\dev\_shared\tools\premake5 vs2022
+premake5 vs2022
 & "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" Astra.sln -p:Configuration=Debug -p:Platform=x64 -m
 bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=ChunkPoolTest.*
 ```
@@ -1672,7 +1672,7 @@ git commit -m "feat(archetype): rebuild-style CompactChunks replaces CoalesceChu
 
 ```powershell
 cd bench-compare
-cmd /c '"D:\dev\starworks\Astra\bench-compare\build_one.bat" /std:c++20 /O2 /DNDEBUG /EHsc /nologo /I..\include /I..\vendor\Mosaic\include bench_astra.cpp advapi32.lib'
+cmd /c '"build_one.bat" /std:c++20 /O2 /DNDEBUG /EHsc /nologo /I..\include /I..\vendor\Mosaic\include bench_astra.cpp advapi32.lib'
 # run each exe 5x from bench-compare/, take medians:
 .\bench_astra.exe; .\bench_astra.exe; .\bench_astra.exe; .\bench_astra.exe; .\bench_astra.exe
 .\bench_flecs.exe; .\bench_flecs.exe

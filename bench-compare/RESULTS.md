@@ -1623,7 +1623,7 @@ above.
 3-round gate on `94f4346`. Per-process log (`peak` is the most `cl`/`link` processes seen while it ran; a second `try` is a redo):
 
 ```
-gate2 branch=D:\dev\starworks\Astra-storage\bin\fix3\head.exe
+gate2 branch=<Astra-storage>\bin\fix3\head.exe
 round 1
   975 try 1 start 2026-10-25T05:37:45 quiet cpu=17,21,22,16,20 ; end 2026-10-25T05:40:37 cl/link-peak-during=1
   975 try 2 start 2026-10-25T05:41:17 quiet cpu=21,20,19,21,15 ; end 2026-10-25T05:44:04 cl/link-peak-during=0

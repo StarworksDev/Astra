@@ -288,7 +288,7 @@ First coverage of Astra's diagnostics layer. New `tests/Core/LogTest.cpp` and `t
 - Tests run in all three configs; where a behavior differs by config (`ASSERT` compiled out), assert on
   the config-appropriate expectation.
 
-Test files are new → regenerate premake once (`D:\dev\_shared\tools\premake5 vs2022`); never `git add
+Test files are new → regenerate premake once (`premake5 vs2022`); never `git add
 ide/`, `Astra.sln`, `Makefile`, `*.make`. Baseline on `dev` is 563 tests.
 
 ## 8. Resolved decisions (were open; recorded here)

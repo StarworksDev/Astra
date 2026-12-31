@@ -12,7 +12,7 @@
 
 - Branch: `ci/sanitizer-lane` off dev HEAD (record SHA in the ledger). Finish = validation via a real Actions run (push required — user pre-approved push-to-validate), then FF-merge local. The lane is the deliverable; sanitizer FINDINGS (if the run is red) are a SEPARATE follow-on effort, NOT this task's job to fix.
 - Baseline: dev @ `533da9e`. Windows build unchanged by this work: **AstraTest Debug/Release/Dist = 772 / 770 / 770** (re-verify only if a step could touch it; Task 1 must not).
-- Local premake5: `/d/dev/_shared/tools/premake5` (Bash) / `D:\dev\_shared\tools\premake5.exe` (PowerShell). `.gitignore` ignores `ide/`, `Makefile`, `*.make` — generating gmake2/vs2022 locally creates ONLY ignored artifacts (no tracked churn), so premake wiring is fully validatable locally by generation + Makefile inspection.
+- Local premake5: `premake5` (Bash) / `premake5.exe` (PowerShell). `.gitignore` ignores `ide/`, `Makefile`, `*.make` — generating gmake2/vs2022 locally creates ONLY ignored artifacts (no tracked churn), so premake wiring is fully validatable locally by generation + Makefile inspection.
 - **Zero blast radius (binding):** the sanitize filters are `filter { "options:sanitize=..." }`-gated, so with NO `--sanitize` flag every generated project (Windows VS, plain Linux gmake) is byte-identical to today. This is proven in Task 1 by a no-option gmake2 diff.
 - **Exact sanitizer flag sets (verbatim from spec §1/§2):**
   - `--sanitize=address` → buildoptions AND linkoptions `-fsanitize=address,undefined`; buildoptions also `-fno-omit-frame-pointer -fno-sanitize-recover=all`; `staticruntime "off"`.
@@ -36,7 +36,7 @@
 
 Run (Bash):
 ```bash
-PM=/d/dev/_shared/tools/premake5
+PM=premake5
 "$PM" gmake2 >/dev/null && cp ide/AstraTest.make /tmp/AstraTest.make.baseline && echo "baseline captured"
 ```
 Expected: `baseline captured`. (If `ide/AstraTest.make` isn't the path your premake emits, find it: `ls ide/*.make` — the AstraTest project has `location "ide"`, so its makefile lives under `ide/`. Use the actual path consistently below.)
@@ -78,14 +78,14 @@ newoption {
 
 - [ ] **Step 4: Verify the option is registered.**
 
-Run: `/d/dev/_shared/tools/premake5 --help`
+Run: `premake5 --help`
 Expected: output includes a `--sanitize=MODE` line with the description, and lists `address` / `thread` as allowed values. (premake prints registered options in `--help`.)
 
 - [ ] **Step 5: Verify zero blast radius (no-option generation unchanged).**
 
 Run (Bash):
 ```bash
-PM=/d/dev/_shared/tools/premake5
+PM=premake5
 "$PM" gmake2 >/dev/null && diff /tmp/AstraTest.make.baseline ide/AstraTest.make && echo "IDENTICAL"
 ```
 Expected: `IDENTICAL` (no diff). Proves that without `--sanitize`, the AstraTest makefile is unchanged — the filters contribute nothing. (The same option-gating protects the VS/`Astra.sln` path structurally.)
@@ -94,7 +94,7 @@ Expected: `IDENTICAL` (no diff). Proves that without `--sanitize`, the AstraTest
 
 Run (Bash):
 ```bash
-PM=/d/dev/_shared/tools/premake5
+PM=premake5
 "$PM" gmake2 --sanitize=address >/dev/null
 grep -c -- '-fsanitize=address,undefined' ide/AstraTest.make    # expect >= 2 (build + link)
 grep -- '-fno-omit-frame-pointer' ide/AstraTest.make            # expect >= 1 hit
@@ -107,7 +107,7 @@ Expected: the `-fsanitize=address,undefined` count is ≥2 (appears in `ALL_CXXF
 
 Run (Bash):
 ```bash
-PM=/d/dev/_shared/tools/premake5
+PM=premake5
 "$PM" gmake2 --sanitize=thread >/dev/null
 grep -c -- '-fsanitize=thread' ide/AstraTest.make               # expect >= 2 (build + link)
 grep -c -- '-fsanitize=address' ide/AstraTest.make              # expect 0 (address filter not active)
@@ -118,7 +118,7 @@ Expected: `-fsanitize=thread` count ≥2; zero `-fsanitize=address`.
 
 Run (Bash):
 ```bash
-PM=/d/dev/_shared/tools/premake5
+PM=premake5
 "$PM" gmake2 >/dev/null   # regenerate without any sanitizer flag
 rm -f /tmp/AstraTest.make.baseline
 git status --porcelain premake5.lua   # only premake5.lua should be modified

@@ -294,7 +294,7 @@ promise). ABI bump to **v10**.
 plus comment references in Runtime.cpp/PluginHost.cpp and three test files).
 The Arcane movement ends with a zero-legacy sweep — `grep -riw
 ReRegisterComponent` with build/vendor path-excludes — and that sweep must
-cover **all plugin repos under D:\dev\starworks**, not just the Gacha tree
+cover **all plugin repos in the Starworks folder**, not just the Gacha tree
 (the survey-misses-the-sibling failure mode below).
 
 ## 5. Sequencing — three movements
@@ -308,7 +308,7 @@ cover **all plugin repos under D:\dev\starworks**, not just the Gacha tree
    The vendor sync must not run before the migration is ready —
    `ReRegisterComponent` no longer exists after this lands.
 3. **Aphelyon movement (review finding 1):** the sibling repo
-   `D:\dev\starworks\Aphelyon` is outside every Gacha-scoped sweep and calls
+   `Aphelyon` is outside every Gacha-scoped sweep and calls
    `ReRegisterComponent` on three engine types (`Aphelyon.cpp:81-83`:
    Transform, WorldTransform, SpriteRenderer). Migrate: delete those lines
    (engine-owned types; open a handle only if Aphelyon grows its own

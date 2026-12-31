@@ -22,7 +22,7 @@
 **Build (per config, whole solution — `-t:AstraTest` does NOT work):**
 `"C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" Astra.sln -p:Configuration=<Debug|Release|Dist> -p:Platform=x64 -m`
 **Run:** `bin\<Config>-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=<Suite>.*`
-**New test file → regen** `D:\dev\_shared\tools\premake5 vs2022` (never `git add ide/`/`Astra.sln`/`Makefile`/`*.make`); appending to an existing test file does not need regen. Stale-PDB `mspdbsrv.exe` lock → `taskkill //F //IM mspdbsrv.exe` + rebuild.
+**New test file → regen** `premake5 vs2022` (never `git add ide/`/`Astra.sln`/`Makefile`/`*.make`); appending to an existing test file does not need regen. Stale-PDB `mspdbsrv.exe` lock → `taskkill //F //IM mspdbsrv.exe` + rebuild.
 
 ## File Structure
 

@@ -12,7 +12,7 @@
 
 - **ALL bench-compare sources are UNTRACKED SCRATCH — never `git add` anything under `bench-compare/` except `RESULTS.md`** (user decision, spec §5.3). Work happens on dev directly (no branch — only RESULTS.md gets committed, in Task 4).
 - Build recipe (per exe, PowerShell tool — the Bash tool's `cmd /c` silently NO-OPS `build_one.bat`):
-  `cmd /c '"D:\dev\starworks\Astra\bench-compare\build_one.bat" /std:c++20 /O2 /GL /DNDEBUG [/DASTRA_BUILD_DIST astra only] /D__SSE2__ /D__SSE4_2__ /arch:AVX /fp:fast /Zc:__cplusplus /EHsc /nologo [includes] <file>.cpp [libs] /link /LTCG'`
+  `cmd /c '"build_one.bat" /std:c++20 /O2 /GL /DNDEBUG [/DASTRA_BUILD_DIST astra only] /D__SSE2__ /D__SSE4_2__ /arch:AVX /fp:fast /Zc:__cplusplus /EHsc /nologo [includes] <file>.cpp [libs] /link /LTCG'`
   Astra: `/I..\include /I..\vendor\Mosaic\include` + `advapi32.lib`. flecs: link `flecs.obj ws2_32.lib` (flecs.obj already built with matching flags — do NOT rebuild it). EnTT: header-only.
 - CSV protocol (NEW — every op, every lib): `lib,op,N,ns_per_op,items` where `items` = total logical items processed per measured pass (spec §4). The old `Mops` column is REPLACED by `items`. Every EXISTING op's call site must be updated to pass its items count (create/add/remove/destroy/random_get: N; get_multi: 2N; iterate1/2/3/5: N; iterate2_half: N/2; iterate2_one: 1; batch ops: N; relations: nodes visited; system_tick: N×systems; parallel: N).
 - Population shapes are REQUIREMENTS (Astra-suite fidelity, spec §2): iterate2_half = every entity gets the second component, every entity with `i % 2 == 1` also gets the first; iterate2_one = only entity at index `N/2` gets the first; get_multi = 2 gets (P then V) per shuffled entity.

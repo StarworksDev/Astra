@@ -2,8 +2,8 @@
 # excluding .git and build artifacts. Review the clone's git status after
 # running, then commit + push from there.
 $ErrorActionPreference = "Stop"
-$src = "D:\dev\starworks\Mosaic"
-$dst = "D:\dev\github\Mosaic"
+$src = Split-Path -Parent $PSScriptRoot
+$dst = if ($env:MOSAIC_PUBLISH_DIR) { $env:MOSAIC_PUBLISH_DIR } else { throw "MOSAIC_PUBLISH_DIR is not set, so there is no GitHub clone to mirror into. Set it to the clone's folder and run again." }
 
 robocopy $src $dst /MIR /NFL /NDL /NJH `
     /XD .git bin bin-int ide ide-md .vs `

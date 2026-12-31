@@ -55,10 +55,10 @@ Mosaic is developed as a standalone repo and **synced-copy vendored** into each
 consumer, exactly like Astra and Manifold2D today:
 
 ```
-D:\dev\starworks\Mosaic          source of truth  (dev happens here)
+<Mosaic>          source of truth  (dev happens here)
       | sync_to_github.ps1        robocopy -> GitHub clone
       v
-D:\dev\github\Mosaic              github.com/<org>/Mosaic   (publish)
+<publish clone>              github.com/<org>/Mosaic   (publish)
       | vendor.ps1                robocopy into each consumer
       v
 <consumer>\ThirdParty\Mosaic     full source mirror (Astra / Manifold2D / Arcane)

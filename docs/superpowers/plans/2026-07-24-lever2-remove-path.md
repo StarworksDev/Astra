@@ -224,8 +224,8 @@ git commit -m "perf(registry): validate-once structural paths - drop redundant I
 - [ ] **Step 7: Checkpoint 1 — bench A/B (PowerShell tool, NOT Bash, for the build)**
 
 ```powershell
-Set-Location D:\dev\starworks\Astra\bench-compare
-cmd /c '"D:\dev\starworks\Astra\bench-compare\build_one.bat" /std:c++20 /O2 /GL /DNDEBUG /DASTRA_BUILD_DIST /D__SSE2__ /D__SSE4_2__ /arch:AVX /fp:fast /Zc:__cplusplus /EHsc /nologo /I..\include /I..\vendor\Mosaic\include bench_astra.cpp advapi32.lib /link /LTCG'
+Set-Location bench-compare
+cmd /c '"build_one.bat" /std:c++20 /O2 /GL /DNDEBUG /DASTRA_BUILD_DIST /D__SSE2__ /D__SSE4_2__ /arch:AVX /fp:fast /Zc:__cplusplus /EHsc /nologo /I..\include /I..\vendor\Mosaic\include bench_astra.cpp advapi32.lib /link /LTCG'
 typeperf "\Processor(_Total)\% Processor Time" -sc 6
 foreach ($i in 1..6) { .\bench_astra.exe | ForEach-Object { "round$i,$_" } | Add-Content ckpt1.csv; .\bench_flecs.exe | ForEach-Object { "round$i,$_" } | Add-Content ckpt1.csv; .\bench_entt.exe | ForEach-Object { "round$i,$_" } | Add-Content ckpt1.csv }
 ```

@@ -164,7 +164,7 @@ single-threaded.
   moved count (RED: full batch size) and the un-moved entities still have the component and
   are intact.
 
-New `.cpp` test files require regenerating `ide/` via `D:/dev/_shared/tools/premake5.exe vs2022`
+New `.cpp` test files require regenerating `ide/` via `premake5.exe vs2022`
 (never `git add ide/`); appending to an existing test file does not. Match each file's
 `TEST` vs `TEST_F` macro. Net TypeID cost: **+1** component ID.
 
