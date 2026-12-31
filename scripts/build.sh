@@ -9,9 +9,10 @@
 #   scripts/build.sh Release --no-rtti
 #
 # Fetches the premake pinned in scripts/premake.lock into .tools/ (SHA-256
-# checked), generates GNU makefiles, and builds AstraTest plus the
-# AstraCompile16/64 entity-width checks. The compiler comes from CC / CXX
-# (default: the generator's, i.e. gcc on Linux and clang on macOS).
+# checked), generates GNU makefiles, and builds the test binaries (AstraTest,
+# AstraTestNarrow, AstraTestLegacy, AstraTestCold) plus the AstraCompile16/64
+# entity-width checks. The compiler comes from CC / CXX (default: the
+# generator's, i.e. gcc on Linux and clang on macOS).
 set -euo pipefail
 
 usage() { echo "usage: scripts/build.sh <Debug|Release|Dist> [premake options...]" >&2; exit 2; }
