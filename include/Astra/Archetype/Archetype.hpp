@@ -114,12 +114,25 @@ namespace Astra
         // conservative alignment-overhead estimate Initialize() uses. Zero-size
         // archetypes (tag-only / the root archetype every registry carries) store
         // their entities in the chunk's side vector rather than in chunk memory:
-        // give them chunkBytes/64 slots, which reproduces the legacy 256-at-16KB.
+        // give them chunkBytes/64 slots, which reproduces the legacy 256-at-16KB,
+        // or fewer when the per-column regions of enableable tags (version stamps,
+        // disabled words) need the room. 0 == not even one slot fits.
         ASTRA_NODISCARD size_t ComputeCapacityForBytes(size_t chunkBytes) const noexcept
         {
             if (m_perEntitySize == 0)
             {
-                return chunkBytes >> 6;
+                const size_t cap = chunkBytes >> 6;
+                if (ComputeLayoutBytesForCapacity(cap) <= chunkBytes) ASTRA_LIKELY
+                    return cap;
+                // The layout never shrinks as slots are added: bisect for the most that fit.
+                size_t fits = 0;
+                size_t tooMany = cap;
+                while (tooMany - fits > 1)
+                {
+                    const size_t mid = fits + (tooMany - fits) / 2;
+                    (ComputeLayoutBytesForCapacity(mid) <= chunkBytes ? fits : tooMany) = mid;
+                }
+                return fits;
             }
             const size_t usable = chunkBytes > m_alignmentOverhead ? chunkBytes - m_alignmentOverhead : 0;
             size_t cap = usable / m_perEntitySize;
@@ -204,11 +217,12 @@ namespace Astra
         // tick columns. Callers that size a chunk from a known capacity (Deserialize)
         // MUST use this rather than the raw column formula, or the carves would shrink
         // the re-derived capacity below `cap` and overflow. Zero-size archetypes keep
-        // the legacy entity-vector sizing.
+        // the legacy entity-vector sizing, raised to the exact layout when their
+        // per-column regions need more.
         ASTRA_NODISCARD size_t ChunkBytesToHold(size_t cap) const noexcept
         {
             if (m_perEntitySize == 0)
-                return std::max<size_t>(64, cap << 6);
+                return std::max({size_t(64), cap << 6, ComputeLayoutBytesForCapacity(cap)});
             size_t bytes = cap * m_perEntitySize + m_alignmentOverhead;
             const uint16_t ec = m_columnMeta.enableableColumnCount;
             if (ec > 0)
@@ -224,11 +238,19 @@ namespace Astra
             return bytes;
         }
 
+        // Chunk size of a zero-size archetype: the pool's fixed chunk size, or what one
+        // entity needs when its per-column regions outgrow that (up to maxChunkBytes).
+        ASTRA_NODISCARD size_t ZeroSizeChunkBytes() const noexcept
+        {
+            return std::max(m_chunkPool->GetChunkSize(),
+                            std::min(ChunkBytesToHold(1), m_chunkPool->GetMaxChunkBytes()));
+        }
+
         // Grow-as-populate (Phase 2 Unit C part 2): size each NEW chunk from the
         // archetype's current data footprint. Empty archetype -> minChunkBytes;
         // geometric ramp (~1.5x total per chunk at divisor 2) toward maxChunkBytes.
-        // Zero-size archetypes keep the legacy fixed chunk size (entities live in
-        // the side vector; there is nothing to ramp).
+        // Zero-size archetypes do not ramp (entities live in the side vector): see
+        // ZeroSizeChunkBytes.
         //
         // Fit-one-entity floor: the ramp target computed from the data footprint
         // (raw) is never allowed to fall below oneEntityBytes, one entity's own
@@ -248,7 +270,7 @@ namespace Astra
             if (!m_chunkPool)
                 return ArchetypeChunkPool::DEFAULT_CHUNK_SIZE;
             if (m_perEntitySize == 0)
-                return m_chunkPool->GetChunkSize();
+                return ZeroSizeChunkBytes();
             const size_t dataBytes = m_totalCapacity * m_perEntitySize;
             const size_t raw = dataBytes / m_chunkPool->GetGrowDivisor();
             // One entity's footprint INCLUDING the per-column carves (enableable
@@ -1257,6 +1279,15 @@ namespace Astra
                 // reference) is set once and never reassigned, so that pointer is
                 // stable for the life of every chunk created here.
                 const size_t capacity = std::max<size_t>(1, chunkEntityCount);
+                // The size guard above bounds a chunk through its data bytes. A tag-only
+                // chunk has none, only per-column regions, which grow with the count and
+                // the number of columns. No pool saves a chunk above MAX_CHUNK_SIZE, so a
+                // record that needs more is refused before anything is allocated for it.
+                if (archetype->m_perEntitySize == 0 &&
+                    archetype->ComputeLayoutBytesForCapacity(capacity) > ArchetypeChunkPool::MAX_CHUNK_SIZE)
+                {
+                    return ResultType::Err(SerializationError::SizeMismatch);
+                }
                 // ChunkBytesToHold (not the raw column formula) so that when an
                 // enableable archetype's chunk re-derives its capacity via
                 // ComputeCapacityForBytes, the carved disabled-word regions do not
@@ -1413,7 +1444,7 @@ namespace Astra
             const size_t targetBytes = [this]
             {
                 if (!m_chunkPool || m_perEntitySize == 0)
-                    return m_chunkPool ? m_chunkPool->GetChunkSize() : ArchetypeChunkPool::DEFAULT_CHUNK_SIZE;
+                    return m_chunkPool ? ZeroSizeChunkBytes() : ArchetypeChunkPool::DEFAULT_CHUNK_SIZE;
                 const size_t liveBytes = m_entityCount * m_perEntitySize;
                 const size_t raw = liveBytes / m_chunkPool->GetGrowDivisor();
                 // Carve-inclusive one-entity floor, same as NextChunkBytes (reduces
