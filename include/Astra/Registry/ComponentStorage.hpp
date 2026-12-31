@@ -82,7 +82,19 @@ namespace Astra
         // the registered descriptor's Storage trait decides. An unregistered or invalid id
         // answers Table, so the archetype path refuses it exactly as today. Never cached: a
         // module unload or rebind may swap the descriptor.
+        //
+        // One test decides hot or cold for the whole call: both tables below have a cold half
+        // out of line, and a function that may call them needs a frame on every call.
         ASTRA_NODISCARD StorageKind KindOf(ComponentID id) const noexcept
+        {
+            if (id < kHotComponentThreshold) ASTRA_LIKELY
+                return KindOfBody(id);
+            return KindOfCold(id);
+        }
+
+        ASTRA_NODISCARD ASTRA_NOINLINE StorageKind KindOfCold(ComponentID id) const noexcept { return KindOfBody(id); }
+
+        ASTRA_NODISCARD ASTRA_FORCEINLINE StorageKind KindOfBody(ComponentID id) const noexcept
         {
             if (m_universalMask.Test(id))
                 return StorageKind::Universal;
@@ -243,7 +255,7 @@ namespace Astra
         // ================= Sparse sets (spec 2026-10-01 s4.1) =================
 
         // Lookup without creation. Every read path uses this (RULINGS G2).
-        ASTRA_NODISCARD SparseSet* FindSparse(ComponentID id) const noexcept
+        ASTRA_NODISCARD ASTRA_FORCEINLINE SparseSet* FindSparse(ComponentID id) const noexcept
         {
             const IdState* state = m_byId.Find(id);
             return state ? state->sparse.get() : nullptr;
@@ -258,7 +270,7 @@ namespace Astra
         };
 
         // FindSparse with the slot beside it. Never creates.
-        ASTRA_NODISCARD SparseEntry FindSparseEntry(ComponentID id) noexcept
+        ASTRA_NODISCARD ASTRA_FORCEINLINE SparseEntry FindSparseEntry(ComponentID id) noexcept
         {
             IdState* state = m_byId.Find(id);
             return state ? EntryOf(*state) : SparseEntry{};
