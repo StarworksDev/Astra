@@ -83,6 +83,80 @@ TEST(StorageViewAccess, GetOnUniversalAndTrackedMut)
     EXPECT_FLOAT_EQ(std::as_const(treg).GetComponent<SpE>(t)->v, 3.0f);
 }
 
+// Get() stamps by itself: a non-const untracked Sparse yield is a write, whether or not the
+// view ever walked. Here no walk has resolved the view's stores.
+TEST(StorageViewAccess, GetOnAFreshViewStampsAnUntrackedSparseYield)
+{
+    Astra::Registry reg;
+    const Astra::Entity e = reg.CreateEntity<Position>();
+    const Astra::Entity without = reg.CreateEntity<Position>();
+    ASSERT_TRUE(reg.AddComponent(e, PosS{}));
+    const Astra::Tick since = reg.CurrentTick();
+    reg.AdvanceTick();
+    size_t changed = 0;
+    auto countChanged = [&](Astra::Entity, const PosS&) { ++changed; };
+
+    ASSERT_TRUE((reg.CreateView<Position, const PosS>().Get(e).IsOk()));       // read-only
+    ASSERT_TRUE((reg.CreateView<Position, PosS>().Get(without).IsErr()));      // hands nothing out
+    EXPECT_FALSE(reg.IsChanged<PosS>(e, since));
+    reg.CreateView<const PosS, Astra::Changed<PosS>>().Since(since).ForEach(countChanged);
+    EXPECT_EQ(changed, 0u);
+
+    const auto view = reg.CreateView<Position, PosS>();
+    ASSERT_TRUE(view.Get(e).IsOk());
+    EXPECT_TRUE(reg.IsChanged<PosS>(e, since));
+    reg.CreateView<const PosS, Astra::Changed<PosS>>().Since(since).ForEach(countChanged);
+    EXPECT_EQ(changed, 1u);
+}
+
+// The same for an Optional yield, which stamps only when the entity's chunk holds the type.
+TEST(StorageViewAccess, GetOnAFreshViewStampsAnUntrackedSparseOptional)
+{
+    Astra::Registry reg;
+    const Astra::Entity e = reg.CreateEntity<Position>();
+    const Astra::Entity elsewhere = reg.CreateEntity<Position, Velocity>();    // another archetype: no member in its chunk
+    ASSERT_TRUE(reg.AddComponent(e, PosS{}));
+    const Astra::Tick since = reg.CurrentTick();
+    reg.AdvanceTick();
+
+    auto absent = reg.CreateView<Position, Astra::Optional<PosS>>().Get(elsewhere);
+    ASSERT_TRUE(absent.IsOk());
+    EXPECT_EQ(std::get<1>(*absent.GetValue()), nullptr);
+    EXPECT_FALSE(reg.IsChanged<PosS>(e, since));
+
+    auto present = reg.CreateView<Position, Astra::Optional<PosS>>().Get(e);
+    ASSERT_TRUE(present.IsOk());
+    EXPECT_NE(std::get<1>(*present.GetValue()), nullptr);
+    EXPECT_TRUE(reg.IsChanged<PosS>(e, since));
+}
+
+// A view that last walked before the set existed remembers "no set". Get() must not rely on it.
+TEST(StorageViewAccess, GetStampsASetCreatedAfterTheViewsLastWalk)
+{
+    Astra::Registry reg;
+    const Astra::Entity e = reg.CreateEntity<Position>();
+    auto required = reg.CreateView<Position, PosS>();
+    auto optional = reg.CreateView<Position, Astra::Optional<PosS>>();
+    size_t visits = 0;
+    required.ForEach([&](Astra::Entity, Position&, PosS&) { ++visits; });
+    EXPECT_EQ(visits, 0u);
+    optional.ForEach([&](Astra::Entity, Position&, PosS* s) { ++visits; EXPECT_EQ(s, nullptr); });
+    EXPECT_EQ(visits, 1u);
+
+    ASSERT_TRUE(reg.AddComponent(e, PosS{}));                                  // creates the set
+    Astra::Tick since = reg.CurrentTick();
+    reg.AdvanceTick();
+    EXPECT_FALSE(reg.IsChanged<PosS>(e, since));
+    ASSERT_TRUE(required.Get(e).IsOk());
+    EXPECT_TRUE(reg.IsChanged<PosS>(e, since));
+
+    since = reg.CurrentTick();
+    reg.AdvanceTick();
+    EXPECT_FALSE(reg.IsChanged<PosS>(e, since));
+    ASSERT_TRUE(optional.Get(e).IsOk());
+    EXPECT_TRUE(reg.IsChanged<PosS>(e, since));
+}
+
 // RULINGS Task 29 (from Task 22 review): an ENABLEABLE Universal REQUIRED argument.
 TEST(StorageViewAccess, EnableableUniversalRequiredGetContainsSingle)
 {

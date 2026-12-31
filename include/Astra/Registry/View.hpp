@@ -2090,7 +2090,7 @@ namespace Astra
             const ArchetypeColumnMeta& cm = rec->archetype->GetColumnMeta();
             const size_t i = rec->location.GetEntityIndex();
             if constexpr (Stamp)
-                StampVisit<Par>(chunk, cm, now, reqSeq, optSeq);
+                StampVisit<Par>(chunk, cm, m_stores, now, reqSeq, optSeq);
             std::tuple<Fetch<std::tuple_element_t<ReqIs, RequiredTypes>>...> req{
                 MakeFetch<std::tuple_element_t<ReqIs, RequiredTypes>>(chunk, cm, m_stores)... };
             std::tuple<Fetch<std::tuple_element_t<OptIs, OptionalTypes>>...> opt{
@@ -2499,19 +2499,20 @@ namespace Astra
         // Coarse write stamp of a non-const UNTRACKED Sparse yield: the per-component
         // version IsChanged reads for untracked Sparse (Task 20), once per visited chunk
         // -- the Table column stamp's twin. SHARED LOCATION (Task 28 atomic_ref pass):
-        // ComponentStorage's coarse slot for this component, resolved with the stores.
+        // ComponentStorage's coarse slot for this component, resolved with the stores (`st`:
+        // a walk's m_stores, or the ones Get() resolved for its one entity).
         // `Gated` (Optional yields): stamp only when this chunk holds the type -- Table
         // parity, where an Optional absent from the archetype has no column to stamp.
         // Required args are already guaranteed present by RequirePresent. A Sparse-trait
         // type declared Universal in this registry is skipped (it has no `coarse`): its
         // coarse version is never read (StoreTickNewer reads the page version).
         template<typename T, bool Gated, bool Par>
-        ASTRA_FORCEINLINE void StampSparseCoarse([[maybe_unused]] ArchetypeChunk* chunk, [[maybe_unused]] Tick now) const
+        ASTRA_FORCEINLINE void StampSparseCoarse([[maybe_unused]] ArchetypeChunk* chunk, [[maybe_unused]] const StoreArray& st, [[maybe_unused]] Tick now) const
         {
             using Bare = std::remove_const_t<T>;
             if constexpr (Detail::IsMutableYield<T> && !IsChangeTrackedV<Bare> && StorageOfV<Bare> == Storage::Sparse)
             {
-                const StoreRef& s = m_stores[PlanIndex<Bare>];
+                const StoreRef& s = st[PlanIndex<Bare>];
                 if (!s.coarse)
                     return;
                 if constexpr (Gated)
@@ -2531,12 +2532,12 @@ namespace Astra
         // chunk stamps once -- the Table column versions and the untracked-Sparse coarse
         // versions. Tasks 28 and 29 call this instead of repeating the folds.
         template<bool Par = false, size_t... ReqIs, size_t... OptIs>
-        ASTRA_FORCEINLINE void StampVisit(ArchetypeChunk* chunk, const ArchetypeColumnMeta& cm, Tick now,
+        ASTRA_FORCEINLINE void StampVisit(ArchetypeChunk* chunk, const ArchetypeColumnMeta& cm, const StoreArray& st, Tick now,
                                           std::index_sequence<ReqIs...> reqSeq, std::index_sequence<OptIs...> optSeq) const
         {
             StampChunkStorage<Par>(chunk, cm, now, reqSeq, optSeq);
-            (StampSparseCoarse<std::tuple_element_t<ReqIs, RequiredTypes>, false, Par>(chunk, now), ...);
-            (StampSparseCoarse<std::tuple_element_t<OptIs, OptionalTypes>, true, Par>(chunk, now), ...);
+            (StampSparseCoarse<std::tuple_element_t<ReqIs, RequiredTypes>, false, Par>(chunk, st, now), ...);
+            (StampSparseCoarse<std::tuple_element_t<OptIs, OptionalTypes>, true, Par>(chunk, st, now), ...);
         }
 
         // Per-entity write stamp of a non-const UNTRACKED Universal required yield: its
@@ -2742,7 +2743,7 @@ namespace Astra
             // Coarse stamp after every whole-chunk reject (Ruling B: a skipped chunk is
             // not "visited" and must not be stamped).
             if constexpr (Stamp)
-                StampVisit<Par>(chunk, cm, now, reqSeq, optSeq);
+                StampVisit<Par>(chunk, cm, m_stores, now, reqSeq, optSeq);
 
             w.req = { MakeFetch<std::tuple_element_t<ReqIs, RequiredTypes>>(chunk, cm, m_stores)... };
             w.opt = { MakeFetch<std::tuple_element_t<OptIs, OptionalTypes>>(chunk, cm, m_stores)... };
@@ -2889,7 +2890,7 @@ namespace Astra
             const size_t i = rec->location.GetEntityIndex();
             const Tick now = m_archetypeManager->CurrentTick();
 
-            StampVisit<false>(chunk, cm, now, reqSeq, optSeq);   // Task 25's shared stamp block
+            StampVisit<false>(chunk, cm, st, now, reqSeq, optSeq);   // Task 25's shared stamp block
             std::tuple<Fetch<std::tuple_element_t<ReqIs, RequiredTypes>>...> req{
                 MakeFetch<std::tuple_element_t<ReqIs, RequiredTypes>>(chunk, cm, st)... };
             std::tuple<Fetch<std::tuple_element_t<OptIs, OptionalTypes>>...> opt{
@@ -2950,7 +2951,7 @@ namespace Astra
                 // untracked Sparse/Universal write is stamped here, like ForEach's visit.
                 const Tick now = m_archetypeManager->CurrentTick();
                 (StampRequiredStore<std::tuple_element_t<ReqIs, RequiredTypes>, false>(std::get<ReqIs>(req), e, now), ...);
-                (StampSparseCoarse<std::tuple_element_t<ReqIs, RequiredTypes>, false, false>(chunk, now), ...);
+                (StampSparseCoarse<std::tuple_element_t<ReqIs, RequiredTypes>, false, false>(chunk, m_stores, now), ...);
             }
             return ok;
         }
