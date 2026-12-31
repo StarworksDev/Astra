@@ -255,7 +255,7 @@ TEST(TagOnlyChunk, LoadRefusesAChunkLargerThanAnyPoolMakes)
         return result.IsErr() ? *result.GetError() : Astra::SerializationError::None;
     };
 
-    EXPECT_NE(load(127), Astra::SerializationError::SizeMismatch);   // 1040892 bytes: fails on the missing entities
+    EXPECT_NE(load(127), Astra::SerializationError::SizeMismatch);   // 1040896 bytes: fails on the missing entities
     EXPECT_EQ(load(128), Astra::SerializationError::SizeMismatch);   // 1049088 bytes
 }
 
