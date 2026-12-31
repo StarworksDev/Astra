@@ -78,7 +78,10 @@ namespace
             {
                 const Astra::Entity e = reg->CreateEntity<Position, EnTag>();
                 reg->GetComponent<Position>(e)->x = static_cast<float>(i);
-                if (i % 2 == 1) EXPECT_TRUE(reg->SetEnabledByID(e, Astra::TypeID<EnTag>::Value(), false));
+                if (i % 2 == 1)
+                {
+                    EXPECT_TRUE(reg->SetEnabledByID(e, Astra::TypeID<EnTag>::Value(), false));
+                }
                 tagEntities.push_back(e);
             }
             for (int i = 0; i < 3; ++i)
@@ -87,7 +90,10 @@ namespace
                 Hierarchy h{};
                 h.parent = 200u + static_cast<uint32_t>(i);
                 EXPECT_TRUE(reg->AddComponentByID(e, hierId, &h, sizeof(h)));
-                if (i == 1) EXPECT_TRUE(reg->SetEnabledByID(e, hierId, false));
+                if (i == 1)
+                {
+                    EXPECT_TRUE(reg->SetEnabledByID(e, hierId, false));
+                }
                 sparseEntities.push_back(e);
             }
         }

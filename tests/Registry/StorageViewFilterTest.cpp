@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <Astra/Astra.hpp>
+#include <Astra/Commands/CommandBuffer.hpp>
 #include <map>
 #include <set>
 #include <span>
@@ -245,21 +246,25 @@ TEST(StorageViewFilter, UniversalPageCursorRetestsLiveness)
     EXPECT_EQ(col->GetCached(b, cur), nullptr);               // the stale handle still misses
 }
 
-// s4.3 memory safety: a callback that destroys every entity of a single-page chunk frees the
-// Universal page the walk's cursor is sitting on. The walk must finish without touching it.
-TEST(StorageViewFilter, UniversalWalkSurvivesDestroyingTheWholePage)
+// Structural changes are not allowed inside ForEach, so a callback records them in a
+// CommandBuffer and Execute applies them after the walk. The walk then sees every entity, and
+// destroying them all, which frees the single Universal page, leaves the storage consistent.
+TEST(StorageViewFilter, DestroysRecordedDuringAUniversalWalkEmptyThePageOnExecute)
 {
     auto reg = MakeRegistry<Health>();
     std::vector<Astra::Entity> es;
     for (int i = 0; i < 8; ++i) es.push_back(reg->CreateEntity<Position>());
 
+    Astra::CommandBuffer cmd(reg.get());
     size_t visits = 0;
-    reg->CreateView<Position, Health>().ForEach([&](Astra::Entity, Position&, Health&)
+    reg->CreateView<Position, Health>().ForEach([&](Astra::Entity e, Position&, Health&)
     {
-        if (++visits == 1)
-            for (Astra::Entity e : es) reg->DestroyEntity(e);
+        ++visits;
+        cmd.DestroyEntity(e);
     });
-    EXPECT_EQ(visits, 1u);
+    EXPECT_EQ(visits, 8u);
+    ASSERT_TRUE(cmd.Execute().IsOk());
+
     EXPECT_EQ((reg->CreateView<Position, Health>().Size()), 0u);
     size_t after = 0;
     reg->CreateView<Position, Health>().ForEach([&](Astra::Entity, Position&, Health&) { ++after; });
@@ -267,24 +272,27 @@ TEST(StorageViewFilter, UniversalWalkSurvivesDestroyingTheWholePage)
     EXPECT_TRUE(reg->ValidateStorageInvariants().empty());
 }
 
-// Same, but the callback also recycles ids (create after destroy), so a fresh page may take
-// the freed page's index while the walk still holds the old one.
-TEST(StorageViewFilter, UniversalWalkSurvivesDestroyThenCreateInTheCallback)
+// Same, with a replacement entity recorded beside each destroy: the walk visits only the
+// entities that existed when it started, and after Execute the replacements hold the
+// Universal component.
+TEST(StorageViewFilter, DestroysAndCreatesRecordedDuringAUniversalWalkApplyOnExecute)
 {
     auto reg = MakeRegistry<Health>();
     std::vector<Astra::Entity> es;
     for (int i = 0; i < 8; ++i) es.push_back(reg->CreateEntity<Position>());
 
+    Astra::CommandBuffer cmd(reg.get());
     size_t visits = 0;
-    reg->CreateView<Position, Health>().ForEach([&](Astra::Entity, Position&, Health&)
+    reg->CreateView<Position, Health>().ForEach([&](Astra::Entity e, Position&, Health&)
     {
-        if (++visits == 1)
-        {
-            for (Astra::Entity e : es) reg->DestroyEntity(e);
-            for (int i = 0; i < 8; ++i) reg->CreateEntity<Position>();
-        }
+        ++visits;
+        cmd.DestroyEntity(e);
+        cmd.AddComponent(cmd.CreateEntity(), Position{});
     });
-    EXPECT_GE(visits, 1u);
+    EXPECT_EQ(visits, 8u);
+    ASSERT_TRUE(cmd.Execute().IsOk());
+
+    for (Astra::Entity e : es) EXPECT_EQ(reg->GetComponent<Health>(e), nullptr);
     EXPECT_EQ((reg->CreateView<Position, Health>().Size()), 8u);
     size_t after = 0;
     reg->CreateView<Position, Health>().ForEach([&](Astra::Entity, Position&, Health&) { ++after; });
