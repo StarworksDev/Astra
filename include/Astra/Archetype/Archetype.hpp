@@ -729,6 +729,11 @@ namespace Astra
             const ArchetypeColumnMeta& dm = m_columnMeta;
             const ArchetypeColumnMeta& sm = srcArchetype.m_columnMeta;
 
+            // Sparse presence bits are NOT carried here: the caller (ArchetypeManager::
+            // MoveEntity) carries them from the source record's chunk. Checking here would
+            // resolve both chunks even when the destination has no columns at all (every
+            // remove of an entity's last component), which the column walk never does.
+
             // Merge-join over the two archetypes' storage columns -- both sorted ascending by id
             // (BuildColumnMeta guarantees this). For each destination column: a matching source
             // column is moved (std::memcpy for a trivially-copyable component, MoveConstruct
@@ -778,12 +783,6 @@ namespace Astra
                 }
                 ++a;
             }
-
-            // Sparse presence carry (storage policies, spec s5.3). Presence follows the
-            // entity whatever the column sets are; the source bits are cleared by the
-            // caller's swap-remove of the source.
-            if (srcChunk->HasSparseBlocks()) ASTRA_UNLIKELY
-                dstChunk->CarrySparseBits(*srcChunk, srcEntityIndex, dstEntityIndex);
         }
 
         template<Component T>
@@ -2217,7 +2216,22 @@ namespace Astra
             ForEachImpl<Components...>(chunk.get(), count, std::forward<Func>(func), std::index_sequence_for<Components...>{});
         }
 
-        std::pair<size_t, bool> GetOrCreateChunk()
+        // The fast path (the cached first non-full chunk still has room) is forced
+        // inline: every single-entity placement goes through AllocateEntitySlot, and
+        // left to itself the optimizer stops inlining this into it once
+        // AllocateEntitySlot has many callers, adding a call to every create and move.
+        // The scan and the chunk append stay out of line in GetOrCreateChunkSlow.
+        ASTRA_FORCEINLINE std::pair<size_t, bool> GetOrCreateChunk()
+        {
+            const size_t chunkIndex = m_firstNonFullChunkIndex;
+            if (m_initialized && chunkIndex < m_chunks.size() && !m_chunks[chunkIndex]->IsFull()) ASTRA_LIKELY
+            {
+                return {chunkIndex, false};
+            }
+            return GetOrCreateChunkSlow();
+        }
+
+        ASTRA_NOINLINE std::pair<size_t, bool> GetOrCreateChunkSlow()
         {
             if (!m_initialized) ASTRA_UNLIKELY
             {
@@ -2228,13 +2242,7 @@ namespace Astra
                 return {INVALID_CHUNK_INDEX, false};
             }
 
-            size_t chunkIndex = m_firstNonFullChunkIndex;
-
-            if (chunkIndex < m_chunks.size() && !m_chunks[chunkIndex]->IsFull()) ASTRA_LIKELY
-            {
-                return {chunkIndex, false};
-            }
-            
+            size_t chunkIndex;
             for (chunkIndex = m_firstNonFullChunkIndex; chunkIndex < m_chunks.size(); ++chunkIndex)
             {
                 if (!m_chunks[chunkIndex]->IsFull()) ASTRA_LIKELY

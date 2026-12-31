@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <atomic>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -81,6 +83,7 @@ namespace Astra
             {
                 if (hooks)
                     m_walk.p = new HookWalk{ hooks };
+                ResolveIds(std::index_sequence_for<Components...>{});
                 Seek();
             }
 
@@ -192,7 +195,7 @@ namespace Astra
                 ArchetypeChunk* chunk = archetype->GetChunks()[chunkIndex].get();
                 m_chunkEntityCount = chunk->GetCount();
                 m_entities = chunk->GetEntities().data();
-                m_componentArrays = std::tuple{chunk->GetComponentArray<std::remove_const_t<Components>>()...};
+                LoadColumnBases(chunk, std::index_sequence_for<Components...>{});
                 if (m_walk.p)
                 {
                     if (!TakeRun(HookEnter(*m_walk.p, archetype, chunk, m_chunkEntityCount)))
@@ -215,11 +218,63 @@ namespace Astra
             {
                 if constexpr ((Detail::IsMutableYield<Components> || ...))
                 {
-                    const ArchetypeColumnMeta& cm = archetype->GetColumnMeta();
-                    ((Detail::IsMutableYield<Components>
-                        ? StampColumnIfPresent(chunk, cm.idToColumn[TypeID<std::remove_const_t<Components>>::Value()])
-                        : void()), ...);
+                    StampYields(archetype->GetColumnMeta(), chunk, std::index_sequence_for<Components...>{});
                 }
+            }
+            template<size_t... Is>
+            ASTRA_FORCEINLINE void StampYields(const ArchetypeColumnMeta& cm, ArchetypeChunk* chunk, std::index_sequence<Is...>) noexcept
+            {
+                ((Detail::IsMutableYield<Components>
+                    ? StampColumnIfPresent(chunk, cm.idToColumn[YieldId<Is>()])
+                    : void()), ...);
+            }
+
+            // Each yield's component id, for the column bases and the stamp of every chunk the
+            // walk enters. TypeID<T>::Value() may be a call (a guarded static), and made at chunk
+            // entry it leaves the bases already loaded live across it: gcc then keeps them on the
+            // stack for the whole walk, one reload per base per entity. So outside MSVC the
+            // constructor copies the ids into s_ids once, and chunk entry reads them with plain
+            // loads. A TypeID never changes once assigned, so every walk stores the same values;
+            // the slots are atomic only so that walks on several threads may store them at once.
+            // MSVC keeps the lookup at chunk entry: every way of moving it out that was measured
+            // (ids in the iterator, in the View, or in these slots) made MSVC's range-for loops
+            // reload more per entity.
+#if defined(_MSC_VER) && !defined(__clang__)
+            template<size_t... Is>
+            ASTRA_FORCEINLINE static void ResolveIds(std::index_sequence<Is...>) noexcept {}
+            template<size_t I>
+            ASTRA_FORCEINLINE static ComponentID YieldId() noexcept
+            {
+                return TypeID<std::remove_const_t<std::tuple_element_t<I, std::tuple<Components...>>>>::Value();
+            }
+#else
+            inline static std::array<std::atomic<ComponentID>, sizeof...(Components)> s_ids{};
+
+            template<size_t... Is>
+            ASTRA_FORCEINLINE static void ResolveIds(std::index_sequence<Is...>) noexcept
+            {
+                (s_ids[Is].store(TypeID<std::remove_const_t<Components>>::Value(), std::memory_order_relaxed), ...);
+            }
+            template<size_t I>
+            ASTRA_FORCEINLINE static ComponentID YieldId() noexcept
+            {
+                return s_ids[I].load(std::memory_order_relaxed);
+            }
+#endif
+
+            // Same as chunk->GetComponentArray<C>() per yield, from the resolved ids.
+            template<size_t... Is>
+            ASTRA_FORCEINLINE void LoadColumnBases(ArchetypeChunk* chunk, std::index_sequence<Is...>) noexcept
+            {
+                ((std::get<Is>(m_componentArrays) = ColumnBase<Components>(chunk, YieldId<Is>())), ...);
+            }
+            template<typename C>
+            ASTRA_FORCEINLINE static std::remove_const_t<C>* ColumnBase([[maybe_unused]] ArchetypeChunk* chunk, [[maybe_unused]] ComponentID id) noexcept
+            {
+                if constexpr (std::is_empty_v<std::remove_const_t<C>>)
+                    return nullptr;
+                else
+                    return reinterpret_cast<std::remove_const_t<C>*>(chunk->GetComponentArrayByID(id));
             }
             ASTRA_FORCEINLINE void StampColumnIfPresent(ArchetypeChunk* chunk, int col) noexcept
             {
