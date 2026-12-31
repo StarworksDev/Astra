@@ -11,7 +11,7 @@
 namespace
 {
     // A minimal single-column meta (one 16-byte trivial payload) for raw pool tests.
-    // Uses a static ComponentDescriptor so no ComponentID is registered (TypeID ceiling).
+    // Uses a static ComponentDescriptor so no ComponentID is registered.
     Astra::ArchetypeColumnMeta MakeSingleColumnMeta()
     {
         static Astra::ComponentDescriptor desc = []

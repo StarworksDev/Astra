@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 #include "../TestComponents.hpp"
+#include "../Support/RawDescriptors.hpp"
 #include "Astra/Component/ComponentRegistry.hpp"
 #include "Astra/Archetype/Archetype.hpp"
 #include "Astra/Serialization/BinaryWriter.hpp"
@@ -30,17 +31,11 @@ protected:
     std::vector<Astra::ComponentDescriptor> GetDescriptors(const Astra::ComponentMask& mask)
     {
         std::vector<Astra::ComponentDescriptor> descriptors;
-        for (Astra::ComponentID id = 0; id < Astra::MAX_COMPONENTS; ++id)
+        registry.ForEachComponent([&](Astra::ComponentID id, const Astra::ComponentDescriptor& desc)
         {
             if (mask.Test(id))
-            {
-                const auto* desc = registry.GetComponentDescriptor(id);
-                if (desc)
-                {
-                    descriptors.push_back(*desc);
-                }
-            }
-        }
+                descriptors.push_back(desc);
+        });
         return descriptors;
     }
 };
@@ -1142,17 +1137,11 @@ TEST(ArchetypeColumnMeta, BuiltOnceExcludesTagsAndMapsIds)
     auto mask = Astra::MakeComponentMask<Position, Velocity>();
 
     std::vector<Astra::ComponentDescriptor> descriptors;
-    for (Astra::ComponentID id = 0; id < Astra::MAX_COMPONENTS; ++id)
+    registry.ForEachComponent([&](Astra::ComponentID id, const Astra::ComponentDescriptor& desc)
     {
         if (mask.Test(id))
-        {
-            const auto* desc = registry.GetComponentDescriptor(id);
-            if (desc)
-            {
-                descriptors.push_back(*desc);
-            }
-        }
-    }
+            descriptors.push_back(desc);
+    });
     ASSERT_EQ(descriptors.size(), 2u);
 
     Astra::ArchetypeChunkPool componentPool;
@@ -1191,17 +1180,11 @@ TEST(ArchetypeColumnMeta, TagExcludedAndComplexFlag)
     auto mask = Astra::MakeComponentMask<Player, Tracked>();
 
     std::vector<Astra::ComponentDescriptor> descriptors;
-    for (Astra::ComponentID id = 0; id < Astra::MAX_COMPONENTS; ++id)
+    registry.ForEachComponent([&](Astra::ComponentID id, const Astra::ComponentDescriptor& desc)
     {
         if (mask.Test(id))
-        {
-            const auto* desc = registry.GetComponentDescriptor(id);
-            if (desc)
-            {
-                descriptors.push_back(*desc);
-            }
-        }
-    }
+            descriptors.push_back(desc);
+    });
     ASSERT_EQ(descriptors.size(), 2u);
 
     Astra::ArchetypeChunkPool componentPool;
@@ -1226,7 +1209,7 @@ TEST(ArchetypeColumnMeta, TagExcludedAndComplexFlag)
 // W3: BuildColumnMeta must SORT columns ascending by id even when Initialize receives the
 // descriptors in a NON-ascending order. The cross-archetype merge-join move (MoveEntityFrom)
 // depends on both archetypes' column lists being ascending; the other ArchetypeColumnMeta tests
-// feed ascending descriptors (GetDescriptors iterates ids 0..MAX_COMPONENTS), so they'd still
+// feed ascending descriptors (GetDescriptors walks the ids in order), so they'd still
 // pass if the std::sort were dropped. Feed REVERSED-id-order descriptors and assert the meta
 // comes out ascending with ColumnOf round-tripping -- this exercises the sort itself.
 TEST(ArchetypeColumnMeta, ColumnsSortedAscendingRegardlessOfInitializeOrder)
@@ -1240,19 +1223,14 @@ TEST(ArchetypeColumnMeta, ColumnsSortedAscendingRegardlessOfInitializeOrder)
     auto mask = Astra::MakeComponentMask<Position, Velocity, Health>();
 
     // Build descriptors in DESCENDING id order (reversed vs. every real call site, which feeds
-    // ascending). Iterating ids high->low guarantees a non-ascending input for the sort.
+    // ascending): collected in id order, then reversed.
     std::vector<Astra::ComponentDescriptor> descriptors;
-    for (int id = static_cast<int>(Astra::MAX_COMPONENTS) - 1; id >= 0; --id)
+    registry.ForEachComponent([&](Astra::ComponentID id, const Astra::ComponentDescriptor& desc)
     {
-        if (mask.Test(static_cast<Astra::ComponentID>(id)))
-        {
-            const auto* desc = registry.GetComponentDescriptor(static_cast<Astra::ComponentID>(id));
-            if (desc)
-            {
-                descriptors.push_back(*desc);
-            }
-        }
-    }
+        if (mask.Test(id))
+            descriptors.push_back(desc);
+    });
+    std::reverse(descriptors.begin(), descriptors.end());
     ASSERT_EQ(descriptors.size(), 3u);
     // Sanity: the input really is non-ascending, so a dropped std::sort would be observable.
     EXPECT_GT(descriptors.front().id, descriptors.back().id);
@@ -1479,6 +1457,35 @@ TEST(ArchetypeEdges, HotOnlyAllocatesNoColdEdges)
     a.SetAddEdge(3, nullptr);
     EXPECT_EQ(a.GetAddEdge(3), nullptr);
     EXPECT_EQ(a.EdgeBytes(), 2u * kHotComponentThreshold * sizeof(Archetype*));
+}
+
+// A whole archetype of hot ids pays nothing for cold support: no spill words in its
+// mask, no cold columns, no cold edge entries.
+TEST(Archetype, HotOnlyAllocatesNoColdStorage)
+{
+    using namespace Astra;
+    ComponentMask mask;
+    std::vector<ComponentDescriptor> descriptors;
+    for (const ComponentID id : {ComponentID(3), ComponentID(7), ComponentID(100)})
+    {
+        mask.Set(id);
+        descriptors.push_back(TestSupport::RawDescriptor(id));
+    }
+    ArchetypeChunkPool pool;
+    Archetype a(mask);
+    a.SetComponentPool(&pool);
+    a.Initialize(descriptors);
+    ASSERT_TRUE(a.IsInitialized());
+    Archetype other(ComponentMask{});
+    a.SetAddEdge(4, &other);
+    a.SetRemoveEdge(7, &other);
+
+    EXPECT_FALSE(a.GetMask().HasCold());
+    EXPECT_EQ(mask.spill.capacity(), 0u);              // built bit by bit: no allocation
+    EXPECT_EQ(a.GetMask().spill.capacity(), 0u);
+    EXPECT_EQ(a.GetColumnMeta().columnCount, 3u);
+    EXPECT_EQ(a.GetColumnMeta().firstColdColumn, a.GetColumnMeta().columnCount);
+    EXPECT_EQ(a.EdgeBytes(), 2u * kHotComponentThreshold * sizeof(Archetype*));   // the two hot arrays only
 }
 
 // Cold ids cost one sorted entry each, and no hot array is allocated for them.

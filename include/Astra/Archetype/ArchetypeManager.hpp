@@ -330,8 +330,8 @@ namespace Astra
 
             EntityRecord& oldLoc = *rec;
             ComponentID componentId = TypeID<T>::Value();
-            if (componentId >= MAX_COMPONENTS) ASTRA_UNLIKELY
-                return nullptr;   // registration refused (ID-space exhausted): typed-path parity with the ByID guard
+            if (componentId == INVALID_COMPONENT) ASTRA_UNLIKELY
+                return nullptr;   // no id (collision or id space used up): typed-path parity with the ByID guard
 
             if (oldLoc.archetype->GetMask().Test(componentId)) ASTRA_UNLIKELY
                 return nullptr;
@@ -357,8 +357,8 @@ namespace Astra
                 return;
             registry->RegisterComponent<T>();
             ComponentID componentID = TypeID<T>::Value();
-            if (componentID >= MAX_COMPONENTS) ASTRA_UNLIKELY
-                return;   // registration refused (ID-space exhausted): typed-path parity with the ByID guard
+            if (componentID == INVALID_COMPONENT) ASTRA_UNLIKELY
+                return;   // no id (collision or id space used up): typed-path parity with the ByID guard
 
             auto batches = GroupEntitiesByArchetype(entities,
                 [componentID](Archetype* arch)
@@ -558,19 +558,18 @@ namespace Astra
         }
 
         // The validated record for a typed COLUMN access (non-tag), or nullptr: live handle,
-        // located, `id` in range, chunk present.
+        // located, a valid `id`, chunk present.
         ASTRA_NODISCARD ASTRA_FORCEINLINE EntityRecord* ColumnRecord(Entity entity, ComponentID id)
         {
             EntityRecord* rec = m_records->GetRecord(entity.GetID());
             if (!rec || rec->version != entity.GetVersion() || !rec->archetype) ASTRA_UNLIKELY
                 return nullptr;
 
-            // Load-bearing guard, not decoration: the old path's safety for
-            // over-ceiling/collision-refused ids (INVALID_COMPONENT, Theme E) came
-            // from Bitmap::Test's internal range check, which this fast path skips.
-            // Without it, ColumnOf(id) is an OOB read in Release. Register-only
-            // compare -- zero memory traffic. Spec sec 4.4/4.5.
-            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY
+            // A type that was refused an id carries INVALID_COMPONENT, which names no
+            // column; turn it away before any chunk is touched. Every other id is safe
+            // to look up: one this archetype lacks, or nothing registered, misses in
+            // ColumnOf. Register-only compare -- zero memory traffic. Spec sec 4.4/4.5.
+            if (id == INVALID_COMPONENT) ASTRA_UNLIKELY
                 return nullptr;
 
             // Defense-in-depth (Lever 1 final-review Minor #1): a record can hold
@@ -660,7 +659,7 @@ namespace Astra
         bool MarkWritten(Entity entity, ComponentID id)
         {
             const EntityRecord* rec = GetEntityRecord(entity);
-            if (!rec || !rec->chunk || id >= MAX_COMPONENTS) ASTRA_UNLIKELY
+            if (!rec || !rec->chunk || id == INVALID_COMPONENT) ASTRA_UNLIKELY
                 return false;
             const ArchetypeColumnMeta& cm = rec->archetype->GetColumnMeta();
             const int col = cm.ColumnOf(id);
@@ -1393,16 +1392,11 @@ namespace Astra
 
             std::vector<ComponentDescriptor> componentDescriptors;
 
-            for (ComponentID id = 0; id < MAX_COMPONENTS; ++id)
+            mask.ForEachSetBit([&](ComponentID id)
             {
-                if (mask.Test(id)) ASTRA_UNLIKELY
-                {
-                    if (const auto* desc = registry.GetComponentDescriptor(id)) ASTRA_LIKELY
-                    {
-                        componentDescriptors.push_back(*desc);
-                    }
-                }
-            }
+                if (const auto* desc = registry.GetComponentDescriptor(id)) ASTRA_LIKELY
+                    componentDescriptors.push_back(*desc);
+            });
 
             // Always initialize archetype, even with empty component list
             ptr->Initialize(componentDescriptors);

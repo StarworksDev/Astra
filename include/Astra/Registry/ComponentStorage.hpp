@@ -62,7 +62,7 @@ namespace Astra
             m_componentOfSlot.fill(INVALID_COMPONENT);
             for (const UniversalSpec& spec : universal)
             {
-                if (!ASTRA_ENSURE(spec.id < MAX_COMPONENTS,
+                if (!ASTRA_ENSURE(spec.id != INVALID_COMPONENT,
                         "UniversalSpec: invalid ComponentID (unregistrable or id-refused type) -- declaration ignored")) ASTRA_UNLIKELY
                     continue;
                 if (spec.registerComponent && m_registry)
@@ -79,13 +79,11 @@ namespace Astra
         ComponentStorage& operator=(const ComponentStorage&) = delete;
 
         // Effective layout of `id` in this registry: Universal wins over the trait, otherwise
-        // the registered descriptor's Storage trait decides. An unregistered or out-of-range id
+        // the registered descriptor's Storage trait decides. An unregistered or invalid id
         // answers Table, so the archetype path refuses it exactly as today. Never cached: a
         // module unload or rebind may swap the descriptor.
         ASTRA_NODISCARD StorageKind KindOf(ComponentID id) const noexcept
         {
-            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY
-                return StorageKind::Table;
             if (m_universalMask.Test(id))
                 return StorageKind::Universal;
             const ComponentDescriptor* desc = m_registry ? m_registry->GetComponentDescriptor(id) : nullptr;
@@ -106,7 +104,7 @@ namespace Astra
         // add then fails.
         int AcquireSparseSlot(ComponentID id)
         {
-            if (!ASTRA_ENSURE(id < MAX_COMPONENTS, "AcquireSparseSlot: invalid ComponentID")) ASTRA_UNLIKELY
+            if (!ASTRA_ENSURE(id != INVALID_COMPONENT, "AcquireSparseSlot: invalid ComponentID")) ASTRA_UNLIKELY
                 return -1;
             IdState& state = m_byId.GetOrCreate(id);
             if (state.slot >= 0)
@@ -168,7 +166,7 @@ namespace Astra
         // Table-trait Get/Has can decide its routing without touching the registry (G4).
         ASTRA_NODISCARD bool IsDeclaredUniversal(ComponentID id) const noexcept
         {
-            return id < MAX_COMPONENTS && m_universalMask.Test(id);
+            return m_universalMask.Test(id);
         }
 
         // True once any universal column or sparse set exists. The Registry's destroy paths
@@ -195,7 +193,7 @@ namespace Astra
         // and for an id whose descriptor is not registered.
         UniversalColumn* Universal(ComponentID id)
         {
-            if (id >= MAX_COMPONENTS || KindOf(id) != StorageKind::Universal) ASTRA_UNLIKELY
+            if (KindOf(id) != StorageKind::Universal) ASTRA_UNLIKELY
                 return nullptr;
             std::unique_ptr<UniversalColumn>& owned = m_byId.GetOrCreate(id).universal;
             if (!owned) ASTRA_UNLIKELY
@@ -258,7 +256,7 @@ namespace Astra
         // so Release never silently writes it elsewhere. Insert-path only.
         SparseSet* Sparse(ComponentID id)
         {
-            if (id >= MAX_COMPONENTS || KindOf(id) != StorageKind::Sparse) ASTRA_UNLIKELY
+            if (KindOf(id) != StorageKind::Sparse) ASTRA_UNLIKELY
                 return nullptr;
             std::unique_ptr<SparseSet>& owned = m_byId.GetOrCreate(id).sparse;
             if (!owned) ASTRA_UNLIKELY

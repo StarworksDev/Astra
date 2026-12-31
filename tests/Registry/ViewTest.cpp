@@ -12,7 +12,7 @@
 
 // Enableable-components suite (spec 2026-07-25 §2/§5). EnA / EnB are the suite's
 // two ASTRA_ENABLEABLE components -- reuse them, do NOT introduce new types
-// (TypeID ceiling). CreateEntity<EnA>() auto-registers them.
+// (each one grows the binary). CreateEntity<EnA>() auto-registers them.
 using EnA = Astra::Test::Hierarchy;
 using EnB = Astra::Test::Timer;
 

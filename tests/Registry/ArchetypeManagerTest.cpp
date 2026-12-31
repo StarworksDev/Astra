@@ -1055,9 +1055,16 @@ TEST_F(ArchetypeManagerTest, WithIDFormsMatchTheTypedForms)
     EXPECT_EQ(manager->GetComponentMutWithID<Velocity>(e, velId), nullptr);
     EXPECT_FALSE(manager->HasComponentWithID(e, velId));
 
-    // An id past the ceiling is refused, not read out of bounds.
-    EXPECT_EQ(manager->GetComponentWithID<Position>(e, static_cast<Astra::ComponentID>(Astra::MAX_COMPONENTS)), nullptr);
-    EXPECT_EQ(manager->GetComponentMutWithID<Position>(e, static_cast<Astra::ComponentID>(Astra::MAX_COMPONENTS)), nullptr);
+    // An id that names no column (a cold one nothing registered, and INVALID_COMPONENT)
+    // is refused, not read out of bounds. 1000 and above are never a test type's id.
+    constexpr Astra::ComponentID kCold = 1000;
+    for (const Astra::ComponentID id : {kCold, Astra::INVALID_COMPONENT})
+    {
+        EXPECT_EQ(manager->GetComponentWithID<Position>(e, id), nullptr) << id;
+        EXPECT_EQ(manager->GetComponentMutWithID<Position>(e, id), nullptr) << id;
+        EXPECT_FALSE(manager->MarkWritten(e, id)) << id;
+        EXPECT_FALSE(manager->HasComponentWithID(e, id)) << id;
+    }
 
     // The mutable form returns the same pointer and stamps the column with the current tick.
     const Astra::Tick now = manager->AdvanceTick();

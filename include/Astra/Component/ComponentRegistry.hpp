@@ -7,6 +7,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string_view>
 #include <type_traits>
 #include <vector>
@@ -35,10 +36,11 @@ namespace Astra
         {
             // m_hashToID (hash -> id) gains one entry per registered type and is
             // never erased; reserving for twice the hot ids keeps ordinary
-            // registration from rehashing it. Descriptor POINTER stability does not
-            // depend on this: slots live in m_slots, whose slots never move (see the
-            // member declaration), so GetComponentDescriptor() pointers stay valid
-            // for the registry's life no matter how many types register.
+            // registration from rehashing it (past that it grows, under its own
+            // lock). Descriptor POINTER stability does not depend on this: slots live
+            // in m_slots and never move (see the member declaration), so
+            // GetComponentDescriptor() pointers stay valid for the registry's life no
+            // matter how many types register.
             m_hashToID.Reserve(std::size_t(kHotComponentThreshold) * 2);
         }
 
@@ -59,7 +61,7 @@ namespace Astra
                     "in the calling module first"))
                 return;
             const ComponentID id = TypeID<T>::Value();
-            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY  // the component ceiling; removed with it
+            if (id == INVALID_COMPONENT) ASTRA_UNLIKELY
                 return;
             if (const Slot* warm = m_slots.Find(id); warm && warm->registered.load(std::memory_order_acquire))
                 return;                                // warm path: lock-free
@@ -248,18 +250,15 @@ namespace Astra
         
         ASTRA_NODISCARD const ComponentDescriptor* GetComponentDescriptorByHash(uint64_t hash) const
         {
-            auto hashIt = m_hashToID.Find(hash);
-            if (hashIt == m_hashToID.end())
-                return nullptr;
-            return GetComponentDescriptor(hashIt->second);
+            return GetComponentDescriptor(FindIDByHash(hash));   // nullptr for INVALID_COMPONENT
         }
         
         ASTRA_NODISCARD Result<ComponentID, std::string_view> GetComponentIDFromHash(uint64_t hash) const
         {
-            auto it = m_hashToID.Find(hash);
-            if (it == m_hashToID.end())
+            const ComponentID id = FindIDByHash(hash);
+            if (id == INVALID_COMPONENT)
                 return Result<ComponentID, std::string_view>::Err("Unknown component hash");
-            return Result<ComponentID, std::string_view>::Ok(it->second);
+            return Result<ComponentID, std::string_view>::Ok(id);
         }
 
         // Invokes fn(ComponentID, const ComponentDescriptor&) for every registered
@@ -442,7 +441,7 @@ namespace Astra
         // function returns (see the by-value-desc paragraph below), so the
         // caller's storage need not outlive the call, only span it.
         // Full semantics:
-        //   1. id >= MAX_COMPONENTS -> Refused.
+        //   1. id == INVALID_COMPONENT -> Refused.
         //   2. Slot empty            -> Installed (plain install).
         //   3. Live owner == owner   -> Replaced: in-place replace of the live
         //                               entry (no shadow: this module is just
@@ -478,7 +477,7 @@ namespace Astra
             if (!ASTRA_ENSURE_ALWAYS(GetTypeContext() == m_birthContext,
                     "ComponentRegistry: InstallOwned from a foreign-context module"))
                 return InstallResult::Refused;
-            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY   // the component ceiling; removed with it
+            if (id == INVALID_COMPONENT) ASTRA_UNLIKELY
             {
                 return InstallResult::Refused;
             }
@@ -537,7 +536,7 @@ namespace Astra
                     slot.desc = desc;
                     NoteStorage(desc);
                     MarkPresent(slot);
-                    m_hashToID[desc.hash] = id;
+                    IndexHash(desc.hash, id);
                     slot.owner = owner;
                     slot.metaModule = module;
                     slot.registered.store(true, std::memory_order_release);
@@ -763,16 +762,6 @@ namespace Astra
         template<Component T>
         ModuleToken RegisterComponentImpl(ComponentID id)
         {
-            ASTRA_ASSERT(id < MAX_COMPONENTS,
-                         "Component ID space exhausted (MAX_COMPONENTS); raise ASTRA_MAX_COMPONENTS");
-            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY   // the component ceiling; removed with it
-            {
-                // Refuse registration so failure is observable (descriptor
-                // lookup returns nullptr; Registry::AddComponent returns
-                // nullptr) instead of silently corrupting ComponentMask bits.
-                return nullptr;
-            }
-
             // Over-aligned refusal BEFORE any meta side effect (mirrors
             // ComponentModule's hoisted gate): a refused type must push no
             // binder. MakeDescriptor repeats the test as defense in depth.
@@ -828,7 +817,7 @@ namespace Astra
                 slot.desc = desc;
                 NoteStorage(desc);
                 MarkPresent(slot);
-                m_hashToID[desc.hash] = id;
+                IndexHash(desc.hash, id);
                 slot.owner = 0;  // anonymous: this path never goes through a ComponentModule
                 slot.metaModule = who.token;
                 return needsRebuild ? who.token : nullptr;
@@ -989,7 +978,25 @@ namespace Astra
             if (d.storage == Storage::Sparse)
                 m_anySparse.store(true, std::memory_order_relaxed);
         }
-        FlatMap<uint64_t, ComponentID> m_hashToID;  // hash -> id (sparse; stays a hash map)
+        // The id registered under `hash`, or INVALID_COMPONENT.
+        ASTRA_NODISCARD ComponentID FindIDByHash(uint64_t hash) const
+        {
+            std::shared_lock<std::shared_mutex> lock(m_hashMutex);
+            const auto it = m_hashToID.Find(hash);
+            return it != m_hashToID.end() ? it->second : INVALID_COMPONENT;
+        }
+        // Called once the slot is published, so a hash that is found leads to a descriptor.
+        void IndexHash(uint64_t hash, ComponentID id)
+        {
+            std::lock_guard<std::shared_mutex> lock(m_hashMutex);
+            m_hashToID[hash] = id;
+        }
+        // hash -> id (sparse; stays a hash map). Registering a type can rehash it while
+        // another thread looks a hash up, so it has a lock of its own: held only for the one
+        // map operation, with no other lock taken and no other code run under it. A by-hash
+        // lookup is therefore safe anywhere, and never waits for a registration's other work.
+        FlatMap<uint64_t, ComponentID> m_hashToID;
+        mutable std::shared_mutex m_hashMutex;
         // Use deque instead of vector to prevent pointer invalidation when adding new names.
         // Vector reallocation would invalidate all c_str() pointers stored in ComponentDescriptor::name
         std::deque<std::string> m_componentNames;

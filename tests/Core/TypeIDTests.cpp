@@ -224,7 +224,7 @@ TEST(TypeIdentityFactory, CapturesStructuralFields)
 }
 
 // Wiring smoke test: distinct real types still get distinct ids (built-in types,
-// no fresh component registration -> no TypeID-ceiling pressure).
+// no component registration).
 TEST(TypeIdentityFactory, DistinctRealTypesStillGetDistinctIds)
 {
     EXPECT_NE(Astra::TypeID<int>::Value(), Astra::TypeID<double>::Value());
@@ -279,7 +279,7 @@ TEST(TypeIdentityFactory, RttiDiscriminatorIsStableSelfContainedValue)
 //   "... [with T = X; std::string_view = std::basic_string_view<char>]".
 // The type name, and therefore every TypeHash, must stop at T. A named, non-template
 // namespace type keeps the expected spelling identical on MSVC, Clang and GCC.
-// Name()/Hash()/TypeNameInternal mint NO ComponentID (zero TypeID budget).
+// Name()/Hash()/TypeNameInternal mint NO ComponentID.
 namespace AstraTypeNameProbe
 {
     struct Probe { int v; };

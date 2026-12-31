@@ -704,14 +704,12 @@ namespace Astra_Test_RegStability
 }
 
 // ==========================================================================
-// Descriptor-pointer stability. GetComponentDescriptor() returns a pointer into
-// m_components, which consumers (ResourceStorage) cache. m_components is a fixed
-// directly-indexed array (ComponentID is a dense 0..MAX_COMPONENTS-1 index), so
-// the pointer is stable for the registry's life -- registering more types never
-// moves it. (Previously m_components was a FlatMap whose rehash relocated the
-// slot array and dangled cached pointers -> a ResourceStorage teardown segfault.)
-// Kept to a handful of types so it does not exhaust the process-global TypeID
-// space (the test binary already sits near the MAX_COMPONENTS=128 ceiling).
+// Descriptor-pointer stability. GetComponentDescriptor() returns a pointer into the
+// registry's per-id slots, which consumers cache. A slot never moves for the
+// registry's life, hot or cold, so registering more types never moves it. (The slots
+// once lived in a hash map whose rehash relocated them and dangled cached pointers ->
+// a ResourceStorage teardown segfault.) DescriptorPointerSurvivesColdRegistration
+// below does the same with a thousand raw ids.
 // ==========================================================================
 TEST(ComponentRegistryStability, DescriptorPointerStableAsMoreTypesRegister)
 {
@@ -940,7 +938,12 @@ TEST(ComponentRegistry, DescriptorReadRacesRegistration)
 {
     Astra::TestSupport::ScopedDefaultTypeContext ctx;
     auto creg = std::make_unique<Astra::ComponentRegistry>();
-    constexpr Astra::ComponentID kLast = 120;
+    // Hot ids, then cold ids: the writer publishes new cold pages while readers run.
+    std::vector<Astra::ComponentID> ids;
+    for (Astra::ComponentID id = 0; id <= 120; ++id)
+        ids.push_back(id);
+    for (Astra::ComponentID id = 1000; id <= 3000; ++id)
+        ids.push_back(id);
     std::atomic<bool> done{false};
     std::atomic<uint32_t> mismatches{0};
 
@@ -951,7 +954,7 @@ TEST(ComponentRegistry, DescriptorReadRacesRegistration)
         {
             while (!done.load(std::memory_order_acquire))
             {
-                for (Astra::ComponentID id = 0; id <= kLast; ++id)
+                for (const Astra::ComponentID id : ids)
                 {
                     const Astra::ComponentDescriptor* d = creg->GetComponentDescriptor(id);
                     if (d != nullptr && (d->id != id || d->hash != Astra::TestSupport::RawDescriptor(id).hash))
@@ -960,14 +963,111 @@ TEST(ComponentRegistry, DescriptorReadRacesRegistration)
             }
         });
     }
-    for (Astra::ComponentID id = 0; id <= kLast; ++id)
+    for (const Astra::ComponentID id : ids)
         Astra::TestSupport::InstallRaw(*creg, {id});
     done.store(true, std::memory_order_release);
     for (auto& t : readers)
         t.join();
 
     EXPECT_EQ(mismatches.load(), 0u);
-    EXPECT_EQ(creg->Size(), std::size_t(kLast) + 1);
+    EXPECT_EQ(creg->Size(), ids.size());
+}
+
+// Lookups by hash run without the registration lock while a writer installs enough
+// types to grow the hash index several times. A reader must never look into a table the
+// writer just replaced, and an entry it finds must lead to that type.
+TEST(ComponentRegistry, HashLookupRacesRegistration)
+{
+    Astra::TestSupport::ScopedDefaultTypeContext ctx;
+    auto creg = std::make_unique<Astra::ComponentRegistry>();
+    constexpr Astra::ComponentID kFirst = 1000;
+    constexpr Astra::ComponentID kLast = 3999;
+    constexpr int kReaders = 3;
+    const auto hashOf = [](Astra::ComponentID id) { return Astra::TestSupport::RawDescriptor(id).hash; };
+    std::atomic<int> started{0};
+    std::atomic<bool> done{false};
+    std::atomic<uint32_t> mismatches{0};
+
+    std::vector<std::thread> readers;
+    for (int r = 0; r < kReaders; ++r)
+    {
+        readers.emplace_back([&]
+        {
+            started.fetch_add(1, std::memory_order_acq_rel);
+            while (!done.load(std::memory_order_acquire))
+            {
+                for (Astra::ComponentID id = kFirst; id <= kLast && !done.load(std::memory_order_relaxed); id += 7)
+                {
+                    const Astra::ComponentDescriptor* d = creg->GetComponentDescriptorByHash(hashOf(id));
+                    if (d != nullptr && (d->id != id || d->hash != hashOf(id)))
+                        mismatches.fetch_add(1, std::memory_order_relaxed);
+                    const auto found = creg->GetComponentIDFromHash(hashOf(id));
+                    if (found.IsOk() && *found.GetValue() != id)
+                        mismatches.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        });
+    }
+    while (started.load(std::memory_order_acquire) < kReaders)
+        std::this_thread::yield();
+    const std::size_t installed = Astra::TestSupport::InstallRawRange(*creg, kFirst, kLast);
+    done.store(true, std::memory_order_release);
+    for (auto& t : readers)
+        t.join();
+
+    EXPECT_EQ(installed, std::size_t(kLast - kFirst) + 1);
+    EXPECT_EQ(mismatches.load(), 0u);
+    for (Astra::ComponentID id = kFirst; id <= kLast; ++id)
+        ASSERT_EQ(creg->GetComponentDescriptorByHash(hashOf(id)), creg->GetComponentDescriptor(id)) << id;
+}
+
+// A cached descriptor pointer outlives any number of later registrations, for a hot id
+// and for a cold one, across newly allocated cold pages.
+TEST(ComponentRegistry, DescriptorPointerSurvivesColdRegistration)
+{
+    constexpr Astra::ComponentID kCold = Astra::kHotComponentThreshold + 44;
+    constexpr Astra::ComponentID kMore = 1000;   // more than three pages past kCold
+    Astra::TestSupport::ScopedDefaultTypeContext ctx;
+    Astra::ComponentRegistry creg;
+    ASSERT_EQ(Astra::TestSupport::InstallRaw(creg, {10, kCold}), 2u);
+    const Astra::ComponentDescriptor* hot = creg.GetComponentDescriptor(10);
+    const Astra::ComponentDescriptor* cold = creg.GetComponentDescriptor(kCold);
+    ASSERT_NE(hot, nullptr);
+    ASSERT_NE(cold, nullptr);
+    const char* const hotName = hot->name;
+    const char* const coldName = cold->name;
+
+    ASSERT_EQ(Astra::TestSupport::InstallRawRange(creg, kCold + 1, kCold + kMore), std::size_t(kMore));
+
+    EXPECT_EQ(creg.GetComponentDescriptor(10), hot);
+    EXPECT_EQ(creg.GetComponentDescriptor(kCold), cold);
+    EXPECT_EQ(hot->name, hotName);
+    EXPECT_EQ(cold->name, coldName);
+    EXPECT_STREQ(hot->name, "raw");
+    EXPECT_STREQ(cold->name, "raw");
+    EXPECT_EQ(hot->hash, Astra::TestSupport::RawDescriptor(10).hash);
+    EXPECT_EQ(cold->hash, Astra::TestSupport::RawDescriptor(kCold).hash);
+}
+
+// Every id but INVALID_COMPONENT can be registered, up to the last one.
+TEST(ComponentRegistry, ColdIdRegistersPastThreshold)
+{
+    Astra::TestSupport::ScopedDefaultTypeContext ctx;
+    Astra::ComponentRegistry creg;
+    const Astra::ModuleToken me = Astra::Detail::CurrentModuleIdentity().token;
+    constexpr Astra::ComponentID kLast = Astra::INVALID_COMPONENT - 1;
+    for (const Astra::ComponentID id : {Astra::kHotComponentThreshold, kLast})
+    {
+        EXPECT_EQ(creg.InstallOwned(id, 1u, Astra::TestSupport::RawDescriptor(id), me), Astra::InstallResult::Installed) << id;
+        const Astra::ComponentDescriptor* d = creg.GetComponentDescriptor(id);
+        ASSERT_NE(d, nullptr) << id;
+        EXPECT_EQ(d->id, id);
+        EXPECT_EQ(creg.GetOwner(id), 1u) << id;
+    }
+    EXPECT_EQ(creg.InstallOwned(Astra::INVALID_COMPONENT, 1u, Astra::TestSupport::RawDescriptor(Astra::INVALID_COMPONENT), me),
+              Astra::InstallResult::Refused);
+    EXPECT_EQ(creg.GetComponentDescriptor(Astra::INVALID_COMPONENT), nullptr);
+    EXPECT_EQ(creg.Size(), 2u);
 }
 
 TEST(ComponentRegistry, OverrideAndReleaseKeepCount)

@@ -11,13 +11,10 @@
 #include "../TestComponents.hpp"
 #include "../Support/DiagnosticsTestGuards.hpp"
 
-// Reuses the shared Astra::Test::Position/Velocity types rather than minting
-// fresh ones: the test binary sits near the 128 ComponentID ceiling (see
-// TestComponents.hpp's own type roster), and TypeID<T>::Value() assigns ids
-// process-wide -- two brand-new types here previously tipped an unrelated,
-// later-running suite (SystemSchedulerResourceConflict) over MAX_COMPONENTS,
-// which Bitmap::Set treats as fatal by design. Position/Velocity are already
-// registered elsewhere in this binary, so reusing them costs zero net-new ids.
+// Reuses the shared Astra::Test::Position/Velocity types rather than minting fresh
+// ones: every extra component type instantiates its own storage code, so reuse keeps
+// the binary small. There is no limit on types; ids past the hot threshold take the
+// cold path.
 namespace
 {
     // Open() requires an EXPLICITLY installed TypeContext slot (spec §3.1).
@@ -211,14 +208,10 @@ TEST(ComponentModule, MoveAndDoubleResetAreIdempotent)
 }
 
 // ---- Task 4: meta transitions across slot push/pop (end-to-end) -----------
-// Two fresh reflected probe types, budgeted against the ComponentID ceiling:
-// neither may reuse Astra_Test_ModMeta::MetaProbe (MetaRebindTest.cpp) --
-// cross-file coupling through the shared MetaRegistry is order-fragile --
-// nor Astra::Test::Position/Velocity, which are NOT reflected. The shared
-// AstraTest binary raises ASTRA_MAX_COMPONENTS to 192 (test-project-only,
-// see premake5.lua) specifically so these two new ids fit: the shipped
-// default of 128 was already fully exhausted process-wide across every
-// suite in this binary before these types were added.
+// Two fresh reflected probe types: neither may reuse
+// Astra_Test_ModMeta::MetaProbe (MetaRebindTest.cpp) -- cross-file coupling
+// through the shared MetaRegistry is order-fragile -- nor
+// Astra::Test::Position/Velocity, which are NOT reflected.
 
 namespace Astra_Test_ModMeta2
 {
@@ -256,7 +249,7 @@ TEST(ComponentModule, MetaRebindsAcrossPushAndPop)
 
 namespace Astra_Test_ModMeta2
 {
-    struct ReflectedEphemeral { int y = 0; };   // type budget: 4th id-consuming type
+    struct ReflectedEphemeral { int y = 0; };
     ASTRA_REFLECT_TYPE(ReflectedEphemeral)
         ASTRA_REFLECT_FIELD(ReflectedEphemeral, y)
     ASTRA_REFLECT_TYPE_END()
@@ -302,8 +295,6 @@ TEST(ComponentModule, MetaErasedWhenSlotPopsToEmpty)
 // CACHE_LINE_SIZE (RegistrationGuardTest); ComponentModule::RegisterOne
 // discarded that refusal and installed MakeDescriptor's early-return
 // descriptor -- a live slot whose function pointers were indeterminate.
-// The AstraTest binary raises ASTRA_MAX_COMPONENTS to 192, so this one extra
-// id-consuming type fits the budget (see the Task 4 note above).
 
 namespace Astra_Test_ModAlign
 {
@@ -328,8 +319,7 @@ TEST(ComponentModule, OverAlignedTypeIsRefusedOnModulePath)
 namespace Astra_Test_ModAlign
 {
     // BOTH reflected AND over-aligned -- the combination the scoped re-review
-    // caught. Consumes NO ComponentID (the hoisted guard refuses before the
-    // mint), so it costs nothing against the 192 test ceiling.
+    // caught. Consumes NO ComponentID: the hoisted guard refuses before the mint.
     struct alignas(2 * Astra::CACHE_LINE_SIZE) ReflectedOverAligned { int z = 0; };
     ASTRA_REFLECT_TYPE(ReflectedOverAligned)
         ASTRA_REFLECT_FIELD(ReflectedOverAligned, z)
@@ -432,8 +422,7 @@ TEST(ComponentModule, RegisterMetaAdoptsAndErasesOnDestruction)
 
 // ---- Task 7: UnregisterModuleRange unified with the shadow owner stack ----
 // Reuses Astra::Test::Position (in place of the brief's fictional
-// Astra_Test_Mod::OwnedA) for the same ComponentID-budget reason as the
-// Task 3 section above.
+// Astra_Test_Mod::OwnedA), like the rest of this file.
 
 TEST(ComponentModule, RangePurgeStripsShadowsAndRestoresSurvivor)
 {
@@ -476,8 +465,7 @@ TEST(ComponentModule, ComponentNamesDoNotGrowOnRebind)
 
 // ---- Task 8: concurrency smoke + refusal-path unit test -------------------
 // Reuses Astra::Test::Position/Velocity in place of the brief's fictional
-// Astra_Test_Mod::OwnedA/OwnedB, for the same ComponentID-budget reason as
-// every other section in this file.
+// Astra_Test_Mod::OwnedA/OwnedB, like the rest of this file.
 
 TEST(ComponentModule, ConcurrentRegisterFromTwoModules)
 {
@@ -514,8 +502,13 @@ TEST(ComponentModule, InstallOwnedRefusesInvalidId)
     Astra::ComponentDescriptor desc{};
     const Astra::ModuleToken me = Astra::Detail::CurrentModuleIdentity().token;
     EXPECT_EQ(creg->InstallOwned(Astra::INVALID_COMPONENT, 1u, desc, me), Astra::InstallResult::Refused);
-    EXPECT_EQ(creg->InstallOwned(static_cast<Astra::ComponentID>(Astra::MAX_COMPONENTS), 1u, desc, me), Astra::InstallResult::Refused);
     EXPECT_EQ(creg->Size(), 0u);
+
+    // INVALID_COMPONENT is the only refused id: one past the hot threshold installs.
+    constexpr Astra::ComponentID kCold = Astra::kHotComponentThreshold + 44;
+    EXPECT_EQ(creg->InstallOwned(kCold, 1u, desc, me), Astra::InstallResult::Installed);
+    EXPECT_NE(creg->GetComponentDescriptor(kCold), nullptr);
+    EXPECT_EQ(creg->Size(), 1u);
 }
 
 // ============================================================================
@@ -826,8 +819,7 @@ TEST(ComponentModule, InstallOwnedRefusesSameOwnerMetaNullnessFlip)
     //
     // Driven through InstallOwned directly with two hand-built descriptors:
     // reaching the flip through ComponentModule::Register would need a type
-    // whose factory appears mid-test, and the binary has no ComponentID
-    // budget for a fresh one.
+    // whose factory appears mid-test.
     using T = Astra_Test_ModMeta2::ReflectedOwned;
     InstalledContext ctx;
     const uint64_t hash = Astra::TypeID<T>::Hash();

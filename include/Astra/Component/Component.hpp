@@ -23,13 +23,9 @@ namespace Astra
     static_assert(kHotComponentThreshold > 0 && kHotComponentThreshold % 64 == 0,
                   "kHotComponentThreshold must be a positive multiple of 64 (the hot bitmap's word size)");
 
-    #ifndef ASTRA_MAX_COMPONENTS
-        #define ASTRA_MAX_COMPONENTS 128u
-    #endif
-
     // Storage policies (spec 2026-10-01 s3.2, s4): sparse slots per registry, entries
-    // per sparse-set page, slots per universal-column page. Overridable like
-    // ASTRA_MAX_COMPONENTS; the constexpr mirrors below are what code reads.
+    // per sparse-set page, slots per universal-column page. Overridable; the
+    // constexpr mirrors below are what code reads.
     #ifndef ASTRA_MAX_SPARSE_COMPONENTS
         #define ASTRA_MAX_SPARSE_COMPONENTS 32u
     #endif
@@ -40,13 +36,12 @@ namespace Astra
         #define ASTRA_UNIVERSAL_PAGE_SLOTS 1024u
     #endif
 
-    constexpr std::size_t MAX_COMPONENTS = ASTRA_MAX_COMPONENTS;
     constexpr std::size_t MAX_SPARSE_COMPONENTS = ASTRA_MAX_SPARSE_COMPONENTS;
     constexpr std::size_t SPARSE_PAGE_SIZE = ASTRA_SPARSE_PAGE_SIZE;
     constexpr std::size_t UNIVERSAL_PAGE_SLOTS = ASTRA_UNIVERSAL_PAGE_SLOTS;
 
-    static_assert(MAX_SPARSE_COMPONENTS >= 1 && MAX_SPARSE_COMPONENTS <= MAX_COMPONENTS && MAX_SPARSE_COMPONENTS <= 0x7FFF,
-                  "ASTRA_MAX_SPARSE_COMPONENTS must be in [1, min(ASTRA_MAX_COMPONENTS, 32767)]");
+    static_assert(MAX_SPARSE_COMPONENTS >= 1 && MAX_SPARSE_COMPONENTS <= 0x7FFF,
+                  "ASTRA_MAX_SPARSE_COMPONENTS must be in [1, 32767]");
     static_assert(SPARSE_PAGE_SIZE > 0 && (SPARSE_PAGE_SIZE & (SPARSE_PAGE_SIZE - 1)) == 0,
                   "ASTRA_SPARSE_PAGE_SIZE must be a power of two");
     static_assert(UNIVERSAL_PAGE_SLOTS >= 64 && (UNIVERSAL_PAGE_SLOTS & (UNIVERSAL_PAGE_SLOTS - 1)) == 0,

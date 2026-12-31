@@ -237,6 +237,47 @@ namespace
         EXPECT_EQ(map.TryGet(absent), nullptr);
     }
 
+    // A real hash almost never sends a mask and its hot half to the same slot, so the
+    // equality predicate alone is what this pins: with a hash of eight values, a mask that
+    // adds a cold id lands where the probe for its hot bits looks, and must not match.
+    struct EightValueHash
+    {
+        std::size_t operator()(const ComponentMask& mask) const noexcept { return mask.GetHash() & 7; }
+        std::size_t operator()(const ComponentMask::HotBits& hot) const noexcept { return hot.GetHash() & 7; }
+    };
+
+    TEST(ComponentMask, CollidingColdMaskIsNotTheHotProbesEntry)
+    {
+        Astra::FlatMap<ComponentMask, int, EightValueHash, Astra::ComponentMaskEqual> map;
+        const ComponentMask hotOnly = MaskOf({3, 7});
+        int colliding = 0;
+        for (int i = 0; i < 64; ++i)
+        {
+            ComponentMask m = hotOnly;
+            m.Set(ComponentID(H + i));
+            colliding += EightValueHash{}(m) == EightValueHash{}(hotOnly.hot) ? 1 : 0;
+            map.Insert({m, i});
+        }
+        ASSERT_GT(colliding, 0) << "no mask shares the probe's hash: the test proves nothing";
+        ASSERT_EQ(map.Size(), 64u);
+
+        EXPECT_EQ(map.TryGet(hotOnly.hot), nullptr);
+        EXPECT_EQ(map.TryGet(hotOnly), nullptr);
+
+        map.Insert({hotOnly, 1000});
+        const int* found = map.TryGet(hotOnly.hot);
+        ASSERT_NE(found, nullptr);
+        EXPECT_EQ(*found, 1000);
+        for (int i = 0; i < 64; ++i)
+        {
+            ComponentMask m = hotOnly;
+            m.Set(ComponentID(H + i));
+            const int* cold = map.TryGet(m);
+            ASSERT_NE(cold, nullptr) << i;
+            EXPECT_EQ(*cold, i);
+        }
+    }
+
     // The typed pack builder: hot packs fill the bitmap, any cold id fails the whole pack
     // and leaves the bitmap untouched.
     TEST(ComponentMask, SetHotBitsAllOrNothing)

@@ -84,7 +84,7 @@ workspace "Astra"
             }
         
         -- Everything the test binaries share: includes, GoogleTest (as SYSTEM includes),
-        -- links, the component ceiling, warning flags and the per-configuration filters.
+        -- links, warning flags and the per-configuration filters.
         -- AstraTest and the width-variant binaries (astraTestVariant) all call this.
         local function astraTestSettings()
             -- The repo's tests/ directory (WidthVariantGuard scans it; the Legacy
@@ -114,19 +114,6 @@ workspace "Astra"
             links
             {
                 "GoogleTest"
-            }
-
-            -- TEST-BINARY-ONLY ceiling raise (human-approved 2026-08-09): the shared
-            -- AstraTest process mints ComponentIDs process-wide across every suite in
-            -- this binary, and that budget is now fully exhausted at the shipped
-            -- default of 128 (ComponentModule Task 4's two new reflected probe types
-            -- tipped SystemSchedulerResourceConflict over the ceiling -- Bitmap.hpp's
-            -- fatal "index < Bits" guard, exit code 3). Raising it here only widens
-            -- AstraTest's own headroom; the shipped default (Component.hpp) stays 128
-            -- for every other target (Astra, AstraBenchmark, AstraStudio, ...).
-            defines
-            {
-                "ASTRA_MAX_COMPONENTS=192"
             }
 
             filter "system:windows"

@@ -126,7 +126,7 @@ TEST_F(MemoryCleanupTest, ArchetypeChunkPoolMemoryRelease)
     
     // Create test component descriptors
     std::vector<ComponentDescriptor> descriptors;
-    ComponentDescriptor posDesc;
+    ComponentDescriptor posDesc{};
     posDesc.id = 0;
     posDesc.size = sizeof(Position);
     posDesc.alignment = alignof(Position);

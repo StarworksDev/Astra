@@ -95,8 +95,6 @@ namespace Astra
         ASTRA_NODISCARD T* Get() noexcept
         {
             ComponentID id = TypeID<T>::Value();
-            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY
-                return nullptr;
             uint16_t index = IndexOf(id);
             if (index == INVALID_INDEX) [[unlikely]]
                 return nullptr;
@@ -114,8 +112,6 @@ namespace Astra
         ASTRA_NODISCARD const T* Get() const noexcept
         {
             ComponentID id = TypeID<T>::Value();
-            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY
-                return nullptr;
             uint16_t index = IndexOf(id);
             if (index == INVALID_INDEX) [[unlikely]]
                 return nullptr;
@@ -134,8 +130,8 @@ namespace Astra
         {
 
             ComponentID id = TypeID<T>::Value();
-            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY
-                return nullptr;
+            if (id == INVALID_COMPONENT) ASTRA_UNLIKELY
+                return nullptr;   // an id-refused type: it has no index slot to write
 
             auto registry = m_componentRegistry.lock();
             if (!registry) ASTRA_UNLIKELY
@@ -197,9 +193,6 @@ namespace Astra
         ASTRA_NODISCARD bool Has() const noexcept
         {
             ComponentID id = TypeID<T>::Value();
-            if (id >= MAX_COMPONENTS)
-                return false;
-
             uint16_t index = IndexOf(id);
             return index != INVALID_INDEX && index < m_resources.size() && m_resources[index].isValid;
         }
@@ -209,8 +202,8 @@ namespace Astra
         {
 
             ComponentID id = TypeID<T>::Value();
-            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY
-                return nullptr;
+            if (id == INVALID_COMPONENT) ASTRA_UNLIKELY
+                return nullptr;   // an id-refused type: it has no index slot to write
 
             auto registry = m_componentRegistry.lock();
             if (!registry) ASTRA_UNLIKELY
@@ -275,9 +268,6 @@ namespace Astra
         void Remove()
         {
             ComponentID id = TypeID<T>::Value();
-            if (id >= MAX_COMPONENTS)
-                return;
-
             uint16_t index = IndexOf(id);
             if (index == INVALID_INDEX)
                 return;
@@ -369,9 +359,6 @@ namespace Astra
                 return nullptr;
 
             ComponentID id = *result.GetValue();
-            if (id >= MAX_COMPONENTS)
-                return nullptr;
-
             uint16_t index = IndexOf(id);
             if (index == INVALID_INDEX || index >= m_resources.size())
                 return nullptr;
@@ -409,9 +396,6 @@ namespace Astra
                 return false;
 
             ComponentID id = *result.GetValue();
-            if (id >= MAX_COMPONENTS)
-                return false;
-
             uint16_t index = IndexOf(id);
             return index != INVALID_INDEX && index < m_resources.size() && m_resources[index].isValid;
         }
@@ -450,9 +434,6 @@ namespace Astra
          */
         ASTRA_NODISCARD void* GetByID(ComponentID id)
         {
-            if (id >= MAX_COMPONENTS)
-                return nullptr;
-
             uint16_t index = IndexOf(id);
             if (index == INVALID_INDEX || index >= m_resources.size())
                 return nullptr;
@@ -486,9 +467,6 @@ namespace Astra
          */
         bool SetByID(ComponentID id, const void* data, size_t dataSize)
         {
-            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY
-                return false;
-
             auto registry = m_componentRegistry.lock();
             if (!registry) ASTRA_UNLIKELY
                 return false;
@@ -566,9 +544,6 @@ namespace Astra
          */
         bool RemoveByID(ComponentID id)
         {
-            if (id >= MAX_COMPONENTS)
-                return false;
-
             uint16_t index = IndexOf(id);
             if (index == INVALID_INDEX)
                 return false;
@@ -644,7 +619,7 @@ namespace Astra
                 if (reader.HasError()) return false;
 
                 const ComponentDescriptor* desc = registry->GetComponentDescriptorByHash(hash);
-                if (!desc || desc->id >= MAX_COMPONENTS)
+                if (!desc || desc->id == INVALID_COMPONENT)
                     return false;   // caller maps this to UnknownComponent
 
                 // A transient resource is never created by a load. Serialize no
@@ -768,6 +743,7 @@ namespace Astra
         struct ResourceIndex { uint16_t value = INVALID_INDEX; };
         ComponentIdTable<ResourceIndex> m_sparse;
 
+        // INVALID_INDEX for an id no resource was stored under, INVALID_COMPONENT included.
         ASTRA_NODISCARD uint16_t IndexOf(ComponentID id) const noexcept
         {
             const ResourceIndex* index = m_sparse.Find(id);

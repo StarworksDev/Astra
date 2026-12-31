@@ -7,9 +7,9 @@
 #include <string>
 #include <utility>
 
-// Storage-policies Tasks 16-21: test components + helpers. Six types only: every
-// test in the binary shares one TypeID space of ASTRA_MAX_COMPONENTS ids (see the
-// budget note in tests/TestComponents.hpp). Table parts use Astra::Test::Position/Velocity.
+// Storage-policies Tasks 16-21: test components + helpers. Six types only:
+// reuse them, each new type grows the binary (see the note in tests/TestComponents.hpp).
+// Table parts use Astra::Test::Position/Velocity.
 namespace Astra::Test::SparseC
 {
     struct SpA
