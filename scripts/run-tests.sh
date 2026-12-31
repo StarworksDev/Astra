@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs AstraTest, AstraTestNarrow and AstraTestLegacy for one configuration -- the POSIX twin of
-# scripts/run-tests.ps1, with the same arguments:
+# Runs AstraTest, AstraTestNarrow, AstraTestLegacy and AstraTestCold for one configuration -- the
+# POSIX twin of scripts/run-tests.ps1, with the same arguments:
 #
 #   scripts/run-tests.sh <Debug|Release|Dist> [--rng-seed N]
 #
@@ -42,7 +42,7 @@ cd "$ROOT"
 # Runs the default binary plus the width-variant ones (tests/Variant/*), each
 # with its own JUnit file; exits non-zero if any of them fails.
 STATUS=0
-for NAME in AstraTest AstraTestNarrow AstraTestLegacy; do
+for NAME in AstraTest AstraTestNarrow AstraTestLegacy AstraTestCold; do
     # bin/<Config>-<system>-<architecture>/<Name>/<Name>
     BINARY=""
     for candidate in "$ROOT/bin/$CONFIG-$PLATFORM-"*/"$NAME"/"$NAME"; do

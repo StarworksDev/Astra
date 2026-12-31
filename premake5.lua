@@ -510,6 +510,9 @@ workspace "Astra"
         -- 3 words (192 ids), so its archetype records carry 3 mask words.
         astraTestVariant("AstraTestLegacy", 32, 8, "tests/Variant/Legacy",
             { "ASTRA_LEGACY_ARCHIVE_MASK_WORDS=3" })
+        -- Default widths; its global environment uses up the hot component ids, so every
+        -- type but Position and Velocity takes the cold path.
+        astraTestVariant("AstraTestCold", 64, 32, "tests/Variant/Cold")
 
     group ""
     
