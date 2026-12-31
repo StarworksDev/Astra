@@ -449,7 +449,10 @@ namespace Astra::Test::ColdMany
     template<std::size_t... I>
     void RegisterAll(ComponentRegistry& registry, std::index_sequence<I...>)
     {
-        (registry.RegisterComponent<ColdFiller2<I>>(), ...);
+        // An array, not a fold: clang limits a fold expression to 256 arguments.
+        constexpr void (*registerType[])(ComponentRegistry&) = {
+            +[](ComponentRegistry& r) { r.RegisterComponent<ColdFiller2<I>>(); }... };
+        for (const auto next : registerType) next(registry);
     }
 
     // 40 of the 300 types, every seventh, so their ids span more than one cold page.

@@ -16,7 +16,12 @@ namespace Astra::Test::ColdSetup
     template<std::size_t... I>
     void FillHotIds(ComponentID last, std::index_sequence<I...>)
     {
-        ((last < kHotComponentThreshold - 1 ? void(last = TypeID<ColdFiller<I>>::Value()) : void()), ...);
+        // An array, not a fold: clang limits a fold expression to 256 arguments.
+        constexpr ComponentID (*mint[])() = { &TypeID<ColdFiller<I>>::Value... };
+        for (const auto next : mint)
+        {
+            if (last < kHotComponentThreshold - 1) last = next();
+        }
     }
 
     class ColdEnvironment : public ::testing::Environment
