@@ -179,7 +179,7 @@ namespace
     {
         Astra::Entity e = reg.CreateEntityWith(Position{b, b + 1, b + 2}, Velocity{b + 3, b + 4, b + 5},
                                                TrackedVel{b + 6, b + 7, b + 8}, Tracked{int(b)});
-        if (tvDisabled) EXPECT_TRUE(reg.SetEnabled<TrackedVel>(e, false));
+        if (tvDisabled) { EXPECT_TRUE(reg.SetEnabled<TrackedVel>(e, false)); }
         return e;
     }
 
@@ -231,18 +231,18 @@ namespace
             if constexpr (std::is_same_v<K, Velocity>)   { ASSERT_NE(reg.GetComponent<Velocity>(e), nullptr); EXPECT_FLOAT_EQ(reg.GetComponent<Velocity>(e)->dy, value.dy); }
             if constexpr (std::is_same_v<K, TrackedVel>) { ASSERT_NE(reg.GetComponent<TrackedVel>(e), nullptr); EXPECT_EQ(*reg.GetComponent<TrackedVel>(e), value); }
             if constexpr (std::is_same_v<K, Tracked>)    { ASSERT_NE(reg.GetComponent<Tracked>(e), nullptr); EXPECT_EQ(reg.GetComponent<Tracked>(e)->value, value.value); }
-            if constexpr (!std::is_same_v<K, Position>)   EXPECT_EQ(*reg.GetComponent<Position>(e), Position(10, 11, 12));
-            if constexpr (!std::is_same_v<K, Velocity>)   EXPECT_FLOAT_EQ(reg.GetComponent<Velocity>(e)->dz, 15.0f);
-            if constexpr (!std::is_same_v<K, TrackedVel>) EXPECT_EQ(*reg.GetComponent<TrackedVel>(e), TrackedVel(16, 17, 18));
-            if constexpr (!std::is_same_v<K, Tracked>)    EXPECT_EQ(reg.GetComponent<Tracked>(e)->value, 10);
+            if constexpr (!std::is_same_v<K, Position>)   { EXPECT_EQ(*reg.GetComponent<Position>(e), Position(10, 11, 12)); }
+            if constexpr (!std::is_same_v<K, Velocity>)   { EXPECT_FLOAT_EQ(reg.GetComponent<Velocity>(e)->dz, 15.0f); }
+            if constexpr (!std::is_same_v<K, TrackedVel>) { EXPECT_EQ(*reg.GetComponent<TrackedVel>(e), TrackedVel(16, 17, 18)); }
+            if constexpr (!std::is_same_v<K, Tracked>)    { EXPECT_EQ(reg.GetComponent<Tracked>(e)->value, 10); }
             EXPECT_EQ(reg.IsEnabled<TrackedVel>(e), addedIsEnableable) << "a carried TrackedVel stays disabled; an added one is born enabled";
             EXPECT_TRUE(PresentBit<SpA>(reg, e)) << "the by-id add carried e's presence";
             EXPECT_FLOAT_EQ(reg.GetComponent<SpA>(e)->v, 1.0f);
 
             // f, swapped into slot 0 of the source chunk, keeps everything but K.
-            if constexpr (!std::is_same_v<K, Position>)   EXPECT_EQ(*reg.GetComponent<Position>(f), Position(50, 51, 52));
-            if constexpr (!std::is_same_v<K, Tracked>)    EXPECT_EQ(reg.GetComponent<Tracked>(f)->value, 50);
-            if constexpr (!std::is_same_v<K, TrackedVel>) EXPECT_TRUE(reg.IsEnabled<TrackedVel>(f));
+            if constexpr (!std::is_same_v<K, Position>)   { EXPECT_EQ(*reg.GetComponent<Position>(f), Position(50, 51, 52)); }
+            if constexpr (!std::is_same_v<K, Tracked>)    { EXPECT_EQ(reg.GetComponent<Tracked>(f)->value, 50); }
+            if constexpr (!std::is_same_v<K, TrackedVel>) { EXPECT_TRUE(reg.IsEnabled<TrackedVel>(f)); }
             EXPECT_FALSE(PresentBit<SpA>(reg, f));
 
             // g is untouched: e landed after it in the full archetype.
