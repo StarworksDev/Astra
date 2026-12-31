@@ -50,7 +50,9 @@ namespace Astra
             m_config(config)
         {}
 
-        ASTRA_NODISCARD Entity Create() noexcept
+        // Forced inline: it is the first step of every single-entity create, and as a call
+        // its register saves cost about as much as the id allocation itself.
+        ASTRA_NODISCARD ASTRA_FORCEINLINE Entity Create() noexcept
         {
             auto [id, version] = m_idStack.Allocate();
             

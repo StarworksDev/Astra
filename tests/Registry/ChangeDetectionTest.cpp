@@ -251,6 +251,17 @@ TEST(ChangeDetectionStamp, NonConstViewStampsEveryVisitedChunkConstViewStampsNon
     for (auto [e, p] : reg.CreateView<Position>()) { (void)e; (void)p; }   // range-for stamps too
     for (auto& chunk : arch->GetChunks())
         EXPECT_EQ(chunk->GetColumnVersion(arch->GetColumnMeta().idToColumn[Astra::TypeID<Position>::Value()]), 6u);
+
+    // Range-for with the mutable yield second: each yield's own column is stamped, the
+    // const one is not.
+    AdvanceTo(reg, 7);
+    for (auto [e, p, v] : reg.CreateView<const Position, Velocity>()) { (void)e; (void)p; (void)v; }
+    for (auto& chunk : arch->GetChunks())
+    {
+        const auto& cm = arch->GetColumnMeta();
+        EXPECT_EQ(chunk->GetColumnVersion(cm.idToColumn[Astra::TypeID<Position>::Value()]), 6u);   // const: untouched
+        EXPECT_EQ(chunk->GetColumnVersion(cm.idToColumn[Astra::TypeID<Velocity>::Value()]), 7u);
+    }
 }
 
 TEST(ChangeDetectionStamp, OptionalAndEnabledFilteredPathsStampMutableColumns)
