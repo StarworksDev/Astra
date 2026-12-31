@@ -249,30 +249,47 @@ namespace Astra
             return state ? state->sparse.get() : nullptr;
         }
 
+        // What an add or a remove needs of one id's state, from one lookup.
+        struct SparseEntry
+        {
+            SparseSet* set = nullptr;    // nullptr while the set does not exist
+            int        slot = -1;        // SparseSlotOf
+            Tick*      coarse = nullptr; // where StampCoarse writes; stays valid as slots never move
+        };
+
+        // FindSparse with the slot beside it. Never creates.
+        ASTRA_NODISCARD SparseEntry FindSparseEntry(ComponentID id) noexcept
+        {
+            IdState* state = m_byId.Find(id);
+            return state ? EntryOf(*state) : SparseEntry{};
+        }
+
         // The set for a Sparse-kind id. It is created on first use, which acquires the
-        // id's sparse slot (spec s3.2). Returns nullptr for any other kind, for an
+        // id's sparse slot (spec s3.2). `set` is nullptr for any other kind, for an
         // unregistered id, and once ASTRA_MAX_SPARSE_COMPONENTS slots are taken
         // (AcquireSparseSlot asserts in Debug). The caller then refuses the component,
         // so Release never silently writes it elsewhere. Insert-path only.
-        SparseSet* Sparse(ComponentID id)
+        SparseEntry SparseForInsert(ComponentID id)
         {
             if (KindOf(id) != StorageKind::Sparse) ASTRA_UNLIKELY
-                return nullptr;
-            std::unique_ptr<SparseSet>& owned = m_byId.GetOrCreate(id).sparse;
-            if (!owned) ASTRA_UNLIKELY
+                return {};
+            IdState& state = m_byId.GetOrCreate(id);
+            if (!state.sparse) ASTRA_UNLIKELY
             {
                 const ComponentDescriptor* desc = m_registry ? m_registry->GetComponentDescriptor(id) : nullptr;
                 if (!desc) ASTRA_UNLIKELY
-                    return nullptr;
-                if (SparseSlotOf(id) < 0 && AcquireSparseSlot(id) < 0) ASTRA_UNLIKELY
-                    return nullptr;
-                owned = std::make_unique<SparseSet>(*desc);
-                owned->SetTickSource(m_tickSource);
+                    return {};
+                if (state.slot < 0 && AcquireSparseSlot(id) < 0) ASTRA_UNLIKELY
+                    return {};
+                state.sparse = std::make_unique<SparseSet>(*desc);
+                state.sparse->SetTickSource(m_tickSource);
                 m_sparseIds.push_back(id);
                 ++m_storeCount;
             }
-            return owned.get();
+            return EntryOf(state);
         }
+
+        SparseSet* Sparse(ComponentID id) { return SparseForInsert(id).set; }
 
         // Destroy walk (spec s7.3). Called after EntityDestroyed and BEFORE the archetype
         // swap-remove (whose SwapRemoveSparseBits fixes the chunk bits). The chunk's
@@ -417,6 +434,7 @@ namespace Astra
             std::unique_ptr<SparseSet> sparse;            // the id's sparse set, if created
             Tick coarseVersion = 0;                       // untracked-Sparse coarse change version
         };
+        static SparseEntry EntryOf(IdState& state) noexcept { return { state.sparse.get(), state.slot, &state.coarseVersion }; }
         ComponentIdTable<IdState> m_byId;
         std::vector<ComponentID> m_sparseIds;   // ids with a live set, in creation order
         const Tick* m_tickSource = nullptr;

@@ -839,6 +839,7 @@ namespace Astra
             int              slot = -1;            // sparse slot (Sparse; enableable Universal's mirror); -1 = none
             SparseSet*       sparse = nullptr;     // Sparse kind with a slot
             UniversalColumn* universal = nullptr;  // Universal kind
+            Tick*            coarse = nullptr;     // Sparse kind with a set: the set's coarse version
         };
         using StoreArray = std::array<StoreRef, NPlanSlots>;
 
@@ -1687,9 +1688,13 @@ namespace Astra
             // Reads never create a store (RULINGS G2): a set or column that does not exist
             // yet means no entity holds / has been given the component.
             case StorageKind::Sparse:
-                s.slot = storage->SparseSlotOf(id);
-                s.sparse = storage->FindSparse(id);       // no slot => no member anywhere
+            {
+                const auto entry = storage->FindSparseEntry(id);
+                s.slot = entry.slot;
+                s.sparse = entry.set;                     // no slot => no member anywhere
+                s.coarse = entry.set ? entry.coarse : nullptr;
                 break;
+            }
             case StorageKind::Universal:
                 s.universal = storage->FindUniversal(id);
                 s.slot = storage->SparseSlotOf(id);       // enableable Universal: its disabled-mirror slot
@@ -2067,16 +2072,19 @@ namespace Astra
             return d;
         }
 
-        // One candidate entity: archetype match, per-entity constraints, stamp, fetch, call.
+        // One candidate entity: excluded Table types, per-entity constraints, stamp, fetch, call.
         // Par: this runs on a parallel worker (shared stamp locations go through atomic_ref).
+        // `testExcluded`: the view excludes a Table-kind type (VisitSparseRange).
         template<bool Stamp, bool Par, typename Func, size_t... ReqIs, size_t... OptIs>
-        void VisitEntityStorageImpl(Entity e, Func& func, Tick now, Tick since,
+        void VisitEntityStorageImpl(Entity e, Func& func, Tick now, Tick since, bool testExcluded,
                                     std::index_sequence<ReqIs...> reqSeq, std::index_sequence<OptIs...> optSeq)
         {
             const EntityRecord* rec = m_archetypeManager->GetEntityRecord(e);
             if (!rec || !rec->chunk) ASTRA_UNLIKELY
                 return;
-            if (!MatchesArchetype(rec->archetype->GetMask()) || !EntityPasses<Par>(rec, e, m_stores, since))
+            if (testExcluded && rec->archetype->GetMask().Intersects(m_matchExcluded))
+                return;
+            if (!EntityPasses<Par>(rec, e, m_stores, since))
                 return;
             ArchetypeChunk* chunk = rec->chunk;
             const ArchetypeColumnMeta& cm = rec->archetype->GetColumnMeta();
@@ -2097,8 +2105,13 @@ namespace Astra
         template<bool Stamp, bool Par = false, typename Func>
         void VisitSparseRange(SparseSet* set, size_t lo, size_t hi, Func& func, Tick now, Tick since)
         {
+            // A set drives only when no Table-kind type is required (PickSparseDriver), and
+            // EntityPasses decides the groups, so of MatchesArchetype's tests only the excluded
+            // types are left. Most views exclude none, and then no archetype mask is read.
+            ASTRA_ASSERT(m_matchRequired.None(), "a sparse-driven walk with a required Table-kind type");
+            const bool testExcluded = m_matchExcluded.Any();
             for (size_t d = lo; d < hi && d < set->Size(); ++d)
-                VisitEntityStorageImpl<Stamp, Par>(set->Entities()[d], func, now, since,
+                VisitEntityStorageImpl<Stamp, Par>(set->Entities()[d], func, now, since, testExcluded,
                                                    std::make_index_sequence<std::tuple_size_v<RequiredTypes>>{},
                                                    std::make_index_sequence<std::tuple_size_v<OptionalTypes>>{});
         }
@@ -2486,31 +2499,31 @@ namespace Astra
         // Coarse write stamp of a non-const UNTRACKED Sparse yield: the per-component
         // version IsChanged reads for untracked Sparse (Task 20), once per visited chunk
         // -- the Table column stamp's twin. SHARED LOCATION (Task 28 atomic_ref pass):
-        // ComponentStorage's coarse slot for this component.
+        // ComponentStorage's coarse slot for this component, resolved with the stores.
         // `Gated` (Optional yields): stamp only when this chunk holds the type -- Table
         // parity, where an Optional absent from the archetype has no column to stamp.
         // Required args are already guaranteed present by RequirePresent. A Sparse-trait
-        // type declared Universal in this registry is skipped: its coarse version is
-        // never read (StoreTickNewer reads the page version).
+        // type declared Universal in this registry is skipped (it has no `coarse`): its
+        // coarse version is never read (StoreTickNewer reads the page version).
         template<typename T, bool Gated, bool Par>
-        ASTRA_FORCEINLINE void StampSparseCoarse([[maybe_unused]] ArchetypeChunk* chunk, [[maybe_unused]] ComponentStorage* storage,
-                                                 [[maybe_unused]] Tick now) const
+        ASTRA_FORCEINLINE void StampSparseCoarse([[maybe_unused]] ArchetypeChunk* chunk, [[maybe_unused]] Tick now) const
         {
             using Bare = std::remove_const_t<T>;
             if constexpr (Detail::IsMutableYield<T> && !IsChangeTrackedV<Bare> && StorageOfV<Bare> == Storage::Sparse)
             {
-                if (!storage || m_kinds[PlanIndex<Bare>] != StorageKind::Sparse)
+                const StoreRef& s = m_stores[PlanIndex<Bare>];
+                if (!s.coarse)
                     return;
                 if constexpr (Gated)
                 {
-                    const StoreRef& s = m_stores[PlanIndex<Bare>];
-                    if (s.slot < 0)
-                        return;
                     const auto* b = chunk->FindSparseBlock(static_cast<uint16_t>(s.slot));
                     if (!b || b->presentCount == 0)
                         return;
                 }
-                storage->template StampCoarse<Par>(TypeID<Bare>::Value(), now);
+                if constexpr (Par)
+                    StampTickShared(*s.coarse, now);
+                else
+                    *s.coarse = now;
             }
         }
 
@@ -2522,9 +2535,8 @@ namespace Astra
                                           std::index_sequence<ReqIs...> reqSeq, std::index_sequence<OptIs...> optSeq) const
         {
             StampChunkStorage<Par>(chunk, cm, now, reqSeq, optSeq);
-            [[maybe_unused]] ComponentStorage* storage = m_archetypeManager->GetComponentStorage();
-            (StampSparseCoarse<std::tuple_element_t<ReqIs, RequiredTypes>, false, Par>(chunk, storage, now), ...);
-            (StampSparseCoarse<std::tuple_element_t<OptIs, OptionalTypes>, true, Par>(chunk, storage, now), ...);
+            (StampSparseCoarse<std::tuple_element_t<ReqIs, RequiredTypes>, false, Par>(chunk, now), ...);
+            (StampSparseCoarse<std::tuple_element_t<OptIs, OptionalTypes>, true, Par>(chunk, now), ...);
         }
 
         // Per-entity write stamp of a non-const UNTRACKED Universal required yield: its
@@ -2937,9 +2949,8 @@ namespace Astra
                 // Range-for yields plain T& (tracked non-const yields are refused), so an
                 // untracked Sparse/Universal write is stamped here, like ForEach's visit.
                 const Tick now = m_archetypeManager->CurrentTick();
-                ComponentStorage* storage = m_archetypeManager->GetComponentStorage();
                 (StampRequiredStore<std::tuple_element_t<ReqIs, RequiredTypes>, false>(std::get<ReqIs>(req), e, now), ...);
-                (StampSparseCoarse<std::tuple_element_t<ReqIs, RequiredTypes>, false, false>(chunk, storage, now), ...);
+                (StampSparseCoarse<std::tuple_element_t<ReqIs, RequiredTypes>, false, false>(chunk, now), ...);
             }
             return ok;
         }

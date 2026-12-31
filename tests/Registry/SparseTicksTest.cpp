@@ -91,6 +91,20 @@ TEST(SparseTicks, UntrackedSparseIsComponentCoarse)
     EXPECT_TRUE(reg.IsAdded<SpA>(a, mark));       // untracked: IsAdded == IsChanged (README caveat)
 }
 
+// An untracked element is born into the component's coarse version.
+TEST(SparseTicks, AddStampsUntrackedCoarse)
+{
+    Astra::Registry reg;
+    const Astra::Entity a = reg.CreateEntity();
+    const Astra::Entity b = reg.CreateEntity();
+    reg.AddComponent<SpA>(a, SpA{});
+    const Astra::Tick mark = reg.CurrentTick();
+    reg.AdvanceTick();
+    EXPECT_FALSE(reg.IsAdded<SpA>(a, mark));
+    reg.AddComponent<SpA>(b, SpA{});
+    EXPECT_TRUE(reg.IsAdded<SpA>(b, mark));
+}
+
 TEST(SparseTicks, AbsentOrInvalidAnswersFalse)
 {
     Astra::Registry reg;

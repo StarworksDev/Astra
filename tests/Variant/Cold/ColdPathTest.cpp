@@ -157,6 +157,29 @@ TEST(ColdPath, SparseAndUniversalCold)
     EXPECT_EQ(reg.ValidateStorageInvariants(), "");
 }
 
+// The sparse set drives this walk, which skips the archetype test only when nothing is
+// excluded. Here the excluded table type is a cold id, so it lies in the mask's spill.
+TEST(ColdPath, SparseDrivenWalkTurnsAwayAColdExcludedType)
+{
+    Astra::Registry reg;
+    ASSERT_GE(Astra::TypeID<PosS>::Value(), Astra::kHotComponentThreshold);
+    ASSERT_GE(Astra::TypeID<Health>::Value(), Astra::kHotComponentThreshold);
+    std::vector<Astra::Entity> plain;
+    for (int i = 0; i < 10; ++i)
+    {
+        const Astra::Entity e = i % 2 == 0 ? reg.CreateEntityWith(Position{}) : reg.CreateEntityWith(Position{}, Health{});
+        ASSERT_TRUE(reg.AddComponent(e, PosS{static_cast<float>(i), 0, 0}));
+        if (i % 2 == 0) plain.push_back(e);
+    }
+    const Astra::Tick since = reg.CurrentTick();
+    reg.AdvanceTick();
+    std::vector<Astra::Entity> seen;
+    reg.CreateView<PosS, Astra::Not<Health>>().ForEach([&](Astra::Entity e, PosS&) { seen.push_back(e); });
+    EXPECT_EQ(seen, plain);
+    EXPECT_TRUE(reg.IsChanged<PosS>(plain[0], since));   // the walk stamped the cold id's coarse version
+    EXPECT_EQ(Count(reg.CreateView<PosS>()), 10u);
+}
+
 TEST(ColdPath, EnableableCold)
 {
     Astra::Registry reg;

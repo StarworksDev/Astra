@@ -2639,17 +2639,16 @@ namespace Astra
         // in Debug; Release refuses, spec s3.2).
         void* SparseAttach(Entity entity, const EntityRecord& rec, ComponentID id, void* src)
         {
-            SparseSet* set = m_componentStorage->Sparse(id);   // acquires the slot on first use
+            const auto [set, slot, coarse] = m_componentStorage->SparseForInsert(id);   // acquires the slot on first use
             if (!set) ASTRA_UNLIKELY
                 return nullptr;
-            const int slot = m_componentStorage->SparseSlotOf(id);
             ASTRA_ASSERT(slot >= 0 && !set->Contains(entity), "SparseAttach: no slot, or entity is already a member");
             void* element = src ? set->InsertMove(entity, src) : set->Insert(entity);
             rec.chunk->SetSparsePresent(static_cast<uint16_t>(slot), rec.location.GetEntityIndex(), true);
             m_archetypeManager->BumpSparseStructuralCounter();
             // A tracked element's {added, changed} are stamped by the set on insert; an
             // untracked one is born into the component's coarse version.
-            m_componentStorage->StampCoarse(id, CurrentTick());
+            *coarse = CurrentTick();
             return set->Descriptor().size == 0 ? EmptyComponentSentinel() : element;
         }
 
@@ -2658,8 +2657,8 @@ namespace Astra
         // this. Non-creating (G2). Returns false when `entity` is not a member.
         bool SparseDetach(Entity entity, const EntityRecord& rec, ComponentID id)
         {
-            const int slot = m_componentStorage->SparseSlotOf(id);
-            SparseSet* set = m_componentStorage->FindSparse(id);
+            const auto [set, slot, coarse] = m_componentStorage->FindSparseEntry(id);
+            (void)coarse;
             if (slot < 0 || !set || !set->Erase(entity)) ASTRA_UNLIKELY
                 return false;
             rec.chunk->SetSparsePresent(static_cast<uint16_t>(slot), rec.location.GetEntityIndex(), false);

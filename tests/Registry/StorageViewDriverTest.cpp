@@ -108,6 +108,29 @@ TEST(StorageViewDriver, AnEmptyRequiredSetMatchesNothing)
     EXPECT_EQ((w.reg.CreateView<PosS, SpTag>().Size()), 0u);
 }
 
+// A kept view resolves the set again on every walk: one built before the set exists visits its
+// members once there are some, and a non-const yield then stamps what IsChanged reads.
+TEST(StorageViewDriver, AViewBuiltBeforeTheSetVisitsAndStampsItLater)
+{
+    Astra::Registry reg;
+    const Astra::Entity e = reg.CreateEntity<Position>();
+    auto writes = reg.CreateView<PosS>();
+    auto reads = reg.CreateView<const PosS>();
+    size_t n = 0;
+    writes.ForEach([&](Astra::Entity, PosS&) { ++n; });
+    EXPECT_EQ(n, 0u);                                  // no set yet
+
+    ASSERT_TRUE(reg.AddComponent(e, PosS{1.0f, 0.0f, 0.0f}));
+    const Astra::Tick since = reg.CurrentTick();
+    reg.AdvanceTick();
+    reads.ForEach([&](Astra::Entity, const PosS&) { ++n; });
+    EXPECT_EQ(n, 1u);
+    EXPECT_FALSE(reg.IsChanged<PosS>(e, since));
+    writes.ForEach([&](Astra::Entity, PosS& s) { ++n; s.x = 2.0f; });
+    EXPECT_EQ(n, 2u);
+    EXPECT_TRUE(reg.IsChanged<PosS>(e, since));
+}
+
 // s6.5: sparse-driven views partition the dense range into fixed-size work items.
 TEST(StorageViewDriver, ParallelSparseDrivenVisitsEachMemberOnce)
 {
@@ -128,6 +151,23 @@ TEST(StorageViewDriver, ParallelSparseDrivenVisitsEachMemberOnce)
     EXPECT_EQ(visits.load(), 8000u);
     for (size_t i = 0; i < es.size(); ++i)
         if (reg.HasComponent<PosS>(es[i])) { ASSERT_FLOAT_EQ(std::as_const(reg).GetComponent<PosS>(es[i])->y, 1.0f) << i; }
+}
+
+// Untracked: the workers stamp the shared coarse version, and a const yield does not.
+TEST(StorageViewDriver, ParallelSparseDrivenStampsAnUntrackedYield)
+{
+    Astra::Registry::Config cfg;
+    cfg.workScheduler = std::make_shared<Astra::Testing::TestWorkerPool>();
+    Astra::Registry reg(cfg);
+    std::vector<Astra::Entity> es(8000);
+    ASSERT_EQ(reg.CreateEntities<Position>(es.size(), std::span{es}), es.size());
+    for (Astra::Entity e : es) reg.AddComponent(e, PosS{});
+    const Astra::Tick since = reg.CurrentTick();
+    reg.AdvanceTick();
+    reg.CreateView<const PosS>().ParallelForEach([](Astra::Entity, const PosS&) {});
+    EXPECT_FALSE(reg.IsChanged<PosS>(es[0], since));
+    reg.CreateView<PosS>().ParallelForEach([](Astra::Entity, PosS& s) { s.y += 1.0f; });
+    EXPECT_TRUE(reg.IsChanged<PosS>(es[0], since));
 }
 
 // Archetype-driven parallel walk with a Sparse filter and a Universal yield.

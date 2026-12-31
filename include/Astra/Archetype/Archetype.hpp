@@ -2242,26 +2242,51 @@ namespace Astra
         // not store it. Tags are resolved too, so an ordinal's index is its pack position;
         // a tag yields no array and is never stamped.
         //
-        // A call of its own on MSVC (one per archetype and walk). MSVC inlines up to a size
-        // limit per calling function; with five lookups expanded in front of the entity loop,
-        // a ForEach caller reached it and the callback became a call per entity. The callback
-        // itself must never be handed to an out-of-line function instead: what it captures by
-        // reference would then live in memory during the loop, on every compiler.
+        // On MSVC, three or more components are resolved in a call of their own (one per
+        // archetype and walk). MSVC inlines up to a size limit per calling function; with five
+        // lookups expanded in front of the entity loop, a ForEach caller reached it and the
+        // callback became a call per entity. One or two stay inline: the call costs more than
+        // the lookups when a walk visits few entities, because the caller reads two ordinals
+        // back with one wide load that must wait for both narrow stores. The callback itself
+        // must never be handed to an out-of-line function: what it captures by reference would
+        // then live in memory during the loop, on every compiler.
         template<typename... Components>
+        ASTRA_FORCEINLINE void ResolveColumns([[maybe_unused]] int* cols) const noexcept
+        {
 #if defined(_MSC_VER) && !defined(__clang__)
-        ASTRA_NOINLINE
-#else
-        ASTRA_FORCEINLINE
+            if constexpr (sizeof...(Components) > 2)
+            {
+                ResolveColumnsOutOfLine<Components...>(cols);
+                return;
+            }
 #endif
-        void ResolveColumns([[maybe_unused]] int* cols) const noexcept
+            ResolveColumnsInline<Components...>(cols);
+        }
+
+        template<typename... Components>
+        ASTRA_FORCEINLINE void ResolveColumnsInline([[maybe_unused]] int* cols) const noexcept
         {
             [[maybe_unused]] size_t i = 0;
             ((cols[i++] = m_columnMeta.ColumnOf(TypeID<std::remove_const_t<Components>>::Value())), ...);
         }
 
+        template<typename... Components>
+        ASTRA_NOINLINE void ResolveColumnsOutOfLine(int* cols) const noexcept { ResolveColumnsInline<Components...>(cols); }
+
         // StampMutableColumns over ResolveColumns' ordinals: only the mutable yields.
+        //
+        // A call of its own on MSVC (one per chunk). Inline, its tests of the same ordinals
+        // that select the arrays make MSVC stop carrying a local that the callback captures by
+        // reference in a register: `sum += c.value` then re-reads the value stored for the
+        // previous entity, and the loop runs at the speed of that round trip through memory,
+        // two to four times slower.
         template<typename... Components, size_t... Is>
-        ASTRA_FORCEINLINE static void StampMutableYields(ArchetypeChunk* chunk, const int* cols, Tick now, std::index_sequence<Is...>) noexcept
+#if defined(_MSC_VER) && !defined(__clang__)
+        ASTRA_NOINLINE
+#else
+        ASTRA_FORCEINLINE
+#endif
+        static void StampMutableYields(ArchetypeChunk* chunk, const int* cols, Tick now, std::index_sequence<Is...>) noexcept
         {
             ((Detail::IsMutableYield<Components> && cols[Is] >= 0 ? chunk->StampColumn(cols[Is], now) : void()), ...);
         }
