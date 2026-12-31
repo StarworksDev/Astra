@@ -2345,7 +2345,7 @@ Time: MSVC `Release` on one Windows lab machine (20 logical processors), full sp
 
 ### Where time and counts disagree
 
-Besides the run in the table (`763680b`), four runs timed the branch against the same base, computed the same way: `d95f121` without padding, `d95f121` with functions padded by 64 bytes, and `763680b` padded by 16 and by 48 bytes. `d95f121` is the commit before `763680b`, which changed only the component-kind lookup. The padded runs measured a subset of the rows.
+Besides the run in the table (`763680b`), four runs timed the branch against the same base, computed the same way: `d95f121` without padding, `d95f121` with functions padded by 64 bytes, and `763680b` padded by 16 and by 48 bytes. `d95f121` is the commit before `763680b`, which changed the component-kind lookup and also force-inlined `FindSparse` and `FindSparseEntry`. The padded runs measured a subset of the rows.
 
 - `ArchetypeTransition`: +2.4% (10k) and +1.6% (100k) on time with counts below the base. The padded runs gave +1.4% to +2.2%; the unpadded run of `d95f121` gave +1.8% (10k) and +3.0% (100k, A/A +0.20%, so judgeable). The cause was not established.
 - `IterateTwoComponents/1000000` cannot be judged in this run, but was +5.5% here and +6.4% to +7.4% in the four other runs, three of them judgeable and three with functions padded differently, so padding does not explain it. The entity loop is instruction for instruction the one of `0016ff1`, which measured about +2%; only its registers and its address within a cache line differ. The one call added per chunk cannot be the cause: the row has 74 chunks. The base's loop has the same number of instructions with the two writes in the other order.
