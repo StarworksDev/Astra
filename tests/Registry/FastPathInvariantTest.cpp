@@ -464,6 +464,24 @@ TEST(FastPathCarry, RemovingTheStateComponentDropsOnlyItsOwnState)
     ExpectDisabledBookkeeping(reg);
 }
 
+// The same for a change-tracked component: the move that removes it has no column to
+// carry its ticks to, and a re-add is born at the current tick.
+TEST(FastPathCarry, RemovingATrackedComponentDropsOnlyItsOwnTicks)
+{
+    Registry reg;
+    AdvanceTo(reg, 2);
+    const Entity e = reg.CreateEntityWith(Position{1, 2, 3}, TrackedPos{4, 5, 6}, TrackedVel{7, 8, 9});
+    AdvanceTo(reg, 5);
+    ASSERT_TRUE(reg.RemoveComponent<TrackedPos>(e));
+    EXPECT_EQ(TicksOf<TrackedVel>(reg, e).added, 2u);
+    EXPECT_EQ(std::as_const(reg).GetComponent<TrackedVel>(e)->dx, 7.0f);
+    EXPECT_EQ(std::as_const(reg).GetComponent<Position>(e)->x, 1.0f);
+    ASSERT_TRUE(reg.AddComponent<TrackedPos>(e, TrackedPos{}));
+    EXPECT_EQ(TicksOf<TrackedPos>(reg, e).added, 5u);
+    ASSERT_TRUE(reg.RemoveComponent<TrackedVel>(e));
+    EXPECT_EQ(TicksOf<TrackedPos>(reg, e).added, 5u);
+}
+
 // An archetype whose only state is ticks, and one whose only state is a disabled bit:
 // either kind alone must open the gate, on the move and on the tail's swap.
 TEST(FastPathCarry, TicksAloneOrDisabledBitsAloneStillCarry)
