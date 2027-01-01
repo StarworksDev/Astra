@@ -551,3 +551,44 @@ TEST(FastPathCarry, StatelessMovesKeepValuesAndNewStateColumnsStartFresh)
     EXPECT_EQ(TicksOf<TrackedPos>(reg, es[4]).changed, 6u);
     ExpectDisabledBookkeeping(reg);
 }
+
+// ---------------------------------------------------------------------------
+// By-id add without a source value
+// ---------------------------------------------------------------------------
+
+// A null source default-constructs the component, as the Sparse by-id add does, for a
+// trivially copyable, a copyable and a move-only type. Each row is a reused one, so bytes
+// of the entity that left it must not show through.
+TEST(ByIdAddNullData, DefaultConstructsTheComponent)
+{
+    const int trackedBefore = Tracked::s_live;
+    {
+        Registry reg;
+        auto components = reg.GetComponentRegistry();
+        components->RegisterComponents<Health, Name, Tracked, PosS>();
+
+        const Entity old = reg.CreateEntityWith(Position{1, 0, 0});
+        reg.AddComponent<Health>(old, Health{3, 4, 5.0f});
+        ASSERT_TRUE(reg.RemoveComponent<Health>(old));
+
+        const Entity e = reg.CreateEntityWith(Position{2, 0, 0});
+        ASSERT_TRUE(reg.AddComponentByID(e, Astra::TypeID<Health>::Value(), nullptr, sizeof(Health)));
+        EXPECT_EQ(*reg.GetComponent<Health>(e), (Health{100, 100, 0.0f}));
+        ASSERT_TRUE(reg.AddComponentByID(e, Astra::TypeID<Name>::Value(), nullptr, sizeof(Name)));
+        EXPECT_EQ(reg.GetComponent<Name>(e)->value, "");
+        ASSERT_TRUE(reg.AddComponentByID(e, Astra::TypeID<Tracked>::Value(), nullptr, sizeof(Tracked)));
+        EXPECT_EQ(reg.GetComponent<Tracked>(e)->value, 0);
+        EXPECT_EQ(Tracked::s_live, trackedBefore + 1);
+        ASSERT_TRUE(reg.AddComponentByID(e, Astra::TypeID<PosS>::Value(), nullptr, sizeof(PosS)));
+        EXPECT_EQ(*reg.GetComponent<PosS>(e), PosS{});
+        EXPECT_EQ(reg.GetComponent<Position>(e)->x, 2.0f);
+
+        Entity batch[2] = { reg.CreateEntity(), reg.CreateEntity() };
+        EXPECT_EQ(reg.AddComponentsByID(batch, Astra::TypeID<Health>::Value(), nullptr, sizeof(Health)), 2u);
+        EXPECT_EQ(reg.GetComponent<Health>(batch[1])->max, 100);
+
+        // A wrong size is still refused.
+        EXPECT_FALSE(reg.AddComponentByID(old, Astra::TypeID<Health>::Value(), nullptr, 0));
+    }
+    EXPECT_EQ(Tracked::s_live, trackedBefore);
+}
