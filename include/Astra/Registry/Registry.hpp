@@ -411,7 +411,9 @@ namespace Astra
         bool AddComponent(Entity entity, const T& component)
         {
             AssertContextAffinity();
-            if (!m_entityManager.IsValid(entity))
+            // One lookup validates the handle and hands the Table path its record.
+            EntityRecord* live = m_entityManager.GetLiveRecord(entity);
+            if (!live)
                 return false;
             if (IsUniversalT<T>()) ASTRA_UNLIKELY
                 return UniversalAddAnswer(entity, TypeID<T>::Value());   // always present: today's present-component rule, no signal (s3.3, s12.2)
@@ -443,7 +445,7 @@ namespace Astra
                 }
             }
 
-            T* newComponent = m_archetypeManager->AddComponent<T>(entity, component);
+            T* newComponent = m_archetypeManager->AddComponentToRecord<T>(entity, *live, component);
 
             if (newComponent)
             {
@@ -457,7 +459,8 @@ namespace Astra
         {
             AssertContextAffinity();
             // See AddComponent (IM-24): stale/invalid handle -> graceful false, no abort.
-            if (!m_entityManager.IsValid(entity))
+            EntityRecord* live = m_entityManager.GetLiveRecord(entity);
+            if (!live)
                 return false;
             if (IsUniversalT<T>()) ASTRA_UNLIKELY
                 return UniversalAddAnswer(entity, TypeID<T>::Value());   // always present: see AddComponent
@@ -489,7 +492,7 @@ namespace Astra
                 }
             }
 
-            T* component = m_archetypeManager->AddComponent<T>(entity, std::forward<Args>(args)...);
+            T* component = m_archetypeManager->AddComponentToRecord<T>(entity, *live, std::forward<Args>(args)...);
 
             if (component)
             {
@@ -718,18 +721,27 @@ namespace Astra
         // Non-const access counts as a write for change detection (spec §3.3):
         // T's chunk column is stamped with the current tick. Use the const
         // overload (e.g. via std::as_const) for a read that must not stamp.
+        //
+        // Handle validation (here, the const twin, HasComponent, Modified, SetIfNeq): the
+        // archetype path matches the version against the record it reads anyway, so only
+        // version 0 is checked ahead of it (a dead slot's record holds version 0 too).
+        // The store paths have no record to check and ask IsValid.
         template<Component T>
         ASTRA_NODISCARD T* GetComponent(Entity entity)
         {
             AssertContextAffinity();
-            if (!m_entityManager.IsValid(entity))
-                return nullptr;
             if constexpr (StorageOfV<T> == Storage::Sparse)
+            {
+                if (!m_entityManager.IsValid(entity)) ASTRA_UNLIKELY
+                    return nullptr;
                 return StoreGetMut<T>(entity);
+            }
             else
             {
                 if (RoutesToStore<T>()) ASTRA_UNLIKELY
-                    return UniversalGetMut<T>(entity);
+                    return m_entityManager.IsValid(entity) ? UniversalGetMut<T>(entity) : nullptr;
+                if (entity.GetVersion() == EntityManager::NULL_VERSION) ASTRA_UNLIKELY
+                    return nullptr;
                 return m_archetypeManager->GetComponentMut<T>(entity);
             }
         }
@@ -738,10 +750,10 @@ namespace Astra
         ASTRA_NODISCARD const T* GetComponent(Entity entity) const
         {
             AssertContextAffinity();
-            if (!m_entityManager.IsValid(entity))
-                return nullptr;
             if (RoutesToStore<T>()) ASTRA_UNLIKELY
-                return StoreGet<T>(entity);
+                return m_entityManager.IsValid(entity) ? StoreGet<T>(entity) : nullptr;
+            if (entity.GetVersion() == EntityManager::NULL_VERSION) ASTRA_UNLIKELY
+                return nullptr;
             return m_archetypeManager->GetComponent<T>(entity);
         }
 
@@ -749,10 +761,10 @@ namespace Astra
         ASTRA_NODISCARD bool HasComponent(Entity entity) const
         {
             AssertContextAffinity();
-            if (!m_entityManager.IsValid(entity))
-                return false;
             if (RoutesToStore<T>()) ASTRA_UNLIKELY
-                return StoreGet<T>(entity) != nullptr;
+                return m_entityManager.IsValid(entity) && StoreGet<T>(entity) != nullptr;
+            if (entity.GetVersion() == EntityManager::NULL_VERSION) ASTRA_UNLIKELY
+                return false;
             return m_archetypeManager->HasComponent<T>(entity);
         }
 
@@ -763,7 +775,8 @@ namespace Astra
         bool Modified(Entity entity)
         {
             AssertContextAffinity();
-            if (!m_entityManager.IsValid(entity)) return false;
+            if (entity.GetVersion() == EntityManager::NULL_VERSION) ASTRA_UNLIKELY
+                return false;
             return MarkWrittenRouted(entity, TypeID<T>::Value());
         }
 
@@ -776,7 +789,8 @@ namespace Astra
         bool Modified(Entity entity, ComponentID id)
         {
             AssertContextAffinity();
-            if (!m_entityManager.IsValid(entity)) return false;
+            if (entity.GetVersion() == EntityManager::NULL_VERSION) ASTRA_UNLIKELY
+                return false;
             return MarkWrittenRouted(entity, id);
         }
 
@@ -831,9 +845,7 @@ namespace Astra
         bool SetIfNeq(Entity entity, const T& value)
         {
             AssertContextAffinity();
-            if (!m_entityManager.IsValid(entity)) return false;
-            T* current = RoutesToStore<T>() ? StoreGet<T>(entity)                       // non-stamping fetch,
-                                            : m_archetypeManager->GetComponent<T>(entity);   // either storage
+            T* current = const_cast<T*>(std::as_const(*this).template GetComponent<T>(entity));   // non-stamping fetch, either storage
             if (!current) return false;
             if (*current == value) return false;
             *current = value;

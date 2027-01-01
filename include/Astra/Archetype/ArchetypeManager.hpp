@@ -319,16 +319,28 @@ namespace Astra
         template<Component T, typename... Args>
         T* AddComponent(Entity entity, Args&&... args)
         {
+            EntityRecord* rec = m_records->GetRecord(entity.GetID());
+            if (!rec || rec->version != entity.GetVersion()) ASTRA_UNLIKELY
+                return nullptr;
+            return AddComponentToRecord<T>(entity, *rec, std::forward<Args>(args)...);
+        }
+
+        // Record-taking variant: `oldLoc` is `entity`'s live record, its version already
+        // matched by the caller (EntityManager::GetLiveRecord). An unlocated record yields
+        // nullptr.
+        template<Component T, typename... Args>
+        T* AddComponentToRecord(Entity entity, EntityRecord& oldLoc, Args&&... args)
+        {
+            ASTRA_ASSERT(&oldLoc == m_records->GetRecord(entity.GetID()) && oldLoc.version == entity.GetVersion(),
+                         "AddComponentToRecord: caller must pass the entity's live record");
             auto registry = m_componentRegistry.lock();
             if (!registry) ASTRA_UNLIKELY
                 return nullptr;
             registry->RegisterComponent<T>();
 
-            EntityRecord* rec = m_records->GetRecord(entity.GetID());
-            if (!rec || rec->version != entity.GetVersion() || !rec->archetype) ASTRA_UNLIKELY
+            if (!oldLoc.archetype) ASTRA_UNLIKELY
                 return nullptr;
 
-            EntityRecord& oldLoc = *rec;
             ComponentID componentId = TypeID<T>::Value();
             if (componentId == INVALID_COMPONENT) ASTRA_UNLIKELY
                 return nullptr;   // no id (collision or id space used up): typed-path parity with the ByID guard
