@@ -539,6 +539,42 @@ TEST(FastPathCarry, SparseMembershipCarriesInAnArchetypeWithNoStateColumns)
     Astra::Test::SparseC::ExpectInvariants(reg);
 }
 
+// A module that overrides a component's descriptor may switch its change tracking off while
+// entities live in archetypes built from the old descriptor. The next archetype then has no
+// tick column for it: a move into that one drops the ticks and keeps the value. With an
+// enableable column beside it, the disabled bit still carries.
+TEST(FastPathCarry, AComponentWhoseNewDescriptorIsNotTrackedMovesWithoutItsTicks)
+{
+    const auto id = Astra::TypeID<TrackedPos>::Value();
+    const auto expectMoves = [id](auto&& move)
+    {
+        for (const bool enableable : {false, true})
+        {
+            Registry reg;
+            reg.GetComponentRegistry()->RegisterComponent<Health>();
+            const Entity e = reg.CreateEntityWith(Position{}, TrackedPos{4, 5, 6});
+            if (enableable)
+            {
+                ASSERT_TRUE(reg.AddComponent<Timer>(e, Timer{}));
+                ASSERT_TRUE(reg.SetEnabled<Timer>(e, false));
+            }
+            auto desc = *reg.GetComponentRegistry()->GetComponentDescriptor(id);
+            desc.isChangeTracked = false;
+            ASSERT_EQ(reg.GetComponentRegistry()->InstallOwned(id, 1u, desc, Astra::Detail::CurrentModuleIdentity().token),
+                      Astra::InstallResult::Overrode);
+
+            ASSERT_TRUE(move(reg, e));
+            ASSERT_EQ(reg.GetArchetypeManager()->GetEntityRecord(e)->archetype->GetColumnMeta().trackedColumnCount, 0u);
+            EXPECT_EQ(std::as_const(reg).GetComponent<TrackedPos>(e)->x, 4.0f);
+            EXPECT_FALSE(reg.IsEnabled<Timer>(e));   // absent, or still off
+        }
+    };
+    const Health h{};
+    expectMoves([&](Registry& reg, Entity e) { return reg.AddComponent<Health>(e, h); });
+    expectMoves([&](Registry& reg, Entity e) { return reg.AddComponentByID(e, Astra::TypeID<Health>::Value(), &h, sizeof(h)); });
+    expectMoves([&](Registry& reg, Entity e) { return reg.RemoveComponent<Position>(e); });
+}
+
 // No state on either side: every value survives add, remove and swap-remove, and a
 // state column that a move ADDS starts fresh (enabled, added == now).
 TEST(FastPathCarry, StatelessMovesKeepValuesAndNewStateColumnsStartFresh)

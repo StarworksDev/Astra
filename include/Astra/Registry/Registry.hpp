@@ -969,7 +969,8 @@ namespace Astra
          *
          * @param entity The entity to add the component to
          * @param componentId The ComponentID of the component to add
-         * @param data Pointer to the source component data (will be copy-constructed)
+         * @param data Pointer to the source component data (will be copy-constructed). A null
+         *             pointer default-constructs the component.
          * @param dataSize Size of the component data (for validation)
          * @return true if component was added successfully, false otherwise
          */

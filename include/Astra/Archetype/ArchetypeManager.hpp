@@ -451,7 +451,8 @@ namespace Astra
          *
          * @param entity The entity to add the component to
          * @param componentId The ComponentID of the component to add
-         * @param data Pointer to the source component data (will be copy-constructed)
+         * @param data Pointer to the source component data (will be copy-constructed). A null
+         *             pointer default-constructs the component.
          * @param dataSize Size of the component data (for validation)
          * @return true if component was added successfully, false otherwise
          */
@@ -1607,7 +1608,7 @@ namespace Astra
         // Cold half of MoveEntity's carry: only a chunk with per-entity state reaches it.
         ASTRA_NOINLINE static void CarryEntityState(const ArchetypeChunk& srcChunk, size_t srcIndex, Archetype& dstArchetype, EntityLocation dstLoc)
         {
-            dstArchetype.GetChunks()[dstLoc.GetChunkIndex()]->CarryEntityState(srcChunk, srcIndex, dstLoc.GetEntityIndex());
+            dstArchetype.GetChunks()[dstLoc.GetChunkIndex()]->CarryEntityStateInline(srcChunk, srcIndex, dstLoc.GetEntityIndex());
         }
 
         template<Component T, typename... Args>

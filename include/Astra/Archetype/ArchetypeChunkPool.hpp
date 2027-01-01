@@ -851,7 +851,8 @@ namespace Astra
         // into this chunk's FRESH slot `dstIndex` (its bits are 0 by the tail
         // invariant), across every block, creating destination blocks and words
         // lazily. A source mirror block (present == nullptr) stays a mirror.
-        void CarrySparseBits(const ArchetypeChunk& src, size_t srcIndex, size_t dstIndex)
+        // Out of line: reached only from a chunk with sparse members.
+        ASTRA_NOINLINE void CarrySparseBits(const ArchetypeChunk& src, size_t srcIndex, size_t dstIndex)
         {
             ASTRA_ASSERT(&src != this, "CarrySparseBits: source and destination must differ");
             for (const SparseBlock& s : src.m_sparseBlocks)
@@ -880,23 +881,51 @@ namespace Astra
         // source's copy. Out of line: reached only when src.HasEntityState().
         ASTRA_NOINLINE void CarryEntityState(const ArchetypeChunk& src, size_t srcIndex, size_t dstIndex)
         {
+            CarryEntityStateInline(src, srcIndex, dstIndex);
+        }
+
+        // For a caller that is itself out of line. Ticks of hot components are the common
+        // state and carry here without a call, which keeps the register saves away; any
+        // other state takes the general form.
+        ASTRA_FORCEINLINE void CarryEntityStateInline(const ArchetypeChunk& src, size_t srcIndex, size_t dstIndex)
+        {
+            const ArchetypeColumnMeta& sm = *src.m_meta;
+            if (sm.enableableColumnCount != 0 || sm.firstColdColumn != sm.columnCount || src.HasSparseBlocks())
+            {
+                CarryAnyEntityState(src, srcIndex, dstIndex);
+                return;
+            }
+            for (const uint16_t sc : sm.trackedColumns)
+                CarryTicks(m_meta->hotIdToColumn[sm.columns[sc].id], dstIndex, src, sc, srcIndex);
+        }
+
+        ASTRA_NOINLINE void CarryAnyEntityState(const ArchetypeChunk& src, size_t srcIndex, size_t dstIndex)
+        {
             const ArchetypeColumnMeta& sm = *src.m_meta;
             for (const uint16_t sc : sm.enableableColumns)
             {
                 if (!src.IsDisabled(sc, srcIndex))
                     continue;   // the fresh slot is enabled already
                 const int c = m_meta->ColumnOf(sm.columns[sc].id);
-                if (c >= 0)
+                if (c >= 0) ASTRA_LIKELY
                     SetDisabled(c, dstIndex, true);
             }
             for (const uint16_t sc : sm.trackedColumns)
-            {
-                const int c = m_meta->ColumnOf(sm.columns[sc].id);
-                if (c >= 0)
-                    CopyTicks(c, dstIndex, src, sc, srcIndex);
-            }
+                CarryTicks(m_meta->ColumnOf(sm.columns[sc].id), dstIndex, src, sc, srcIndex);
             if (src.HasSparseBlocks())
                 CarrySparseBits(src, srcIndex, dstIndex);
+        }
+
+        // One tracked source column's share of the carry; `dstColumn` is -1 when the move
+        // drops the component. A shared column has no ticks here when a module's override of
+        // the component's descriptor stopped tracking it.
+        ASTRA_FORCEINLINE void CarryTicks(int dstColumn, size_t dstIndex,
+                                          const ArchetypeChunk& src, uint16_t srcColumn, size_t srcIndex) noexcept
+        {
+            if (dstColumn < 0) ASTRA_UNLIKELY
+                return;
+            if (EntityTicks* ticks = Columns()[dstColumn].ticks) ASTRA_LIKELY
+                ticks[dstIndex] = src.Columns()[srcColumn].ticks[srcIndex];
         }
 
         // RemoveEntity's work beyond the columns (see m_removeExtras). Out of line: only a

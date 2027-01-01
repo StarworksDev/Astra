@@ -678,3 +678,30 @@ TEST(ColdPath, MovesCarryColdState)
     ASSERT_TRUE(reg.AddComponentByID(mover, Astra::TypeID<Health>::Value(), &h, sizeof(h)));
     check("by-id add");
 }
+
+// Ticks are the only state here, and the component they belong to is cold.
+TEST(ColdPath, MovesCarryTheTicksOfAColdComponent)
+{
+    Astra::Registry reg;
+    while (reg.CurrentTick() < 3) reg.AdvanceTick();
+    const Astra::Entity e = reg.CreateEntityWith(Position{}, TrackedPos{1, 2, 3});
+    const Astra::Tick born = reg.CurrentTick();
+    ASSERT_TRUE(reg.IsAdded<TrackedPos>(e, born - 1));
+    reg.AdvanceTick();
+
+    ASSERT_TRUE(reg.AddComponent(e, Velocity{}));
+    EXPECT_FALSE(reg.IsAdded<TrackedPos>(e, born));
+    EXPECT_TRUE(reg.IsAdded<TrackedPos>(e, born - 1));
+    ASSERT_TRUE(reg.RemoveComponent<Velocity>(e));
+    EXPECT_FALSE(reg.IsAdded<TrackedPos>(e, born));
+    EXPECT_TRUE(reg.IsAdded<TrackedPos>(e, born - 1));
+    const Velocity v{};
+    ASSERT_TRUE(reg.AddComponentByID(e, Astra::TypeID<Velocity>::Value(), &v, sizeof(v)));
+    EXPECT_FALSE(reg.IsAdded<TrackedPos>(e, born));
+    EXPECT_TRUE(reg.IsAdded<TrackedPos>(e, born - 1));
+
+    // The move that drops the component has no column to carry its ticks to.
+    ASSERT_TRUE(reg.RemoveComponent<TrackedPos>(e));
+    EXPECT_FALSE(reg.HasComponent<TrackedPos>(e));
+    EXPECT_TRUE(reg.ValidateStorageInvariants().empty());
+}
