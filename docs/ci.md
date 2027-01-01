@@ -22,10 +22,12 @@ and sanitizer lanes. A newer push to the same ref cancels the older run
 | `linux-clang-19` | `ubuntu-24.04` | Clang 19 (`clang++-19`) on libstdc++ 14 | Debug, Release |
 | `macos-apple-clang` | `macos-15` (arm64) | Apple Clang from Xcode 16.4, libc++ | Debug, Release |
 
-Each leg builds AstraTest and the AstraCompile16 / AstraCompile64 entity-width
-checks (Windows builds the whole solution), compiles every public header on
-its own on POSIX legs ([`ci/check-headers.sh`](../ci/check-headers.sh)), and runs
-AstraTest twice: seed `1` and a seed derived from the run number. The JUnit XML
+Each leg builds the four test binaries (AstraTest, AstraTestNarrow,
+AstraTestLegacy, AstraTestCold) and the AstraCompile16 / AstraCompile64
+entity-width checks (Windows builds the whole solution), compiles every public
+header on its own on POSIX legs
+([`ci/check-headers.sh`](../ci/check-headers.sh)), and runs the four test
+binaries twice: seed `1` and a seed derived from the run number. The JUnit XML
 of both runs is uploaded as `test-results-<leg>-<config>`.
 
 ## Toolchains
@@ -65,10 +67,12 @@ scripts/run-tests.sh  <Debug|Release|Dist> [--rng-seed N]
 scripts/run-tests.ps1 <Debug|Release|Dist> [--rng-seed N]
 ```
 
-Without `--rng-seed` AstraTest runs in declaration order. With it, GoogleTest
-shuffles with seed `N` (1..99999), so a CI failure reproduces locally with the
-seed shown in the failing step's name. Reports go to
-`test-results/AstraTest-<os>-<Config>[-seed<N>].xml` (GoogleTest's JUnit XML).
+Both run four binaries in turn (AstraTest, AstraTestNarrow, AstraTestLegacy,
+AstraTestCold; the last three hold the tests under `tests/Variant/`). Without
+`--rng-seed` each runs in declaration order. With it, GoogleTest shuffles with
+seed `N` (1..99999), so a CI failure reproduces locally with the seed shown in
+the failing step's name. Reports go to
+`test-results/<binary>-<os>-<Config>[-seed<N>].xml` (GoogleTest's JUnit XML).
 
 `TypeNameCanonical.NamesAndHashesArePinnedOnEveryToolchain`
 ([`tests/Core/TypeNameCanonicalTest.cpp`](../tests/Core/TypeNameCanonicalTest.cpp))
@@ -132,7 +136,7 @@ the modes produce incompatible objects.
 | Deviation | Reason |
 |---|---|
 | C++20, not C++23, on every leg | Astra's language standard is C++20 (`cppdialect "C++20"`); the standard says "C++23 or the repo's standard". |
-| Windows builds the whole solution; POSIX legs build AstraTest + AstraCompile16/64 | Unchanged from before: AstraStudio needs GLFW/OpenGL and AstraBenchmark uses `-march=native`, neither of which belongs on a portable CI leg. |
+| Windows builds the whole solution; POSIX legs build the four test binaries + AstraCompile16/64 | Unchanged from before: AstraStudio needs GLFW/OpenGL and AstraBenchmark uses `-march=native`, neither of which belongs on a portable CI leg. |
 | `Dist` is not in the matrix | The standard matrix is Debug + Release. `Dist` differs from Release only in `symbols "off"` / `optimize "full"`; the scripts still build it locally. |
 | Clang 19 runs on libstdc++ 14 rather than libc++ | It matches what Linux consumers link; libc++ is covered by the macOS leg. |
 | Extra lanes use Clang 19 (formerly the image's default `clang`, 18) | Pins the compiler like the main matrix; `libclang-rt-19-dev` provides the sanitizer runtimes. |

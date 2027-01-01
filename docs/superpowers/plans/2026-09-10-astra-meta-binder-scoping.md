@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Repo `D:\dev\starworks\Astra`, branch `feature/meta-binder` off `dev` HEAD (`f5f6ea5`, the commit that adds this plan; `20cd3ee` is `07b9240` plus the spec commit only, so the 852-test baseline cited below is the same tree). Work in a `git worktree` (spec §5 / house rule: a dirty main tree once produced a green build that validated nothing). `Astra.sln`/`ide/` are gitignored: after creating the worktree, and again after **adding any new test file** (the test project globs `tests/**.cpp` at generation time), run `D:\dev\_shared\tools\premake5.exe vs2022` inside the worktree.
+- Repo `Astra`, branch `feature/meta-binder` off `dev` HEAD (`f5f6ea5`, the commit that adds this plan; `20cd3ee` is `07b9240` plus the spec commit only, so the 852-test baseline cited below is the same tree). Work in a `git worktree` (spec §5 / house rule: a dirty main tree once produced a green build that validated nothing). `Astra.sln`/`ide/` are gitignored: after creating the worktree, and again after **adding any new test file** (the test project globs `tests/**.cpp` at generation time), run `premake5.exe vs2022` inside the worktree.
 - Build: `"C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" Astra.sln -p:Configuration=Debug -p:Platform=x64 -m -v:m -nologo` (whole solution; `-t:AstraTest` does not work). Test binary: `bin\Debug-windows-x86_64\AstraTest\AstraTest.exe`. Filter with `--gtest_filter=Suite.Name`.
 - Header-only library: **every task must leave the whole tree compiling and 852+ tests green** (`AstraTest.exe --gtest_brief=1`). There is no partial build; a task that removes an API must rewire its callers in the same task.
 - Baseline before Task 1: Debug 852/852 (verified 2026-09-09 on `07b9240`). `CompressionTest.PerformanceBenchmark` is a known flake under CPU load; a lone failure of only that test is not a regression (rerun isolated).
@@ -121,7 +121,7 @@ TEST(ModuleIdentity, SetTypeContextStampsResidency)
 
 Run (inside the worktree):
 ```
-D:\dev\_shared\tools\premake5.exe vs2022
+premake5.exe vs2022
 "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" Astra.sln -p:Configuration=Debug -p:Platform=x64 -m -v:m -nologo
 ```
 Expected: build FAILS — `Astra/Core/ModuleIdentity.hpp: No such file or directory`.
@@ -581,7 +581,7 @@ TEST(MetaBinder, ComponentLinkedHashWithLiveRefsIsHeldNotErased)
 
 - [ ] **Step 2: Regenerate projects, build, verify the tests fail to compile**
 
-Run: `D:\dev\_shared\tools\premake5.exe vs2022`, then the Debug build.
+Run: `premake5.exe vs2022`, then the Debug build.
 Expected: build FAILS on `MetaBinderTest.cpp` — `'Bind': is not a member of 'Astra::MetaRegistry'` (and `BindOutcome`, `Acquire`, ...).
 
 - [ ] **Step 3: Implement the binder stack in `MetaRegistry.hpp`**
@@ -2703,4 +2703,4 @@ git commit -m "docs: meta binder scoping shipped -- supersede the single-registr
 2. Controller-independent three-config verify in a clean worktree.
 3. Local fast-forward merge `feature/meta-binder` → `dev`; delete the branch; **do not push**.
 4. **OWED, cannot run here -- spec §4 sanitizer gate.** The lane (ASan/UBSan/TSan) is clang-on-Linux only (`premake5.lua` `--sanitize`, gmake `-fsanitize` flags; no MSVC path), and Finish forbids the push that triggers CI. Trigger: the next push of `dev`. What it guards: the `Release` unlock → thunk → relock window and the two-module registration smoke. Until it runs, that window is covered only by `MetaBinder.ReentrantBindDuringReleaseSkipsTheStaleSwap` and `ComponentModule.ConcurrentRegisterFromTwoModules`. Deferral acknowledged by the user at plan review, 2026-09-10.
-5. **Arcane vendored-copy sync -- executed from the Arcane side (approved by the user at plan review, 2026-09-10: the sync is mechanical and is part of Finish; only the ratification stays a separate Arcane decision).** From `D:\dev\starworks\Arcane`: run `Scripts\sync-astra.ps1` after step 3; bump the plugin ABI to the next number with a history line in `ArcaneClient/src/Arcane/Plugin/PluginABI.hpp` (reason: `ComponentRegistry` layout changed -- `m_metaThunk` → `m_metaModule`, `MetaRegistry` entries carry a binder stack -- so a plugin's inlined template code manipulates a registry whose layout changed; same class as the v10 entry); expect ~63 CRLF-only `.hpp` diffs and verify content identity with `git diff --ignore-cr-at-eol`; regenerate, build, and run Arcane's suite. No Arcane logic changes: Arcane calls none of the changed internals (verified 2026-09-09). Whether Arcane then declares `SetTypeContext(ctx, Resident)` in `Runtime::Impl` and moves to a Runtime-owned engine `ComponentModule` re-opens the 2026-08-10 ratification and is a separate decision.
+5. **Arcane vendored-copy sync -- executed from the Arcane side (approved by the user at plan review, 2026-09-10: the sync is mechanical and is part of Finish; only the ratification stays a separate Arcane decision).** From the Arcane root: run `Scripts\sync-astra.ps1` after step 3; bump the plugin ABI to the next number with a history line in `ArcaneClient/src/Arcane/Plugin/PluginABI.hpp` (reason: `ComponentRegistry` layout changed -- `m_metaThunk` → `m_metaModule`, `MetaRegistry` entries carry a binder stack -- so a plugin's inlined template code manipulates a registry whose layout changed; same class as the v10 entry); expect ~63 CRLF-only `.hpp` diffs and verify content identity with `git diff --ignore-cr-at-eol`; regenerate, build, and run Arcane's suite. No Arcane logic changes: Arcane calls none of the changed internals (verified 2026-09-09). Whether Arcane then declares `SetTypeContext(ctx, Resident)` in `Runtime::Impl` and moves to a Runtime-owned engine `ComponentModule` re-opens the 2026-08-10 ratification and is a separate decision.

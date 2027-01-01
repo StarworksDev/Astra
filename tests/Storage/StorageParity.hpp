@@ -6,13 +6,12 @@
 //   Sparse    -- a field-identical twin declaring `AstraStorage = Sparse`;
 //   Universal -- the Table-trait type in a registry whose Config declares it universal.
 //
-// TypeID BUDGET (see tests/TestComponents.hpp and premake5.lua's ASTRA_MAX_COMPONENTS=192
-// note): the AstraTest process mints ComponentIDs process-wide across every suite. The
-// Table and Universal variants REUSE existing Astra::Test types (no new id), and so do two of
+// Reuse types (see the note in tests/TestComponents.hpp): there is no limit on component
+// types, and ids past the hot threshold take the cold path, but each type grows the
+// binary. The Table and Universal variants REUSE existing Astra::Test types (no new id), and so do two of
 // the Sparse twins (PosS from Task 3, SpTag from chunk C). Only THREE types below are new
 // (ParityHierS, ParityTrackedS, ParityLiveS), and they are shared by the parity suites, the invariant
-// fuzzer and the Inspector tests. Do NOT add a type here without re-running the full suite
-// (Task 37 Step 6): an id >= ASTRA_MAX_COMPONENTS dies in Bitmap's "index < Bits" guard.
+// fuzzer and the Inspector tests.
 
 #include <gtest/gtest.h>
 

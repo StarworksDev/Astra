@@ -17,7 +17,7 @@
 - **Additive, no break:** `void(Registry&)` systems keep working unchanged. `void(SystemContext&)` is a new overload. Baseline suite **602 Debug / 600 Release+Dist** stays green.
 - Everything opt-in via `IWorkScheduler`; a null scheduler ⇒ sequential inline fallback (and then the sorted flush is trivially in insertion order). Astra spawns no threads.
 - Namespace `Astra`. Determinism is a contract: the applied order of deferred structural changes, and the ids assigned to placeholder entities, must be identical across runs independent of thread count/scheduling.
-- Build via MSBuild **whole solution** — `-t:AstraTest` does NOT work. New test file → `D:\dev\_shared\tools\premake5 vs2022` regen; appending to an existing test file does not. Never `git add` `ide/`/`Astra.sln`/`Makefile`/`*.make`. IDE/clang-tidy diagnostics are misconfigured false positives — judge only by MSVC.
+- Build via MSBuild **whole solution** — `-t:AstraTest` does NOT work. New test file → `premake5 vs2022` regen; appending to an existing test file does not. Never `git add` `ide/`/`Astra.sln`/`Makefile`/`*.make`. IDE/clang-tidy diagnostics are misconfigured false positives — judge only by MSVC.
 - All file:line anchors are from the 2026-07-16 code map; **confirm each against the live tree before editing.**
 
 **Build (per config):** `"C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" Astra.sln -p:Configuration=<Debug|Release|Dist> -p:Platform=x64 -m`

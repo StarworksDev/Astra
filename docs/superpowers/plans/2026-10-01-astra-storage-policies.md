@@ -16,7 +16,7 @@
 **Tech Stack:**
 - C++23, header-only Astra (`include/Astra/`).
 - MSVC v143 (VS 18 msbuild).
-- premake5 (`D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026`).
+- premake5 (`<Arcane>\ThirdParty\premake5\premake5.exe vs2026`).
 - GoogleTest (`AstraTest`) and Google Benchmark (`AstraBenchmark`).
 - The hand-rolled `bench-compare/` harness.
 
@@ -27,15 +27,15 @@
 ## Global Constraints
 
 **Repo, branch and files**
-- Work in `D:\dev\starworks\Astra-storage` (a git worktree), branch `feat/storage-policies`, base `975cdb7`.
-- Never touch `D:\dev\starworks\Astra`. Its `dev` branch is pinned at `975cdb7` for Arcane's T1-C7 re-vendor.
+- Work in the `Astra-storage` git worktree, branch `feat/storage-policies`, base `975cdb7`.
+- Never touch the main `Astra` checkout. Its `dev` branch is pinned at `975cdb7` for Arcane's T1-C7 re-vendor.
 - Never push. Stage files BY NAME; never `git add -A`.
 - The working copy is CRLF. Keep each file's existing line endings: no MSYS `sed -i` on tracked files, because it rewrites them to LF.
 
 **Build**
 - Use PowerShell, because Git Bash mangles `/p:`:
-  `msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false`
-- `ide/` is generated and untracked. After ADDING a new `tests/**.cpp` file, run `D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026` from the worktree root.
+  `msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false`
+- `ide/` is generated and untracked. After ADDING a new `tests/**.cpp` file, run `<Arcane>\ThirdParty\premake5\premake5.exe vs2026` from the worktree root.
 
 **Tests**
 - While iterating: `.\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=<Suite.*>`.
@@ -300,15 +300,15 @@ Spec sections: s8.4 (I1/I2), s5.3 (dead relocation code), s3.2 (declaration, ena
   - `tests/Registry/StorageDeclarationTest.cpp`;
   - `tests/Registry/EnableableTagTest.cpp`.
 
-All commands run from `D:\dev\starworks\Astra-storage` in **PowerShell**:
-- build: `msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false`
+All commands run from the `Astra-storage` worktree root in **PowerShell**:
+- build: `msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false`
 - full run: `.\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_shuffle --gtest_random_seed=0`. Record the `Randomizing tests' orders with a seed of N` line in the task report.
 
 ---
 
 ### Task 1: Linux prerequisites I1 + I2 (GCC type names, `<limits>`)
 
-Spec s8.4, s12 item 10. Linux inventory `D:\dev\starworks\Arcane\docs\research\2026-10-01-linux-gcc-clang-build-inventory.md`, findings I1 and I2. The fix matches the inventory's proof diff.
+Spec s8.4, s12 item 10. Linux inventory `<Arcane>\docs\research\2026-10-01-linux-gcc-clang-build-inventory.md`, findings I1 and I2. The fix matches the inventory's proof diff.
 
 **Files:**
 - Modify: `include/Astra/Core/TypeID.hpp:157-205` (`Detail::TypeNameInternal`: the GCC comment at 171, and a new cut after the `end` check at 186-188)
@@ -385,8 +385,8 @@ TEST(SmallVectorHeader, MaxSizeInstantiatesFromASelfContainedInclude)
 - [ ] **Step 2: Run the tests, then reproduce the GCC failure**
 
 ```powershell
-D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+<Arcane>\ThirdParty\premake5\premake5.exe vs2026
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=TypeNameSpelling.*:SmallVectorHeader.*
 ```
 
@@ -402,7 +402,7 @@ static_assert(Astra::Detail::TypeNameInternal<AstraTypeNameProbe::Probe>() == "A
               "I1: GCC type name carries a trailing binding list");
 int main() { Astra::SmallVector<int, 4> v; return v.max_size() == 0 ? 1 : 0; }
 '@ | Set-Content -Encoding ascii bin-int\probe\i1i2.cpp
-wsl -e g++ -std=c++23 -fsyntax-only -I/mnt/d/dev/starworks/Astra-storage/include -I/mnt/d/dev/starworks/Astra-storage/vendor/Mosaic/include /mnt/d/dev/starworks/Astra-storage/bin-int/probe/i1i2.cpp
+wsl -e g++ -std=c++23 -fsyntax-only -Iinclude -Ivendor/Mosaic/include bin-int/probe/i1i2.cpp
 ```
 
 Expected: FAIL with `static assertion failed: I1: GCC type name carries a trailing binding list`.
@@ -454,8 +454,8 @@ Then insert this block between the `end` check (`if (end == std::string_view::np
 - [ ] **Step 4: Run the tests**
 
 ```powershell
-wsl -e g++ -std=c++23 -fsyntax-only -I/mnt/d/dev/starworks/Astra-storage/include -I/mnt/d/dev/starworks/Astra-storage/vendor/Mosaic/include /mnt/d/dev/starworks/Astra-storage/bin-int/probe/i1i2.cpp
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+wsl -e g++ -std=c++23 -fsyntax-only -Iinclude -Ivendor/Mosaic/include bin-int/probe/i1i2.cpp
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=TypeNameSpelling.*:SmallVectorHeader.*:TypeIDTests.*
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_shuffle --gtest_random_seed=0
 ```
@@ -565,7 +565,7 @@ The 2 comments are at `ArchetypeChunkPool.hpp:406` and `:603`. There are NO call
 
 ```powershell
 git grep -n -E "MoveEntitiesBetweenChunks|MoveEntitiesWithComponent\(|MoveEntitiesWithComponent<|BatchMoveEntitiesWithComponentByID" -- include tests benchmark bench-compare studio
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_shuffle --gtest_random_seed=0
 ```
 
@@ -741,8 +741,8 @@ TEST(StorageTrait, DescriptorSnapshotsTheTraitOnTheModulePath)
 - [ ] **Step 2: Run the test to verify it fails**
 
 ```powershell
-D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+<Arcane>\ThirdParty\premake5\premake5.exe vs2026
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 ```
 
 Expected: the build FAILS. `TestComponents.hpp` reports `'Storage': is not a member of 'Astra'`, plus the follow-on errors for `StorageOfV`, `StorageTraits`, `StorageKind`, `MAX_SPARSE_COMPONENTS` and `ComponentDescriptor::storage`.
@@ -845,7 +845,7 @@ In `include/Astra/Component/ComponentRegistry.hpp`, `MakeDescriptor`, directly a
 - [ ] **Step 4: Run the tests**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=StorageTrait.*:EnableableTrait.*:ComponentModule.*
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_shuffle --gtest_random_seed=0
 ```
@@ -1023,7 +1023,7 @@ TEST(ComponentStorage, SparseSlotCapRefusesBeyondMaxSparseComponents)
 - [ ] **Step 2: Run the test to verify it fails**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 ```
 
 Expected: the build FAILS with `'ComponentStorage': is not a member of 'Astra'` and `'UniversalSpec': is not a member of 'Astra'`.
@@ -1210,7 +1210,7 @@ with
 - [ ] **Step 4: Run the tests**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=ComponentStorage.*:StorageTrait.*
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_shuffle --gtest_random_seed=0
 ```
@@ -1390,7 +1390,7 @@ TEST(StorageConfig, LoadRebuildsStorageFromTheCallersConfig)
 - [ ] **Step 2: Run the test to verify it fails**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 ```
 
 Expected: the build FAILS. The errors are `'AddUniversal': is not a member of 'Astra::Registry::Config'`, `'universal': is not a member of ...`, `'UniversalInitFn': is not a member of 'Astra::Registry::Config'` and `'GetComponentStorage': is not a member of 'Astra::Registry'`.
@@ -1553,7 +1553,7 @@ add:
 - [ ] **Step 4: Run the tests**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=StorageConfig.*:ComponentStorage.*:ConfigPreservation*:RegistryLoadConfig*
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_shuffle --gtest_random_seed=0
 ```
@@ -1923,8 +1923,8 @@ TEST(EnableableTag, InspectorReadsTheBitOnlyColumnAsZeroBytes)
 - [ ] **Step 2: Run the test to verify it fails**
 
 ```powershell
-D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+<Arcane>\ThirdParty\premake5\premake5.exe vs2026
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 ```
 
 Expected: the build FAILS in `ComponentRegistry.hpp` (`MakeDescriptor<Astra::Test::EnTag>`) with `static_assert failed: 'An enableable component must have storage: an empty/tag type has no column to carry a disabled bit. ...'`.
@@ -2250,7 +2250,7 @@ with
 - [ ] **Step 4: Run the tests**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=EnableableTag.*:EmptyTag.*:RegistryTest.*Enable*:RegistryTest.*Disabled*:ViewTest.*:InspectorTest*:ChunkPool*:ArchetypeTest.*
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_shuffle --gtest_random_seed=0
 ```
@@ -2525,7 +2525,7 @@ TEST(EnableableTagSerialization, BitOnlySectionIsConsumedWhenThisBuildHasNoColum
 - [ ] **Step 2: Run the test to verify it fails**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=EnableableTagSerialization.*
 ```
 
@@ -2682,7 +2682,7 @@ The section-consumption code after it is unchanged. It reads iff `hasDisabledSec
 - [ ] **Step 4: Run the tests**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=EnableableTagSerialization.*:EnableableTag.*:BinarySerializationTests.*:RegistrySerialization*:FormatV2*:LoadRobustness*:BinarySerializationVersioning*
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_shuffle --gtest_random_seed=0
 ```
@@ -2954,8 +2954,8 @@ TEST(UniversalColumn, StaleHandleMissesAfterRecycleAndClear)
 A new `tests/**.cpp` file was added, so regenerate first (PowerShell, from the worktree root):
 
 ```powershell
-D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+<Arcane>\ThirdParty\premake5\premake5.exe vs2026
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 ```
 
 Expected: the build FAILS with `fatal error C1083: Cannot open include file: 'Astra/Registry/UniversalColumn.hpp'`.
@@ -3288,7 +3288,7 @@ namespace Astra
 - [ ] **Step 4: Build and run the suite**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=UniversalColumn.*
 ```
 
@@ -3583,8 +3583,8 @@ TEST(UniversalStorageStaleHandle, ClearRecycleMissesOnGetAndHas)
 - [ ] **Step 2: Regenerate, build, and confirm the failure**
 
 ```powershell
-D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+<Arcane>\ThirdParty\premake5\premake5.exe vs2026
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=UniversalStorage*
 ```
 
@@ -4032,7 +4032,7 @@ The comments and the `m_committedCount` bookkeeping stay exactly as they are.
 - [ ] **Step 7: Build and run the suites**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=UniversalStorage*:CommandBuffer*:RegistryTest.*:ChangeDetection*
 ```
 
@@ -4328,8 +4328,8 @@ TEST(SparseSetStaleHandle, ClearThenReinsertAtNextVersionMisses)
 - [ ] **Step 2: Regenerate, build, and confirm the failure**
 
 ```powershell
-D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+<Arcane>\ThirdParty\premake5\premake5.exe vs2026
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 ```
 
 Expected: the build FAILS with `fatal error C1083: Cannot open include file: 'Astra/Registry/SparseSet.hpp'`.
@@ -4678,7 +4678,7 @@ namespace Astra
 - [ ] **Step 4: Build and run the suites**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=SparseSet*
 ```
 
@@ -5063,8 +5063,8 @@ TEST(SparseStorageStaleHandle, ClearRecycleMissesOnGetAndHas)
 - [ ] **Step 2: Regenerate, build, and confirm the failure**
 
 ```powershell
-D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+<Arcane>\ThirdParty\premake5\premake5.exe vs2026
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 ```
 
 Expected: the build FAILS with `fatal error C1083: Cannot open include file: 'Astra/Registry/StorageSplit.hpp'`.
@@ -5643,7 +5643,7 @@ In `include/Astra/Registry/Registry.hpp`, add `#include <type_traits>` and `#inc
 - [ ] **Step 7: Build and run the suites**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=StorageSplit.*:StorageCreation.*:SparseStorageStaleHandle.*:UniversalStorage*:RegistryTest.*:ArchetypeManagerTest.*:CommandBuffer*:EmptyTag*
 ```
 
@@ -5812,7 +5812,7 @@ TEST(UniversalStorageStaleHandle, AddAndRemoveMissQuietlyAndNeverTouchTheOccupan
 - [ ] **Step 2: Build and confirm the failure**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=UniversalStorage*
 ```
 
@@ -5928,7 +5928,7 @@ Chunk C adds the Sparse arms to these same functions. Keep the Universal checks 
 - [ ] **Step 4: Build and run the suites**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=UniversalStorage*:RegistryTest.*:CommandBuffer*
 ```
 
@@ -6075,7 +6075,7 @@ TEST(UniversalStorageStaleHandle, SetEnabledMissesAndNeverTogglesTheOccupant)
 - [ ] **Step 2: Build and confirm the failure**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=UniversalStorage*
 ```
 
@@ -6142,7 +6142,7 @@ In `include/Astra/Registry/Registry.hpp`:
 - [ ] **Step 4: Build and run the suites**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=UniversalStorage*:EnableableTrait*:ViewEnableableVisibility*:ViewTest.*:RegistryTest.*:CommandBuffer*
 ```
 
@@ -6299,7 +6299,7 @@ TEST(UniversalStorageTicks, TagStaleAndInvalidAnswerFalseAndNeverStampTheOccupan
 - [ ] **Step 2: Build and confirm the failure**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=UniversalStorageTicks.*
 ```
 
@@ -6411,7 +6411,7 @@ and replace `m_archetypeManager->MarkWritten(entity, TypeID<T>::Value());` with 
 - [ ] **Step 4: Build and run the suites**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=UniversalStorage*:ChangeDetection*
 ```
 
@@ -6711,11 +6711,11 @@ TEST_F(SparseBlockTest, PoolDefragmentTrimsCachedWords)
 
 - [ ] **Step 2: Regenerate the projects and run the test to verify it fails**
 
-A test file was added, so regenerate and build (PowerShell, from `D:\dev\starworks\Astra-storage`):
+A test file was added, so regenerate and build (PowerShell, from the `Astra-storage` worktree root):
 
 ```powershell
-D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+<Arcane>\ThirdParty\premake5\premake5.exe vs2026
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 ```
 
 Expected: the build FAILS. The first errors are `error C2039: 'FindSparseBlock': is not a member of 'Astra::ArchetypeChunk'` and `'GetSparseWordStats': is not a member of 'Astra::ArchetypeChunkPool'`.
@@ -7067,7 +7067,7 @@ Continue the same public section:
 - [ ] **Step 5: Run the new suite and confirm it passes**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=SparseBlockTest.*
 ```
 
@@ -7416,8 +7416,8 @@ TEST(SparseStructure, CreateWithASparseMemberSetsItsBit)
 - [ ] **Step 3: Regenerate the projects and run the tests to verify they fail**
 
 ```powershell
-D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+<Arcane>\ThirdParty\premake5\premake5.exe vs2026
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 ```
 
 Expected: the build FAILS. The errors are `'ValidateStorageInvariants': is not a member of 'Astra::Registry'` and `'GetSparseStructuralCounter': is not a member of 'Astra::ArchetypeManager'`. (`GetComponentStorage` already exists from Task 5.)
@@ -7747,7 +7747,7 @@ Add the public method after `Defragment(const DefragmentationOptions&)`:
 - [ ] **Step 8: Run the new suite and confirm it passes**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=SparseStructure.*
 ```
 
@@ -7973,8 +7973,8 @@ TEST(SparseCarry, DefragmentCompactionCarries)
 - [ ] **Step 2: Regenerate the projects and run the tests to verify they fail**
 
 ```powershell
-D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+<Arcane>\ThirdParty\premake5\premake5.exe vs2026
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=SparseCarry.*
 ```
 
@@ -8073,7 +8073,7 @@ Inside the per-run loop, after the change-detection `FoldColumnVersion` loop and
 - [ ] **Step 8: Run the suite and confirm it passes**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=SparseCarry.*:SparseStructure.*:SparseBlockTest.*
 ```
 
@@ -8316,8 +8316,8 @@ TEST(SparseBatch, MixedCreationPlacesTheTableSubsetOnce)
 - [ ] **Step 2: Regenerate the projects and run the tests to verify they fail**
 
 ```powershell
-D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+<Arcane>\ThirdParty\premake5\premake5.exe vs2026
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=SparseBatch.*
 ```
 
@@ -8544,7 +8544,7 @@ The typed batches are compile-time gated and cost Table-trait types nothing.
 - [ ] **Step 5: Run the suites and confirm they pass**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=SparseBatch.*:SparseStructure.*:SparseCarry.*
 ```
 
@@ -8784,8 +8784,8 @@ TEST(SparseEnable, StaleHandleIsRefusedOnAddRemoveAndSetEnabled)
 - [ ] **Step 2: Regenerate the projects and run the tests to verify they fail**
 
 ```powershell
-D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+<Arcane>\ThirdParty\premake5\premake5.exe vs2026
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=SparseEnable.*
 ```
 
@@ -8878,7 +8878,7 @@ For a present non-enableable element, `IsDisabled` returns false, so `IsEnabledB
 - [ ] **Step 5: Run the suites and confirm they pass**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=SparseEnable.*:SparseCarry.*:SparseStructure.*
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=UniversalStorage*
 ```
@@ -9044,8 +9044,8 @@ TEST(SparseTicks, AbsentOrInvalidAnswersFalse)
 - [ ] **Step 2: Regenerate the projects and run the tests to verify they fail**
 
 ```powershell
-D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+<Arcane>\ThirdParty\premake5\premake5.exe vs2026
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=SparseTicks.*
 ```
 
@@ -9185,7 +9185,7 @@ A Sparse tag answers `false` everywhere (Table parity: a tag has no column): `St
 - [ ] **Step 6: Run the suites and confirm they pass**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=SparseTicks.*:SparseStructure.*:SparseEnable.*
 ```
 
@@ -9443,8 +9443,8 @@ TEST(SparseLifecycle, DefragmentAfterDestroysKeepsPresenceAndDisabledState)
 - [ ] **Step 2: Regenerate the projects and run the tests to verify they fail**
 
 ```powershell
-D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+<Arcane>\ThirdParty\premake5\premake5.exe vs2026
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=SparseLifecycle.*
 ```
 
@@ -9555,7 +9555,7 @@ The command should print nothing from `DestroyEntity`, `DestroyEntities` or `Cle
 - [ ] **Step 5: Run the chunk's suites and confirm they pass**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=SparseBlockTest.*:SparseStructure.*:SparseCarry.*:SparseBatch.*:SparseEnable.*:SparseTicks.*:SparseLifecycle.*
 ```
 
@@ -9613,9 +9613,9 @@ Spec sections: s6.1-s6.5 (classification, driver selection, the generalised run 
 - It fetches per argument through a `Fetch<T>`: Table `base[i]`, Sparse `set->Get(e)`, Universal through a page cursor.
 - A view with a required Sparse argument and no required Table argument is sparse-driven: it walks the smallest required set's dense array.
 
-All commands run from `D:\dev\starworks\Astra-storage` in **PowerShell**:
-- build: `msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false`
-- regenerate after ADDING a test file: `D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026`
+All commands run from the `Astra-storage` worktree root in **PowerShell**:
+- build: `msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false`
+- regenerate after ADDING a test file: `<Arcane>\ThirdParty\premake5\premake5.exe vs2026`
 - full run: `.\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_shuffle --gtest_random_seed=0`. Record the `Randomizing tests' orders with a seed of N` line in the task report.
 
 ---
@@ -9786,7 +9786,7 @@ TEST(StorageViewPlan, ArchetypeManagerCarriesTheComponentStorage)
 
 - [ ] **Step 3: Regenerate, build, and verify the failure**
 
-Run: `D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026`, then the build command.
+Run: `<Arcane>\ThirdParty\premake5\premake5.exe vs2026`, then the build command.
 Expected: the build FAILS with these errors:
 - `'GetTableRequiredMask': is not a member of 'Astra::QueryBuilder<...>'`;
 - `'HasSparseArg': is not a member`;
@@ -14064,11 +14064,11 @@ TEST(ComponentStorageFormat, SaveWritesTheBlockBetweenArchetypesAndRelationsAtVe
 
 - [ ] **Step 2: Regenerate, build, run, and watch it fail**
 
-The new test file needs premake. From `D:\dev\starworks\Astra-storage` in PowerShell:
+The new test file needs premake. From the `Astra-storage` worktree root in PowerShell:
 
 ```powershell
-D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+<Arcane>\ThirdParty\premake5\premake5.exe vs2026
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 ```
 
 Expected: a compile error (error C2039): `'Serialize': is not a member of 'Astra::ComponentStorage'` (no earlier task declares it), and/or `'StorageFormat': is not a member of 'Astra'`.
@@ -14366,7 +14366,7 @@ namespace Astra
 - [ ] **Step 4: Build and run the new tests, then the full suite**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=ComponentStorageFormat.*:FormatV2.*:LoadRobustness.*:RegistryTest.*
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_shuffle --gtest_random_seed=0
 ```
@@ -14633,7 +14633,7 @@ TEST(ComponentStorageFormat, DisabledBitmapPopcountMismatchIsRefused)
 - [ ] **Step 2: Build and run, and watch them fail**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=ComponentStorageFormat.*
 ```
 
@@ -14907,7 +14907,7 @@ Expected FAIL:
 - [ ] **Step 4: Build and run the new tests, then the full suite**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=ComponentStorageFormat.*:LoadRobustness.*
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_shuffle --gtest_random_seed=0
 ```
@@ -15251,8 +15251,8 @@ TEST(StorageMigration, FormatV5ArchivesLoadIntoUniversalSparseAndTableRegistries
 - [ ] **Step 2: Regenerate, build, run, and watch it fail**
 
 ```powershell
-D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+<Arcane>\ThirdParty\premake5\premake5.exe vs2026
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=StorageMigration.*
 ```
 
@@ -15565,7 +15565,7 @@ namespace Astra
 - [ ] **Step 4: Build and run the new tests, then the full suite**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=StorageMigration.*:ComponentStorageFormat.*:BinarySerializationTests.*:ArchetypeManagerTest.*:LoadRobustness.*:RootArchetype*
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_shuffle --gtest_random_seed=0
 ```
@@ -15724,7 +15724,7 @@ TEST(StorageMigration, UniversalInTheArchiveBecomesTableWhenTheLoaderDoesNotDecl
 - [ ] **Step 2: Build and run, and watch it fail**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=StorageMigration.*
 ```
 
@@ -16024,7 +16024,7 @@ Private, beside `GetArchetypeWithModified`. This duplicates that function's crea
 - [ ] **Step 4: Build and run the new tests, then the full suite**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=StorageMigration.*:ComponentStorageFormat.*:LoadRobustness.*
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_shuffle --gtest_random_seed=0
 ```
@@ -16225,8 +16225,8 @@ TEST(ComponentStorageRelease, ReleaseSparseBlockDropsOnlyThatSlotsBlock)
 - [ ] **Step 2: Regenerate, build, and watch it fail**
 
 ```powershell
-D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+<Arcane>\ThirdParty\premake5\premake5.exe vs2026
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 ```
 
 Expected: compile error C2039, `'AddStoreReleaseHook': is not a member of 'Astra::ComponentRegistry'`.
@@ -16387,7 +16387,7 @@ The chunk side, `ArchetypeChunk::ReleaseSparseBlock(slot)`, is Chunk C's. Task 3
 - [ ] **Step 4: Build and run the new tests, then the full suite**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=ComponentRegistryStoreRelease.*:ComponentStorageRelease.*:ComponentModule.*
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_shuffle --gtest_random_seed=0
 ```
@@ -16587,7 +16587,7 @@ TEST(StorageModuleUnload, EveryRegistrySubscribesForItsLifetimeIncludingLoadedOn
 - [ ] **Step 2: Build, run, and watch it fail**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=StorageModuleUnload.*
 ```
 
@@ -16679,7 +16679,7 @@ Expected FAIL:
 - [ ] **Step 4: Build and run the new tests, then the full suite**
 
 ```powershell
-msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false
+msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=StorageModuleUnload.*:ComponentRegistryStoreRelease.*:ComponentStorageRelease.*:ComponentModule.*:StorageMigration.*:ComponentStorageFormat.*
 .\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_shuffle --gtest_random_seed=0
 ```
@@ -16721,7 +16721,7 @@ Chunk F adds no storage behaviour. It proves D2 (the parity suites), hammers P1-
 - the parity suites, the fuzzer and the Inspector tests all share these types.
 
 **New test files.** Every task that ADDS a `tests/**.cpp` file regenerates the projects first:
-`D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026` from `D:\dev\starworks\Astra-storage`.
+`<Arcane>\ThirdParty\premake5\premake5.exe vs2026` from the `Astra-storage` worktree root.
 
 ---
 
@@ -17554,8 +17554,8 @@ TYPED_TEST(StorageParityTag, AddHasRemoveAndFilters)
 
 - [ ] **Step 3: Regenerate the projects (two new test sources)**
 
-Run from `D:\dev\starworks\Astra-storage`:
-`D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026`
+Run from the `Astra-storage` worktree root:
+`<Arcane>\ThirdParty\premake5\premake5.exe vs2026`
 
 Expected: `Done`, and `ide\AstraTest.vcxproj` now lists `tests\Storage\StorageParityRegistryTest.cpp`. Check it with:
 `Select-String -Path ide\AstraTest.vcxproj -Pattern StorageParityRegistryTest`
@@ -17563,7 +17563,7 @@ Expected: `Done`, and `ide\AstraTest.vcxproj` now lists `tests\Storage\StoragePa
 - [ ] **Step 4: Build**
 
 Run (PowerShell):
-`msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false`
+`msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false`
 
 Expected: `Build succeeded.` and `0 Error(s)`. The test project builds with `/WX`.
 
@@ -18094,9 +18094,9 @@ TYPED_TEST(StorageParityEnableableQuery, DefaultViewsSkipDisabledAndBitsSurviveS
 
 - [ ] **Step 2: Regenerate, build, run the suite**
 
-Run from `D:\dev\starworks\Astra-storage`, in order:
-1. `D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026`
-2. `msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false`
+Run from the `Astra-storage` worktree root, in order:
+1. `<Arcane>\ThirdParty\premake5\premake5.exe vs2026`
+2. `msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false`
 3. `.\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=StorageParity*`
 
 Expected: `Build succeeded.`, then `[  PASSED  ] 80 tests`:
@@ -18860,9 +18860,9 @@ TEST(StorageInvariantFuzz, DISABLED_LongRun)
 
 - [ ] **Step 2: Regenerate, build, run the short fuzz**
 
-Run from `D:\dev\starworks\Astra-storage`, in order:
-1. `D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026`
-2. `msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false`
+Run from the `Astra-storage` worktree root, in order:
+1. `<Arcane>\ThirdParty\premake5\premake5.exe vs2026`
+2. `msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false`
 3. `.\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=StorageInvariantFuzz.*`
 
 Expected output:
@@ -19157,8 +19157,8 @@ TEST(InspectorStorage, ChurnTrackerRestoresTheSignalMask)
 - [ ] **Step 2: Run the tests and watch them fail**
 
 Run, in order:
-1. `D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026`
-2. `msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false`
+1. `<Arcane>\ThirdParty\premake5\premake5.exe vs2026`
+2. `msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false`
 
 Expected: the build FAILS in `InspectorStorageTest.cpp`, with `StoreInfo` / `ChurnTracker` / `sparseBlocks` not members of `Astra::Debug`.
 
@@ -19459,7 +19459,7 @@ If `ComponentStorage` also tracks a slot for enableable Universal components und
 - [ ] **Step 5: Build and run the Inspector tests**
 
 Run, in order:
-1. `msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false`
+1. `msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false`
 2. `.\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=InspectorStorage.*:Inspector.*`
 
 Expected:
@@ -19471,7 +19471,7 @@ Expected:
 Studio reads internals only through the Inspector, so the additive change must not break it.
 
 1. Build the Studio:
-   `msbuild ide\AstraStudio.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false`
+   `msbuild ide\AstraStudio.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false`
    Expected: `Build succeeded.`
 2. Run the full suite:
    `.\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_shuffle --gtest_random_seed=0`
@@ -19491,7 +19491,7 @@ git commit -m "feat(storage): Debug::Inspector reports each component's storage 
 **Files:**
 - Modify: `benchmark/Benchmark.cpp`, to add the `BM_Storage_*` family and its registrations.
 - Create: `bench-compare/bench_common.hpp`, a verbatim copy of the shared hand-rolled harness.
-  - The harness lives untracked in `D:\dev\starworks\Astra\bench-compare\`. That directory is READ, never written.
+  - The harness lives untracked in the main checkout's `bench-compare\`. That directory is READ, never written.
 - Create: `bench-compare/bench_storage.cpp`, the Astra-only storage-policy ops for the hand-rolled harness.
 - Create: `bench-compare/build_storage.bat`
 - Create: `bench-compare/storage_results.ps1`, which turns round CSVs into the RESULTS.md table.
@@ -19703,8 +19703,8 @@ BENCHMARK(BM_Storage_RandomGet_Universal)->Arg(10'000)->Arg(100'000)->Arg(1'000'
 
 - [ ] **Step 2: Build the benchmark in Release and smoke-run the new family**
 
-Run (PowerShell, from `D:\dev\starworks\Astra-storage`):
-`msbuild ide\AstraBenchmark.vcxproj /p:Configuration=Release /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false`
+Run (PowerShell, from the `Astra-storage` worktree root):
+`msbuild ide\AstraBenchmark.vcxproj /p:Configuration=Release /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false`
 
 Expected: `Build succeeded.` The output is `bin\Release-windows-x86_64\AstraBenchmark\AstraBenchmark.exe`.
 
@@ -19721,9 +19721,9 @@ A Debug assert does not fire here, because Release defines NDEBUG. Correctness i
 - [ ] **Step 3: Copy the shared hand-rolled harness header (read-only source)**
 
 Run:
-`Copy-Item D:\dev\starworks\Astra\bench-compare\bench_common.hpp D:\dev\starworks\Astra-storage\bench-compare\bench_common.hpp`
+`Copy-Item ..\Astra\bench-compare\bench_common.hpp .\bench-compare\bench_common.hpp`
 
-This READS the untracked harness of the main checkout. Nothing under `D:\dev\starworks\Astra` is written. The copy is committed, so the storage bench is reproducible from this branch alone.
+This READS the untracked harness of the main checkout. Nothing under the main checkout is written. The copy is committed, so the storage bench is reproducible from this branch alone.
 
 - [ ] **Step 4: Write the hand-rolled storage bench**
 
@@ -19930,9 +19930,9 @@ foreach ($g in $groups)
 - [ ] **Step 6: Build and smoke-run the hand-rolled bench**
 
 Run, in order:
-1. `cmd /c D:\dev\starworks\Astra-storage\bench-compare\build_storage.bat`
+1. `cmd /c .\bench-compare\build_storage.bat`
    - Expected last line: `BUILD_EXIT=0`. The output is `bench-compare\bench_storage.exe`, which is gitignored (`*.exe`).
-2. `D:\dev\starworks\Astra-storage\bench-compare\bench_storage.exe | Out-File -Encoding utf8 D:\dev\starworks\Astra-storage\bench-compare\storage_smoke.csv`
+2. `.\bench-compare\bench_storage.exe | Out-File -Encoding utf8 .\bench-compare\storage_smoke.csv`
    - Expected: **23** CSV rows starting `astra-storage,`:
      - `identity_churn_*`: 2;
      - `addremove_*`: 6;
@@ -20107,30 +20107,30 @@ exit 0
 
 - [ ] **Step 2: Build the base (`975cdb7`) benchmark from an export**
 
-`git archive` only reads the object store: no worktree is added, and nothing under `D:\dev\starworks\Astra` is touched. Run in PowerShell:
+`git archive` only reads the object store: no worktree is added, and nothing under the main checkout is touched. Run in PowerShell:
 
 ```powershell
-$base = 'D:\dev\starworks\Astra-storage-base'
+$base = "$((Get-Location).Path)-base"
 if (Test-Path $base) { Remove-Item -Recurse -Force $base }
 New-Item -ItemType Directory $base | Out-Null
-git -C D:\dev\starworks\Astra-storage archive --format=tar -o "$base.tar" 975cdb7
+git -C . archive --format=tar -o "$base.tar" 975cdb7
 tar -xf "$base.tar" -C $base
 Remove-Item "$base.tar"
 Push-Location $base
-D:\dev\starworks\Arcane\ThirdParty\premake5\premake5.exe vs2026
+<Arcane>\ThirdParty\premake5\premake5.exe vs2026
 Pop-Location
 msbuild "$base\ide\AstraBenchmark.vcxproj" /p:Configuration=Release /p:Platform=x64 /p:SolutionDir=$base\ -m -nr:false
 ```
 
 Expected:
 - `Build succeeded.`;
-- `D:\dev\starworks\Astra-storage-base\bin\Release-windows-x86_64\AstraBenchmark\AstraBenchmark.exe` exists.
+- `..\Astra-storage-base\bin\Release-windows-x86_64\AstraBenchmark\AstraBenchmark.exe` exists.
 
 The archive includes `vendor/` (tracked), so GoogleBenchmark builds from the same sources as the branch.
 
 - [ ] **Step 3: Rebuild the branch benchmark at HEAD**
 
-Run: `msbuild ide\AstraBenchmark.vcxproj /p:Configuration=Release /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false`
+Run: `msbuild ide\AstraBenchmark.vcxproj /p:Configuration=Release /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false`
 
 Expected: `Build succeeded.` Run `git status --short` too: nothing tracked is modified, so the exe matches HEAD.
 
@@ -20144,8 +20144,8 @@ The samples should mostly be under 10 %. If they are not, find the load, stop it
 Then run:
 
 ```powershell
-$root = 'D:\dev\starworks\Astra-storage'
-$base = 'D:\dev\starworks\Astra-storage-base'
+$root = (Get-Location).Path
+$base = "$((Get-Location).Path)-base"
 $gate = "$root\bin\s4-gate"
 New-Item -ItemType Directory -Force $gate | Out-Null
 foreach ($r in 1..3)
@@ -20166,8 +20166,8 @@ Expected: last line `S4 GATE: <n> compared, <n> PASS, 0 NOISY, 0 FAIL, 0 missing
 If a row is **NOISY**, re-measure exactly those rows with 9 repetitions on both sides, interleaved:
 
 ```powershell
-$root = 'D:\dev\starworks\Astra-storage'
-$base = 'D:\dev\starworks\Astra-storage-base'
+$root = (Get-Location).Path
+$base = "$((Get-Location).Path)-base"
 $names = '^(BM_ParallelIterateTwoComponents/1000000|BM_ForEachDescendant/100000)$'   # the NOISY names, from the report
 $re = "$root\bin\s4-gate\rerun"
 New-Item -ItemType Directory -Force $re | Out-Null
@@ -20196,7 +20196,7 @@ If NOISY rows were re-measured, add the re-run table too:
 Run:
 
 ```powershell
-$root = 'D:\dev\starworks\Astra-storage'
+$root = (Get-Location).Path
 $gate = "$root\bin\s4-gate"
 & "$root\bin\Release-windows-x86_64\AstraBenchmark\AstraBenchmark.exe" --benchmark_filter=BM_Storage_ --benchmark_repetitions=3 --benchmark_out="$gate\storage.json" --benchmark_out_format=json
 powershell -NoProfile -ExecutionPolicy Bypass -File benchmark\s4_gate.ps1 -StorageJson bin\s4-gate\storage.json | Out-File -Encoding utf8 bin\s4-gate\storage.md
@@ -20215,11 +20215,11 @@ Any FAIL is the same STOP-and-report as Step 5. S4 (2) says "improves measurably
 Run (same quiet-machine rules as Step 4):
 
 ```powershell
-Push-Location D:\dev\starworks\Astra-storage\bench-compare
+Push-Location .\bench-compare
 foreach ($r in 1..6) { .\bench_storage.exe | Out-File -Encoding utf8 "storage_round$r.csv" }
 powershell -NoProfile -ExecutionPolicy Bypass -File .\storage_results.ps1 | Out-File -Encoding utf8 ..\bin\s4-gate\bench_storage.md
 Pop-Location
-Get-Content D:\dev\starworks\Astra-storage\bin\s4-gate\bench_storage.md
+Get-Content .\bin\s4-gate\bench_storage.md
 ```
 
 Expected: a markdown table with 23 rows, each `rounds` = 6. The round CSVs stay untracked, as the harness's other campaign CSVs are. Delete them after Step 8 with `Remove-Item bench-compare\storage_round*.csv`.
@@ -20227,7 +20227,7 @@ Expected: a markdown table with 23 rows, each `rounds` = 6. The round CSVs stay 
 - [ ] **Step 8: Append the "Storage policies" section to `bench-compare/RESULTS.md`**
 
 Collect the facts first:
-- `git -C D:\dev\starworks\Astra-storage log -1 --format='%h %cs'` gives the short SHA and date;
+- `git -C . log -1 --format='%h %cs'` gives the short SHA and date;
 - `(Get-CimInstance Win32_Processor).Name` gives the CPU;
 - `[math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)` gives the RAM in GB.
 
@@ -20352,7 +20352,7 @@ Rules:
 - [ ] **Step 11: Final verification on the docs commit**
 
 Run, in order:
-1. `msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=D:\dev\starworks\Astra-storage\ -m -nr:false`
+1. `msbuild ide\AstraTest.vcxproj /p:Configuration=Debug /p:Platform=x64 /p:SolutionDir=$PWD\ -m -nr:false`
    - Expected: `Build succeeded.`
 2. `.\bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_shuffle --gtest_random_seed=0`
    - Expected: all PASSED, exit code 0. Record the seed line.
@@ -20370,7 +20370,7 @@ git add benchmark/s4_gate.ps1 bench-compare/RESULTS.md
 git commit -m "perf(storage): S4 gate -- Table-only Google Benchmarks within 2% of 975cdb7 over 3 interleaved runs (noise-checked); Universal 48 B identity churn and Sparse add/remove churn wins recorded in RESULTS.md with machine and commit" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 git add docs/superpowers/specs/2026-10-01-astra-storage-policies-design.md README.md
 git commit -m "docs(storage): spec status -> implemented; README storage-policies section (Table / Sparse / Universal, declaration, rules, Inspector advisory)" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
-Remove-Item -Recurse -Force D:\dev\starworks\Astra-storage-base
+Remove-Item -Recurse -Force ..\Astra-storage-base
 ```
 
 Expected: two commits on `feat/storage-policies`, and NO push. The base export directory is gone. `bin\s4-gate` stays: it is untracked under `bin/` and is evidence for the task report.

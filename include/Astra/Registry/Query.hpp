@@ -607,8 +607,7 @@ namespace Astra
                 using Group = std::tuple_element_t<I, Groups>;
                 return []<typename... Ts>(const ComponentMask& mask, std::tuple<Ts...>*)
                 {
-                    ComponentMask anyMask = MakeComponentMask<Ts...>();
-                    return (mask & anyMask).Any();
+                    return mask.Intersects(MakeComponentMask<Ts...>());
                 }(archetypeMask, static_cast<Group*>(nullptr));
             }
             return true;
@@ -649,8 +648,7 @@ namespace Astra
                 return false;
             
             // Must NOT have any excluded components
-            auto excluded = GetExcludedMask();
-            if ((archetypeMask & excluded).Any())
+            if (archetypeMask.Intersects(GetExcludedMask()))
                 return false;
             
             // Check Any groups

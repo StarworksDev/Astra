@@ -319,31 +319,19 @@ namespace Astra
         template<Component T, typename... Args>
         T* AddComponent(Entity entity, Args&&... args)
         {
-            EntityRecord* rec = m_records->GetRecord(entity.GetID());
-            if (!rec || rec->version != entity.GetVersion()) ASTRA_UNLIKELY
-                return nullptr;
-            return AddComponentToRecord<T>(entity, *rec, std::forward<Args>(args)...);
-        }
-
-        // Record-taking variant: `rec` is `entity`'s live record (version matched by the
-        // caller, e.g. EntityManager::GetLiveRecord). An unlocated record yields nullptr.
-        template<Component T, typename... Args>
-        T* AddComponentToRecord(Entity entity, EntityRecord& rec, Args&&... args)
-        {
-            ASTRA_ASSERT(&rec == m_records->GetRecord(entity.GetID()) && rec.version == entity.GetVersion(),
-                         "AddComponentToRecord: caller must pass the entity's live record");
             auto registry = m_componentRegistry.lock();
             if (!registry) ASTRA_UNLIKELY
                 return nullptr;
             registry->RegisterComponent<T>();
 
-            if (!rec.archetype) ASTRA_UNLIKELY
+            EntityRecord* rec = m_records->GetRecord(entity.GetID());
+            if (!rec || rec->version != entity.GetVersion() || !rec->archetype) ASTRA_UNLIKELY
                 return nullptr;
 
-            EntityRecord& oldLoc = rec;
+            EntityRecord& oldLoc = *rec;
             ComponentID componentId = TypeID<T>::Value();
-            if (componentId >= MAX_COMPONENTS) ASTRA_UNLIKELY
-                return nullptr;   // registration refused (ID-space exhausted): typed-path parity with the ByID guard
+            if (componentId == INVALID_COMPONENT) ASTRA_UNLIKELY
+                return nullptr;   // no id (collision or id space used up): typed-path parity with the ByID guard
 
             if (oldLoc.archetype->GetMask().Test(componentId)) ASTRA_UNLIKELY
                 return nullptr;
@@ -369,8 +357,8 @@ namespace Astra
                 return;
             registry->RegisterComponent<T>();
             ComponentID componentID = TypeID<T>::Value();
-            if (componentID >= MAX_COMPONENTS) ASTRA_UNLIKELY
-                return;   // registration refused (ID-space exhausted): typed-path parity with the ByID guard
+            if (componentID == INVALID_COMPONENT) ASTRA_UNLIKELY
+                return;   // no id (collision or id space used up): typed-path parity with the ByID guard
 
             auto batches = GroupEntitiesByArchetype(entities,
                 [componentID](Archetype* arch)
@@ -570,19 +558,18 @@ namespace Astra
         }
 
         // The validated record for a typed COLUMN access (non-tag), or nullptr: live handle,
-        // located, `id` in range, chunk present.
+        // located, a valid `id`, chunk present.
         ASTRA_NODISCARD ASTRA_FORCEINLINE EntityRecord* ColumnRecord(Entity entity, ComponentID id)
         {
             EntityRecord* rec = m_records->GetRecord(entity.GetID());
             if (!rec || rec->version != entity.GetVersion() || !rec->archetype) ASTRA_UNLIKELY
                 return nullptr;
 
-            // Load-bearing guard, not decoration: the old path's safety for
-            // over-ceiling/collision-refused ids (INVALID_COMPONENT, Theme E) came
-            // from Bitmap::Test's internal range check, which this fast path skips.
-            // Without it, idToColumn[id] is an OOB read in Release. Register-only
-            // compare -- zero memory traffic. Spec sec 4.4/4.5.
-            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY
+            // A type that was refused an id carries INVALID_COMPONENT, which names no
+            // column; turn it away before any chunk is touched. Every other id is safe
+            // to look up: one this archetype lacks, or nothing registered, misses in
+            // ColumnOf. Register-only compare -- zero memory traffic. Spec sec 4.4/4.5.
+            if (id == INVALID_COMPONENT) ASTRA_UNLIKELY
                 return nullptr;
 
             // Defense-in-depth (Lever 1 final-review Minor #1): a record can hold
@@ -601,31 +588,56 @@ namespace Astra
         template<Component T>
         ASTRA_NODISCARD T* GetComponent(Entity entity)
         {
-            return GetComponentWithID<T>(entity, TypeID<T>::Value());
+            // A hot cached id settles two questions with one compare: the id is resolved,
+            // and it is hot. Everything else takes the out-of-line fetch.
+            if constexpr (!std::is_empty_v<T>)
+            {
+                const ComponentID id = TypeID<T>::Cached();
+                if (id >= kHotComponentThreshold) ASTRA_UNLIKELY
+                    return static_cast<T*>(FetchCold(entity, TypeID<T>::Value()));
+                return GetComponentWithID<T>(entity, id);
+            }
+            else
+                return GetComponentWithID<T>(entity, TypeID<T>::Value());
         }
 
         // The one body of the typed fetch. `id` MUST be TypeID<T>::Value(): a caller that
         // walks many entities (the Relations traversals) resolves it once instead of paying
         // the runtime TypeID lookup per entity. A tag ignores it (presence is the mask's).
         template<Component T>
-        ASTRA_NODISCARD T* GetComponentWithID(Entity entity, ComponentID id)
+        ASTRA_NODISCARD ASTRA_FORCEINLINE T* GetComponentWithID(Entity entity, ComponentID id)
         {
             if constexpr (std::is_empty_v<T>)
             {
                 EntityRecord* rec = m_records->GetRecord(entity.GetID());
                 if (!rec || rec->version != entity.GetVersion() || !rec->archetype) ASTRA_UNLIKELY
                     return nullptr;
-                // Tags have no storage column (idToColumn == -1 whether present or not),
+                // Tags have no storage column (ColumnOf == -1 whether present or not),
                 // so presence MUST come from the archetype mask.
                 return rec->archetype->GetComponent<T>(rec->location);
             }
             else
             {
+                // One test decides hot or cold for the whole fetch, so the hot half has no
+                // call in it and compiles to the single load of the hot column map.
+                if (id >= kHotComponentThreshold) ASTRA_UNLIKELY
+                    return static_cast<T*>(FetchCold(entity, id));
                 EntityRecord* rec = ColumnRecord(entity, id);
                 if (!rec) ASTRA_UNLIKELY
                     return nullptr;
-                return static_cast<T*>(rec->chunk->GetComponentPointer(id, rec->location.GetEntityIndex()));
+                const int col = rec->archetype->GetColumnMeta().ColumnOf(id);
+                if (col < 0) ASTRA_UNLIKELY
+                    return nullptr;   // absent
+                return rec->chunk->template GetColumnElement<T>(col, rec->location.GetEntityIndex());
             }
+        }
+
+        // GetComponentWithID for any id of a data component, out of line: a cold one, one
+        // not cached yet, or INVALID_COMPONENT, which finds nothing.
+        ASTRA_NODISCARD ASTRA_NOINLINE void* FetchCold(Entity entity, ComponentID id)
+        {
+            EntityRecord* rec = ColumnRecord(entity, id);
+            return rec ? rec->chunk->GetComponentPointer(id, rec->location.GetEntityIndex()) : nullptr;
         }
 
         // Non-const component access IS a write for change detection (spec §3.3):
@@ -637,13 +649,21 @@ namespace Astra
         template<Component T, bool Par = false>
         ASTRA_NODISCARD T* GetComponentMut(Entity entity)
         {
-            return GetComponentMutWithID<T, Par>(entity, TypeID<T>::Value());
+            if constexpr (!std::is_empty_v<T>)
+            {
+                const ComponentID id = TypeID<T>::Cached();   // as in GetComponent
+                if (id >= kHotComponentThreshold) ASTRA_UNLIKELY
+                    return static_cast<T*>(FetchMutCold<Par>(entity, TypeID<T>::Value()));
+                return GetComponentMutWithID<T, Par>(entity, id);
+            }
+            else
+                return GetComponentMutWithID<T, Par>(entity, TypeID<T>::Value());
         }
 
         // GetComponentMut with the caller's resolved `id` (== TypeID<T>::Value()): ONE record
         // lookup, then the column, the pointer and the stamp all from that chunk.
         template<Component T, bool Par = false>
-        ASTRA_NODISCARD T* GetComponentMutWithID(Entity entity, ComponentID id)
+        ASTRA_NODISCARD ASTRA_FORCEINLINE T* GetComponentMutWithID(Entity entity, ComponentID id)
         {
             if constexpr (std::is_empty_v<T>)
             {
@@ -651,19 +671,39 @@ namespace Astra
             }
             else
             {
+                if (id >= kHotComponentThreshold) ASTRA_UNLIKELY
+                    return static_cast<T*>(FetchMutCold<Par>(entity, id));
                 EntityRecord* rec = ColumnRecord(entity, id);
                 if (!rec) ASTRA_UNLIKELY
                     return nullptr;
-                const int col = rec->archetype->GetColumnMeta().idToColumn[id];
+                const int col = rec->archetype->GetColumnMeta().ColumnOf(id);
                 if (col < 0) ASTRA_UNLIKELY
                     return nullptr;   // absent
                 const size_t index = rec->location.GetEntityIndex();
-                T* ptr = static_cast<T*>(rec->chunk->GetColumnPointer(static_cast<uint16_t>(col), index));
+                T* ptr = rec->chunk->template GetColumnElement<T>(col, index);
                 rec->chunk->template StampColumn<Par>(col, m_tick);
                 if constexpr (IsChangeTrackedV<T>)
                     rec->chunk->GetTicks(col)[index].changed = m_tick;
                 return ptr;
             }
+        }
+
+        // FetchCold for a write: GetComponentMutWithID's stamps, with the type's change
+        // tracking read from the column (only a tracked one has ticks).
+        template<bool Par>
+        ASTRA_NODISCARD ASTRA_NOINLINE void* FetchMutCold(Entity entity, ComponentID id)
+        {
+            EntityRecord* rec = ColumnRecord(entity, id);
+            if (!rec)
+                return nullptr;
+            const int col = rec->archetype->GetColumnMeta().ColumnOf(id);
+            if (col < 0)
+                return nullptr;   // absent
+            const size_t index = rec->location.GetEntityIndex();
+            rec->chunk->template StampColumn<Par>(col, m_tick);
+            if (EntityTicks* ticks = rec->chunk->GetTicks(col))
+                ticks[index].changed = m_tick;
+            return rec->chunk->GetColumnPointer(static_cast<uint16_t>(col), index);
         }
 
         // Explicit "I wrote T on this entity" for raw-pointer code (Registry::Modified).
@@ -672,10 +712,10 @@ namespace Astra
         bool MarkWritten(Entity entity, ComponentID id)
         {
             const EntityRecord* rec = GetEntityRecord(entity);
-            if (!rec || !rec->chunk || id >= MAX_COMPONENTS) ASTRA_UNLIKELY
+            if (!rec || !rec->chunk || id == INVALID_COMPONENT) ASTRA_UNLIKELY
                 return false;
             const ArchetypeColumnMeta& cm = rec->archetype->GetColumnMeta();
-            const int col = cm.idToColumn[id];
+            const int col = cm.ColumnOf(id);
             if (col < 0 || cm.columns[col].stride == 0) ASTRA_UNLIKELY
                 return false;   // absent, or a tag (an enableable tag's bit-only column holds no value)
             rec->chunk->StampColumn(col, m_tick);
@@ -738,7 +778,7 @@ namespace Astra
                     if (chunk) ASTRA_LIKELY
                         total += chunk->GetChunkBytes();
                 }
-                total += sizeof(Archetype) + sizeof(size_t) * MAX_COMPONENTS * 2;
+                total += sizeof(Archetype) + entry.archetype->EdgeBytes();
             }
             return total;
         }
@@ -1066,18 +1106,21 @@ namespace Astra
             // width-agnostic count-bound helper (archetypeCount is a uint32_t on
             // disk; Serialize above writes it via writer.WriteCount32(
             // m_archetypes.size()), which refuses a count above UINT32_MAX). Each archetype record's guaranteed fixed
-            // prefix: a uint32_t index, the ComponentMask words,
-            // Archetype::Serialize's own unconditional fixed fields (entityCount,
-            // entitiesPerChunk, chunkCount, descriptorCount), and the trailing
-            // per-archetype entityCount written after it; the chunks/descriptors
-            // themselves are variable-length.
-            constexpr uint64_t kMinBytesPerArchetype =
+            // prefix: a uint32_t index, the mask words (records older than
+            // kArchetypeCountRecordVersion only), Archetype::Serialize's own
+            // unconditional fixed fields (entityCount, entitiesPerChunk, chunkCount,
+            // descriptorCount), and the trailing per-archetype entityCount written
+            // after it; the chunks/descriptors themselves are variable-length.
+            const uint64_t legacyMaskBytes = reader.GetVersion() < kArchetypeCountRecordVersion
+                ? kLegacyArchiveMaskWords * sizeof(uint64_t)
+                : 0;
+            const uint64_t minBytesPerArchetype =
                 sizeof(uint32_t) +                                        // archetype index
-                ComponentMask::WORD_COUNT * sizeof(ComponentMask::Word) + // mask
+                legacyMaskBytes +                                         // mask (older records)
                 sizeof(uint64_t) + sizeof(uint64_t) +                     // entityCount, entitiesPerChunk
                 sizeof(uint32_t) + sizeof(uint32_t) +                     // chunkCount, descriptorCount
                 sizeof(uint64_t);                                         // trailing per-archetype entity count
-            if (reader.CountExceedsRemaining(archetypeCount, kMinBytesPerArchetype))
+            if (reader.CountExceedsRemaining(archetypeCount, minBytesPerArchetype))
                 return false;
 
             // Same bound for entityCount, sized to an entity-map record's fixed
@@ -1308,7 +1351,7 @@ namespace Astra
                                 const ComponentDescriptor& desc = column.Descriptor();
                                 if (desc.size > 0)
                                     column.MoveOut(items[k].element, chunk->GetComponentPointer(desc.id, index));
-                                const int c = meta.idToColumn[desc.id];
+                                const int c = meta.ColumnOf(desc.id);
                                 if (c >= 0 && column.IsDisabled(items[k].element))
                                     chunk->SetDisabled(c, index, true);
                             }
@@ -1369,15 +1412,25 @@ namespace Astra
             if (!registry) ASTRA_UNLIKELY
                 return nullptr;
             (registry->RegisterComponent<Components>(), ...);
-            ComponentMask mask = MakeComponentMask<Components...>();
-            
-            auto it = m_archetypeMap.Find(mask);
-            if (it != m_archetypeMap.end()) ASTRA_LIKELY
-            {
-                return it->second;
-            }
 
-            return CreateArchetype(mask, *registry);
+            // A pack of hot ids finds its archetype by its hot bitmap: the hit path builds
+            // no ComponentMask.
+            ComponentMask::HotBits hot;
+            if (MakeHotBits<Components...>(hot)) ASTRA_LIKELY
+            {
+                if (Archetype* const* found = m_archetypeMap.TryGet(hot)) ASTRA_LIKELY
+                    return *found;
+            }
+            return FindOrCreateArchetype(MakeComponentMask<Components...>(), *registry);
+        }
+
+        // Find-or-create by full mask, for a pack with a cold id or one whose archetype
+        // does not exist yet.
+        ASTRA_NOINLINE Archetype* FindOrCreateArchetype(const ComponentMask& mask, ComponentRegistry& registry)
+        {
+            if (Archetype* const* found = m_archetypeMap.TryGet(mask))
+                return *found;
+            return CreateArchetype(mask, registry);
         }
 
         // The one archetype-creation body (cold path): builds, registers in the mask
@@ -1392,16 +1445,11 @@ namespace Astra
 
             std::vector<ComponentDescriptor> componentDescriptors;
 
-            for (ComponentID id = 0; id < MAX_COMPONENTS; ++id)
+            mask.ForEachSetBit([&](ComponentID id)
             {
-                if (mask.Test(id)) ASTRA_UNLIKELY
-                {
-                    if (const auto* desc = registry.GetComponentDescriptor(id)) ASTRA_LIKELY
-                    {
-                        componentDescriptors.push_back(*desc);
-                    }
-                }
-            }
+                if (const auto* desc = registry.GetComponentDescriptor(id)) ASTRA_LIKELY
+                    componentDescriptors.push_back(*desc);
+            });
 
             // Always initialize archetype, even with empty component list
             ptr->Initialize(componentDescriptors);
@@ -1421,9 +1469,8 @@ namespace Astra
         // edges; the single-component edge paths stay untouched (S4).
         Archetype* GetOrCreateArchetypeByMask(const ComponentMask& mask)
         {
-            auto it = m_archetypeMap.Find(mask);
-            if (it != m_archetypeMap.end())
-                return it->second;
+            if (Archetype* const* found = m_archetypeMap.TryGet(mask))
+                return *found;
             auto registry = m_componentRegistry.lock();
             if (!registry) ASTRA_UNLIKELY
                 return nullptr;
@@ -1437,7 +1484,14 @@ namespace Astra
             {
                 return target;
             }
+            return FindModifiedArchetype(from, componentId, setEdge, maskOp);
+        }
 
+        // The first transition over an edge: finds or creates the target by its mask and
+        // caches the edge. Out of line, so the cached path saves no registers for the mask.
+        template<typename SetEdgeFunc, typename MaskOp>
+        ASTRA_NOINLINE Archetype* FindModifiedArchetype(Archetype* from, ComponentID componentId, SetEdgeFunc& setEdge, MaskOp& maskOp)
+        {
             ComponentMask newMask = from->GetMask();
             maskOp(newMask, componentId);
 
@@ -1528,8 +1582,20 @@ namespace Astra
         {
             return MoveEntityInternal(entity, oldLoc, newArchetype, [&](EntityLocation newLoc, Archetype* newArch)
             {
+                // Sparse presence carry (storage policies, spec s5.3). Presence follows the
+                // entity whatever the column sets are; the source bits are cleared by the
+                // source swap-remove that follows. The record's chunk pointer is the source
+                // chunk, so the common no-sparse case reads one flag and resolves nothing.
+                if (oldLoc.chunk->HasSparseBlocks()) ASTRA_UNLIKELY
+                    CarrySparsePresence(*oldLoc.chunk, oldLoc.location.GetEntityIndex(), *newArch, newLoc);
                 newArch->MoveEntityFrom(newLoc, *oldLoc.archetype, oldLoc.location);
             });
+        }
+
+        // Cold half of MoveEntity's sparse carry: only a chunk with sparse members reaches it.
+        ASTRA_NOINLINE static void CarrySparsePresence(const ArchetypeChunk& srcChunk, size_t srcIndex, Archetype& dstArchetype, EntityLocation dstLoc)
+        {
+            dstArchetype.GetChunks()[dstLoc.GetChunkIndex()]->CarrySparseBits(srcChunk, srcIndex, dstLoc.GetEntityIndex());
         }
 
         template<Component T, typename... Args>
@@ -1552,15 +1618,24 @@ namespace Astra
             const ArchetypeColumnMeta& sm = srcArchetype->GetColumnMeta();
             const ComponentID newComponentId = TypeID<T>::Value();
 
+            // Sparse presence carry (storage policies, spec s5.3). The added component
+            // is a Table column (Sparse adds never move the entity). Done before the
+            // column walk, which touches no sparse bits, so nothing has to stay live
+            // across the loop for it.
+            if (srcChunk->HasSparseBlocks()) ASTRA_UNLIKELY
+                dstChunk->CarrySparseBits(*srcChunk, srcEntityIdx, dstEntityIdx);
+
             // Iterate the destination's storage columns; construct the new component in
             // place, move the shared ones from the source. (Tags carry no column.)
+            // Read once: element stores in the loop may alias the table pointer.
+            const ArchetypeColumnMeta::ColumnDesc* const dcols = dm.columns.data();
             for (uint16_t c = 0; c < dm.columnCount; ++c)
             {
-                const ComponentID id = dm.columns[c].id;
+                const ComponentID id = dcols[c].id;
                 // dstEntityIdx is < the dst chunk's count: AllocateEntitySlot (invoked by
                 // MoveEntityInternal before this runs) already bumped the destination slot's
-                // count, so the count-asserting GetComponentPointer is safe on the destination.
-                void* dstPtr = dstChunk->GetComponentPointer(id, dstEntityIdx);
+                // count, so the count-asserting GetColumnPointer is safe on the destination.
+                void* dstPtr = dstChunk->GetColumnPointer(c, dstEntityIdx);
 
                 if (id == newComponentId) ASTRA_UNLIKELY
                 {
@@ -1573,28 +1648,32 @@ namespace Astra
                 }
                 else
                 {
-                    const int sc = sm.idToColumn[id];
+                    const int sc = sm.ColumnOf(id);
                     if (sc >= 0) ASTRA_LIKELY
                     {
                         // Carried-over (shared) column: move src -> dst. The per-column
                         // is_trivially_copyable check is the CORRECTNESS GATE, not a mere
                         // optimization -- memcpy of a move-only / lifetime-counting component
                         // would skip its move ctor and corrupt it. Must NOT be a blanket memcpy.
-                        void* srcPtr = srcChunk->GetComponentPointer(id, srcEntityIdx);
-                        const ComponentDescriptor& desc = *dm.columns[c].descriptor;
-                        if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dm.columns[c].stride);
+                        void* srcPtr = srcChunk->GetColumnPointer(static_cast<uint16_t>(sc), srcEntityIdx);
+                        const ComponentDescriptor& desc = *dcols[c].descriptor;
+                        if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dcols[c].stride);
                         else                            desc.MoveConstruct(dstPtr, srcPtr);
+                        // Disabled-bit carry (Task 2): shared enableable column keeps its
+                        // state across the add transition. dst slot is freshly allocated
+                        // (born enabled); the src bit is cleared by the caller's source
+                        // swap-remove. The newly ADDED component (id == newComponentId)
+                        // takes the born-enabled branch above -- no bit write.
+                        if (desc.isEnableable) ASTRA_UNLIKELY
+                            dstChunk->SetDisabled(c, dstEntityIdx, srcChunk->IsDisabled(sc, srcEntityIdx));
+                        // Tick carry (Task 6): a shared tracked column keeps the entity's
+                        // own {added, changed}. The newly ADDED component keeps the
+                        // InitTicks(Now()) value AllocateEntitySlot gave it.
+                        if (desc.isChangeTracked) ASTRA_UNLIKELY
+                            dstChunk->CopyTicks(c, dstEntityIdx, *srcChunk, sc, srcEntityIdx);
                     }
                 }
             }
-
-            // Disabled bits, ticks and sparse presence of the shared columns follow the
-            // entity; the added component keeps its fresh state (born enabled, ticks from
-            // AllocateEntitySlot's InitTicks). One test skips it all when neither side
-            // holds such state. The added component is a Table column (Sparse adds never
-            // move the entity).
-            if (dm.HasEntityStateColumns() || srcChunk->HasSparseBlocks()) ASTRA_UNLIKELY
-                dstChunk->CarryEntityState(dstEntityIdx, *srcChunk, srcEntityIdx);
         }
 
         template<typename Predicate>
@@ -1807,47 +1886,56 @@ namespace Astra
             const ArchetypeColumnMeta& dm = dstArchetype->GetColumnMeta();
             const ArchetypeColumnMeta& sm = srcArchetype->GetColumnMeta();
 
-            // Iterate the destination's storage columns; write the new component from
-            // the type-erased data, move the shared ones from the source. (Tags carry
-            // no column, so a tag being added has no storage to write -- matching the
-            // old base==nullptr skip.)
+            // Sparse presence carry (storage policies, spec s5.3). The added component
+            // is a Table column (Sparse adds never move the entity). Done before the
+            // column walk, which touches no sparse bits, so nothing has to stay live
+            // across the loop for it.
+            if (srcChunk->HasSparseBlocks()) ASTRA_UNLIKELY
+                dstChunk->CarrySparseBits(*srcChunk, srcEntityIdx, dstEntityIdx);
+
+            // dstEntityIdx is < the dst chunk's count: AllocateEntitySlot (invoked by
+            // MoveEntityWithComponentByID before this runs) already bumped the destination
+            // slot's count, so the count-asserting GetColumnPointer is safe on the dst.
+
+            // The new component, written through the descriptor's ONE shared ladder
+            // (memcpy for trivially copyable / constructWith / copy / move-out-of-buffer
+            // for a move-only type / default). A plain tag has no column, so there is
+            // nothing to write; an enableable tag's bit-only column has no data, which
+            // the ladder's size-0 return covers (the by-id add path may pass
+            // componentData == nullptr for a tag). Born enabled: fresh slot bits are zero.
+            const int newColumn = dm.ColumnOf(newComponentId);
+            if (newColumn >= 0) ASTRA_LIKELY
+                newDesc.ConstructFromErased(dstChunk->GetColumnPointer(static_cast<uint16_t>(newColumn), dstEntityIdx), componentData);
+
+            // Move the shared columns from the source. The new component is never one
+            // of them: the caller refuses an entity that already holds it, so the
+            // source has no column for it and the ColumnOf test skips it.
+            // Read once: element stores in the loop may alias the table pointer.
+            const ArchetypeColumnMeta::ColumnDesc* const dcols = dm.columns.data();
             for (uint16_t c = 0; c < dm.columnCount; ++c)
             {
-                const ComponentID id = dm.columns[c].id;
-                // dstEntityIdx is < the dst chunk's count: AllocateEntitySlot (invoked by
-                // MoveEntityWithComponentByID before this runs) already bumped the destination
-                // slot's count, so the count-asserting GetComponentPointer is safe on the dst.
-                void* dstPtr = dstChunk->GetComponentPointer(id, dstEntityIdx);
-
-                if (id == newComponentId) ASTRA_UNLIKELY
+                const int sc = sm.ColumnOf(dcols[c].id);
+                if (sc >= 0) ASTRA_LIKELY
                 {
-                    // Write the new component through the descriptor's ONE shared ladder
-                    // (memcpy for trivially copyable / constructWith / copy / move-out-of-buffer
-                    // for a move-only type / default). It writes nothing for size 0: an
-                    // enableable tag's bit-only column has no data, and the by-id add path may
-                    // pass componentData == nullptr for a tag.
-                    newDesc.ConstructFromErased(dstPtr, componentData);
-                }
-                else
-                {
-                    const int sc = sm.idToColumn[id];
-                    if (sc >= 0) ASTRA_LIKELY
-                    {
-                        // Carried-over (shared) column: move src -> dst. The per-column
-                        // is_trivially_copyable check is the CORRECTNESS GATE, not a mere
-                        // optimization -- memcpy of a move-only / lifetime-counting component
-                        // would skip its move ctor and corrupt it. Must NOT be a blanket memcpy.
-                        void* srcPtr = srcChunk->GetComponentPointer(id, srcEntityIdx);
-                        const ComponentDescriptor& desc = *dm.columns[c].descriptor;
-                        if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dm.columns[c].stride);
-                        else                            desc.MoveConstruct(dstPtr, srcPtr);
-                    }
+                    // Carried-over (shared) column: move src -> dst. The per-column
+                    // is_trivially_copyable check is the CORRECTNESS GATE, not a mere
+                    // optimization -- memcpy of a move-only / lifetime-counting component
+                    // would skip its move ctor and corrupt it. Must NOT be a blanket memcpy.
+                    void* dstPtr = dstChunk->GetColumnPointer(c, dstEntityIdx);
+                    void* srcPtr = srcChunk->GetColumnPointer(static_cast<uint16_t>(sc), srcEntityIdx);
+                    const ComponentDescriptor& desc = *dcols[c].descriptor;
+                    if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dcols[c].stride);
+                    else                            desc.MoveConstruct(dstPtr, srcPtr);
+                    // Disabled-bit carry (Task 2): mirror MoveAndAdd -- a shared
+                    // enableable column keeps its state.
+                    if (desc.isEnableable) ASTRA_UNLIKELY
+                        dstChunk->SetDisabled(c, dstEntityIdx, srcChunk->IsDisabled(sc, srcEntityIdx));
+                    // Tick carry (Task 6): mirror MoveAndAdd -- shared tracked column
+                    // keeps its ticks; the added component keeps AllocateEntitySlot's Now().
+                    if (desc.isChangeTracked) ASTRA_UNLIKELY
+                        dstChunk->CopyTicks(c, dstEntityIdx, *srcChunk, sc, srcEntityIdx);
                 }
             }
-
-            // Per-entity state carry: as in MoveAndAdd.
-            if (dm.HasEntityStateColumns() || srcChunk->HasSparseBlocks()) ASTRA_UNLIKELY
-                dstChunk->CarryEntityState(dstEntityIdx, *srcChunk, srcEntityIdx);
         }
 
         // The ONLY sanctioned writers of a record's storage fields (archetype/chunk/
@@ -1880,7 +1968,7 @@ namespace Astra
         ArchetypeChunkPool m_chunkPool;
         std::weak_ptr<ComponentRegistry> m_componentRegistry;
         std::vector<ArchetypeEntry> m_archetypes;
-        FlatMap<ComponentMask, Archetype*, BitmapHash<MAX_COMPONENTS>> m_archetypeMap;
+        FlatMap<ComponentMask, Archetype*, ComponentMaskHash, ComponentMaskEqual> m_archetypeMap;
         // Shared paged EntityRecord table, owned by EntityManager and injected at
         // construction. This manager only ever writes archetype/location into a
         // record (via GetOrCreateRecord/GetRecord); versions belong to EntityManager.

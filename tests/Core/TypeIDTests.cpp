@@ -224,7 +224,7 @@ TEST(TypeIdentityFactory, CapturesStructuralFields)
 }
 
 // Wiring smoke test: distinct real types still get distinct ids (built-in types,
-// no fresh component registration -> no TypeID-ceiling pressure).
+// no component registration).
 TEST(TypeIdentityFactory, DistinctRealTypesStillGetDistinctIds)
 {
     EXPECT_NE(Astra::TypeID<int>::Value(), Astra::TypeID<double>::Value());
@@ -279,7 +279,7 @@ TEST(TypeIdentityFactory, RttiDiscriminatorIsStableSelfContainedValue)
 //   "... [with T = X; std::string_view = std::basic_string_view<char>]".
 // The type name, and therefore every TypeHash, must stop at T. A named, non-template
 // namespace type keeps the expected spelling identical on MSVC, Clang and GCC.
-// Name()/Hash()/TypeNameInternal mint NO ComponentID (zero TypeID budget).
+// Name()/Hash()/TypeNameInternal mint NO ComponentID.
 namespace AstraTypeNameProbe
 {
     struct Probe { int v; };
@@ -296,6 +296,26 @@ TEST(TypeNameSpelling, NamespacedTypeIsTheBareQualifiedName)
     EXPECT_EQ(name, std::string_view("AstraTypeNameProbe::Probe"));
     EXPECT_EQ(Astra::TypeID<AstraTypeNameProbe::Probe>::Hash(),
               Astra::Detail::XXHash::XXHash64(std::string_view("AstraTypeNameProbe::Probe")));
+}
+
+namespace AstraTypeIDProbe
+{
+    struct NeverAsked { int v; };
+    struct AskedOnce { int v; };
+}
+
+// Cached() must not claim an id Value() has not resolved: the typed fetches read "not a hot
+// id" from it and only then ask Value(). It never resolves one itself.
+TEST(TypeIDCached, IsInvalidUntilValueRunsThenAgreesWithIt)
+{
+    using Never = Astra::TypeID<AstraTypeIDProbe::NeverAsked>;
+    using Once = Astra::TypeID<AstraTypeIDProbe::AskedOnce>;
+    EXPECT_EQ(Never::Cached(), Astra::INVALID_COMPONENT);
+    EXPECT_EQ(Never::Cached(), Astra::INVALID_COMPONENT);
+    const Astra::ComponentID id = Once::Value();
+    ASSERT_NE(id, Astra::INVALID_COMPONENT);
+    EXPECT_EQ(Once::Cached(), id);
+    EXPECT_EQ(Never::Cached(), Astra::INVALID_COMPONENT);
 }
 
 TEST(TypeNameSpelling, TemplateNameCarriesNoBindingList)

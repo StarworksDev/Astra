@@ -90,7 +90,7 @@ namespace Astra
     };
 
     // Process-wide type identity service. Component/type IDs are assigned
-    // densely (ComponentMask bit index == ComponentID) keyed by the STABLE
+    // densely (a hot id's mask bit equals the id) keyed by the STABLE
     // XXHash64 type-name hash, so every module (EXE/DLL) that shares one
     // TypeContext agrees on IDs. Hosts create one context and hand it to
     // each plugin module via SetTypeContext() BEFORE that module touches

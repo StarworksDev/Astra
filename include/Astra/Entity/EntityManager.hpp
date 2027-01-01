@@ -50,7 +50,9 @@ namespace Astra
             m_config(config)
         {}
 
-        ASTRA_NODISCARD Entity Create() noexcept
+        // Forced inline: it is the first step of every single-entity create, and as a call
+        // its register saves cost about as much as the id allocation itself.
+        ASTRA_NODISCARD ASTRA_FORCEINLINE Entity Create() noexcept
         {
             auto [id, version] = m_idStack.Allocate();
             
@@ -205,18 +207,6 @@ namespace Astra
             
             if (version == NULL_VERSION) return false;
             return m_table.IsAlive(id, version);
-        }
-
-        // IsValid's exact test, returning the record it read: a caller that goes on to
-        // use the entity's location validates and locates with one table lookup. A live
-        // record may still be unlocated (archetype == nullptr).
-        ASTRA_NODISCARD EntityRecord* GetLiveRecord(Entity entity) noexcept
-        {
-            const VersionType version = entity.GetVersion();
-            if (version == NULL_VERSION) ASTRA_UNLIKELY
-                return nullptr;
-            EntityRecord* rec = m_table.GetRecord(entity.GetID());
-            return (rec && rec->version == version) ? rec : nullptr;
         }
 
         ASTRA_NODISCARD VersionType GetVersion(IDType id) const noexcept

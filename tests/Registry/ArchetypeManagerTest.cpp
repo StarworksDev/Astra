@@ -27,6 +27,63 @@ static void ExpectChunkInvariant(Astra::ArchetypeManager* m, Astra::Entity e)
               rec->archetype->GetChunks()[rec->location.GetChunkIndex()].get());
 }
 
+// A typed pack finds its archetype by the pack's hot bitmap. It must land in the same
+// archetype a full-mask lookup names, and never in an archetype that has the same hot
+// ids plus a cold one -- even when that archetype was created first.
+TEST_F(ArchetypeManagerTest, TypedLookupMatchesFullMaskLookupBesideColdIds)
+{
+    using namespace Astra::Test;
+    Astra::ComponentMask withCold = Astra::MakeComponentMask<Position, Velocity>();
+    withCold.Set(static_cast<Astra::ComponentID>(Astra::kHotComponentThreshold + 7));
+    manager->AddEntityByMask(testEntities[0], withCold);
+    const Astra::Archetype* coldArchetype = manager->GetEntityRecord(testEntities[0])->archetype;
+    ASSERT_NE(coldArchetype, nullptr);
+    EXPECT_EQ(manager->FindArchetype(withCold), coldArchetype);
+    EXPECT_EQ((manager->FindArchetype<Position, Velocity>()), nullptr);
+
+    manager->AddEntity<Position, Velocity>(testEntities[1]);
+    const Astra::Archetype* hotArchetype = manager->GetEntityRecord(testEntities[1])->archetype;
+    ASSERT_NE(hotArchetype, nullptr);
+    EXPECT_NE(hotArchetype, coldArchetype);
+    EXPECT_EQ((manager->FindArchetype<Position, Velocity>()), hotArchetype);
+    EXPECT_EQ(manager->FindArchetype(Astra::MakeComponentMask<Velocity, Position>()), hotArchetype);
+
+    // Hit path: the existing archetype, whichever order the pack names its types in.
+    manager->AddEntity<Velocity, Position>(testEntities[2]);
+    EXPECT_EQ(manager->GetEntityRecord(testEntities[2])->archetype, hotArchetype);
+    manager->AddEntityByMask(testEntities[3], Astra::MakeComponentMask<Position, Velocity>());
+    EXPECT_EQ(manager->GetEntityRecord(testEntities[3])->archetype, hotArchetype);
+    EXPECT_EQ(manager->FindArchetype(withCold), coldArchetype);
+}
+
+// ForEach resolves each component's column once per call and reuses it for every chunk,
+// whatever order the pack names the components in: every entity in every chunk must see
+// its own values in the right columns.
+TEST_F(ArchetypeManagerTest, ForEachColumnsResolvedOncePerCallAcrossChunks)
+{
+    using namespace Astra::Test;
+    constexpr Astra::Entity::StorageType kCount = 5000;
+    for (Astra::Entity::StorageType id = 0; id < kCount; ++id)
+        manager->AddEntity<Position, Velocity>(Astra::Entity(id, 1));
+    Astra::Archetype* archetype = manager->FindArchetype<Position, Velocity>();
+    ASSERT_NE(archetype, nullptr);
+    ASSERT_GT(archetype->GetChunks().size(), 1u) << "the pack must span chunks";
+
+    archetype->ForEach<Velocity, Position>([](Astra::Entity e, Velocity& v, Position& p)
+    {
+        p.x = static_cast<float>(e.GetID()) * 2.0f;
+        v.dx = static_cast<float>(e.GetID()) * 3.0f;
+    });
+    size_t seen = 0;
+    archetype->ForEachStamped<const Position, Velocity>([&](Astra::Entity e, const Position& p, Velocity& v)
+    {
+        EXPECT_EQ(p.x, static_cast<float>(e.GetID()) * 2.0f);
+        EXPECT_EQ(v.dx, static_cast<float>(e.GetID()) * 3.0f);
+        ++seen;
+    });
+    EXPECT_EQ(seen, size_t(kCount));
+}
+
 TEST_F(ArchetypeManagerTest, RecordChunkInvariant_CreateTransitionRemove)
 {
     using namespace Astra::Test;
@@ -998,9 +1055,16 @@ TEST_F(ArchetypeManagerTest, WithIDFormsMatchTheTypedForms)
     EXPECT_EQ(manager->GetComponentMutWithID<Velocity>(e, velId), nullptr);
     EXPECT_FALSE(manager->HasComponentWithID(e, velId));
 
-    // An id past the ceiling is refused, not read out of bounds.
-    EXPECT_EQ(manager->GetComponentWithID<Position>(e, static_cast<Astra::ComponentID>(Astra::MAX_COMPONENTS)), nullptr);
-    EXPECT_EQ(manager->GetComponentMutWithID<Position>(e, static_cast<Astra::ComponentID>(Astra::MAX_COMPONENTS)), nullptr);
+    // An id that names no column (a cold one nothing registered, and INVALID_COMPONENT)
+    // is refused, not read out of bounds. 1000 and above are never a test type's id.
+    constexpr Astra::ComponentID kCold = 1000;
+    for (const Astra::ComponentID id : {kCold, Astra::INVALID_COMPONENT})
+    {
+        EXPECT_EQ(manager->GetComponentWithID<Position>(e, id), nullptr) << id;
+        EXPECT_EQ(manager->GetComponentMutWithID<Position>(e, id), nullptr) << id;
+        EXPECT_FALSE(manager->MarkWritten(e, id)) << id;
+        EXPECT_FALSE(manager->HasComponentWithID(e, id)) << id;
+    }
 
     // The mutable form returns the same pointer and stamps the column with the current tick.
     const Astra::Tick now = manager->AdvanceTick();
@@ -1009,7 +1073,7 @@ TEST_F(ArchetypeManagerTest, WithIDFormsMatchTheTypedForms)
     EXPECT_EQ(p, manager->GetComponent<Position>(e));
     const Astra::EntityRecord* rec = manager->GetEntityRecord(e);
     ASSERT_NE(rec, nullptr);
-    const int col = rec->archetype->GetColumnMeta().idToColumn[posId];
+    const int col = rec->archetype->GetColumnMeta().ColumnOf(posId);
     ASSERT_GE(col, 0);
     EXPECT_EQ(rec->chunk->GetColumnVersion(col), now);
 
@@ -1022,11 +1086,22 @@ TEST_F(ArchetypeManagerTest, WithIDFormsMatchTheTypedForms)
     ASSERT_NE(tp, nullptr);
     EXPECT_EQ(tp->x, 4.f);
     rec = manager->GetEntityRecord(e);
-    const int tcol = rec->archetype->GetColumnMeta().idToColumn[trackedId];
+    const int tcol = rec->archetype->GetColumnMeta().ColumnOf(trackedId);
     ASSERT_GE(tcol, 0);
     ASSERT_NE(rec->chunk->GetTicks(tcol), nullptr);
     EXPECT_EQ(rec->chunk->GetTicks(tcol)[rec->location.GetEntityIndex()].changed, trackedNow);
     EXPECT_EQ(rec->chunk->GetColumnVersion(tcol), trackedNow);
+
+    // The out-of-line fetch answers for a hot id too: a typed fetch whose id is not cached
+    // yet lands there before it knows whether the id is hot.
+    const Astra::Tick coldNow = manager->AdvanceTick();
+    EXPECT_EQ(manager->FetchCold(e, trackedId), tp);
+    EXPECT_EQ(rec->chunk->GetColumnVersion(tcol), trackedNow);
+    EXPECT_EQ(manager->FetchMutCold<false>(e, trackedId), tp);
+    EXPECT_EQ(rec->chunk->GetColumnVersion(tcol), coldNow);
+    EXPECT_EQ(rec->chunk->GetTicks(tcol)[rec->location.GetEntityIndex()].changed, coldNow);
+    EXPECT_EQ(manager->FetchMutCold<false>(e, posId), manager->GetComponent<Position>(e));
+    EXPECT_EQ(manager->FetchMutCold<false>(e, velId), nullptr);   // absent
 
     // Tag forms: a present tag yields the typed form's static instance and stamps nothing
     // (an enableable tag's bit-only column keeps its version); an absent tag misses.
@@ -1036,7 +1111,7 @@ TEST_F(ArchetypeManagerTest, WithIDFormsMatchTheTypedForms)
     manager->AddComponent<Player>(e);
     manager->AddComponent<EnTag>(e);
     rec = manager->GetEntityRecord(e);
-    const int enCol = rec->archetype->GetColumnMeta().idToColumn[enTagId];
+    const int enCol = rec->archetype->GetColumnMeta().ColumnOf(enTagId);
     ASSERT_GE(enCol, 0);   // the enableable tag's bit-only column
     const Astra::Tick enBefore = rec->chunk->GetColumnVersion(enCol);
     manager->AdvanceTick();
@@ -1051,4 +1126,26 @@ TEST_F(ArchetypeManagerTest, WithIDFormsMatchTheTypedForms)
     EXPECT_EQ(manager->GetComponentWithID<Position>(e, posId), nullptr);
     EXPECT_EQ(manager->GetComponentMutWithID<Position>(e, posId), nullptr);
     EXPECT_FALSE(manager->HasComponentWithID(e, posId));
+}
+
+// The per-archetype overhead counted is the archetype object plus the edge storage it holds.
+TEST_F(ArchetypeManagerTest, MemoryUsageCountsEdgeBytes)
+{
+    using namespace Astra::Test;
+    Astra::Entity e = testEntities[0];
+    manager->AddEntity(e);
+    manager->AddComponent<Position>(e, 1.f, 2.f, 3.f);   // root -> {Position}: one add edge each way
+    manager->AddComponent<Velocity>(e);
+
+    std::size_t expected = 0;
+    std::size_t edgeBytes = 0;
+    for (Astra::Archetype* archetype : manager->GetArchetypes())
+    {
+        for (const auto& chunk : archetype->GetChunks())
+            if (chunk) expected += chunk->GetChunkBytes();
+        expected += sizeof(Astra::Archetype) + archetype->EdgeBytes();
+        edgeBytes += archetype->EdgeBytes();
+    }
+    EXPECT_GT(edgeBytes, 0u);
+    EXPECT_EQ(manager->GetArchetypeMemoryUsage(), expected);
 }

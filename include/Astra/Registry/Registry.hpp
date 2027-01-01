@@ -75,7 +75,7 @@ namespace Astra
             Config& AddUniversal(UniversalInitFn init = nullptr, void* user = nullptr)
             {
                 const ComponentID id = TypeID<T>::Value();
-                if (!ASTRA_ENSURE(id < MAX_COMPONENTS, "AddUniversal: the type has no valid ComponentID")) ASTRA_UNLIKELY
+                if (!ASTRA_ENSURE(id != INVALID_COMPONENT, "AddUniversal: the type has no valid ComponentID")) ASTRA_UNLIKELY
                     return *this;
                 for (UniversalSpec& spec : universal)
                 {
@@ -411,9 +411,7 @@ namespace Astra
         bool AddComponent(Entity entity, const T& component)
         {
             AssertContextAffinity();
-            // One lookup validates the handle and hands the Table path its record.
-            EntityRecord* live = m_entityManager.GetLiveRecord(entity);
-            if (!live)
+            if (!m_entityManager.IsValid(entity))
                 return false;
             if (IsUniversalT<T>()) ASTRA_UNLIKELY
                 return UniversalAddAnswer(entity, TypeID<T>::Value());   // always present: today's present-component rule, no signal (s3.3, s12.2)
@@ -445,7 +443,7 @@ namespace Astra
                 }
             }
 
-            T* newComponent = m_archetypeManager->AddComponentToRecord<T>(entity, *live, component);
+            T* newComponent = m_archetypeManager->AddComponent<T>(entity, component);
 
             if (newComponent)
             {
@@ -459,8 +457,7 @@ namespace Astra
         {
             AssertContextAffinity();
             // See AddComponent (IM-24): stale/invalid handle -> graceful false, no abort.
-            EntityRecord* live = m_entityManager.GetLiveRecord(entity);
-            if (!live)
+            if (!m_entityManager.IsValid(entity))
                 return false;
             if (IsUniversalT<T>()) ASTRA_UNLIKELY
                 return UniversalAddAnswer(entity, TypeID<T>::Value());   // always present: see AddComponent
@@ -492,7 +489,7 @@ namespace Astra
                 }
             }
 
-            T* component = m_archetypeManager->AddComponentToRecord<T>(entity, *live, std::forward<Args>(args)...);
+            T* component = m_archetypeManager->AddComponent<T>(entity, std::forward<Args>(args)...);
 
             if (component)
             {
@@ -721,50 +718,42 @@ namespace Astra
         // Non-const access counts as a write for change detection (spec §3.3):
         // T's chunk column is stamped with the current tick. Use the const
         // overload (e.g. via std::as_const) for a read that must not stamp.
-        //
-        // Handle validation (this, the const twin, HasComponent, SetIfNeq): the archetype
-        // route validates the handle against the record it reads anyway, version match
-        // plus a located archetype. That refuses every handle IsValid refuses, because a
-        // dead slot holds version 0 and no archetype (the location is cleared before the
-        // version, and a fresh or reset segment is zeroed). The store route checks
-        // IsValid before it reaches the store.
         template<Component T>
         ASTRA_NODISCARD T* GetComponent(Entity entity)
         {
             AssertContextAffinity();
-            if (RoutesToStore<T>()) ASTRA_UNLIKELY
+            if (!m_entityManager.IsValid(entity))
+                return nullptr;
+            if constexpr (StorageOfV<T> == Storage::Sparse)
+                return StoreGetMut<T>(entity);
+            else
             {
-                if (!m_entityManager.IsValid(entity)) ASTRA_UNLIKELY
-                    return nullptr;
-                // A mutable fetch is a write (spec s3.3), as for a chunk column. A tag has
-                // no value to stamp.
-                T* component = StoreGet<T>(entity);
-                if constexpr (!std::is_empty_v<T>)
-                {
-                    if (component) ASTRA_LIKELY
-                        (void)MarkStoreWritten(entity, TypeID<T>::Value());
-                }
-                return component;
+                if (RoutesToStore<T>()) ASTRA_UNLIKELY
+                    return UniversalGetMut<T>(entity);
+                return m_archetypeManager->GetComponentMut<T>(entity);
             }
-            return m_archetypeManager->GetComponentMut<T>(entity);
         }
 
         template<Component T>
         ASTRA_NODISCARD const T* GetComponent(Entity entity) const
         {
             AssertContextAffinity();
+            if (!m_entityManager.IsValid(entity))
+                return nullptr;
             if (RoutesToStore<T>()) ASTRA_UNLIKELY
-                return m_entityManager.IsValid(entity) ? StoreGet<T>(entity) : nullptr;
-            return m_archetypeManager->GetComponent<T>(entity);   // validates the handle (see above)
+                return StoreGet<T>(entity);
+            return m_archetypeManager->GetComponent<T>(entity);
         }
 
         template<Component T>
         ASTRA_NODISCARD bool HasComponent(Entity entity) const
         {
             AssertContextAffinity();
+            if (!m_entityManager.IsValid(entity))
+                return false;
             if (RoutesToStore<T>()) ASTRA_UNLIKELY
-                return m_entityManager.IsValid(entity) && StoreLookup(entity, TypeID<T>::Value()) != nullptr;
-            return m_archetypeManager->HasComponent<T>(entity);   // validates the handle (see GetComponent)
+                return StoreGet<T>(entity) != nullptr;
+            return m_archetypeManager->HasComponent<T>(entity);
         }
 
         // ---- Change detection, explicit write side (spec §3.3) ----
@@ -774,7 +763,8 @@ namespace Astra
         bool Modified(Entity entity)
         {
             AssertContextAffinity();
-            return MarkWrittenRouted(entity, TypeID<T>::Value());   // validates the handle on every route
+            if (!m_entityManager.IsValid(entity)) return false;
+            return MarkWrittenRouted(entity, TypeID<T>::Value());
         }
 
         // Type-erased twin of Modified<T>: for hash/descriptor-driven writers (an
@@ -786,7 +776,8 @@ namespace Astra
         bool Modified(Entity entity, ComponentID id)
         {
             AssertContextAffinity();
-            return MarkWrittenRouted(entity, id);   // validates the handle on every route
+            if (!m_entityManager.IsValid(entity)) return false;
+            return MarkWrittenRouted(entity, id);
         }
 
         // Per-entity change query OUTSIDE a view (spec 2026-09-11 Arcane adoption
@@ -804,8 +795,8 @@ namespace Astra
             const EntityRecord* rec = m_archetypeManager->GetEntityRecord(entity);
             if (!rec || !rec->chunk) return false;
             const ComponentID id = TypeID<T>::Value();
-            if (id >= MAX_COMPONENTS) return false;
-            const int col = rec->archetype->GetColumnMeta().idToColumn[id];
+            if (id == INVALID_COMPONENT) return false;
+            const int col = rec->archetype->GetColumnMeta().ColumnOf(id);
             if (col < 0 || rec->archetype->GetColumnMeta().columns[col].stride == 0) return false;   // absent, or a tag (no value)
             if (const EntityTicks* t = rec->chunk->GetTicks(col))
                 return IsNewer(t[rec->location.GetEntityIndex()].changed, since);
@@ -824,8 +815,8 @@ namespace Astra
             const EntityRecord* rec = m_archetypeManager->GetEntityRecord(entity);
             if (!rec || !rec->chunk) return false;
             const ComponentID id = TypeID<T>::Value();
-            if (id >= MAX_COMPONENTS) return false;
-            const int col = rec->archetype->GetColumnMeta().idToColumn[id];
+            if (id == INVALID_COMPONENT) return false;
+            const int col = rec->archetype->GetColumnMeta().ColumnOf(id);
             if (col < 0 || rec->archetype->GetColumnMeta().columns[col].stride == 0) return false;   // absent, or a tag (no value)
             if (const EntityTicks* t = rec->chunk->GetTicks(col))
                 return IsNewer(t[rec->location.GetEntityIndex()].added, since);
@@ -840,11 +831,9 @@ namespace Astra
         bool SetIfNeq(Entity entity, const T& value)
         {
             AssertContextAffinity();
-            // Non-stamping fetch from either storage; each route validates the handle
-            // (see GetComponent).
-            T* current = RoutesToStore<T>()
-                ? (m_entityManager.IsValid(entity) ? StoreGet<T>(entity) : nullptr)
-                : m_archetypeManager->GetComponent<T>(entity);
+            if (!m_entityManager.IsValid(entity)) return false;
+            T* current = RoutesToStore<T>() ? StoreGet<T>(entity)                       // non-stamping fetch,
+                                            : m_archetypeManager->GetComponent<T>(entity);   // either storage
             if (!current) return false;
             if (*current == value) return false;
             *current = value;
@@ -888,7 +877,7 @@ namespace Astra
         // Type-erased toggle -- the shared body the typed SetEnabled delegates to.
         bool SetEnabledByID(Entity entity, ComponentID componentId, bool enable)
         {
-            if (componentId >= MAX_COMPONENTS) ASTRA_UNLIKELY
+            if (componentId == INVALID_COMPONENT) ASTRA_UNLIKELY
                 return false;
             // One validated record fetch (version + archetype); stale handle => null.
             auto* rec = const_cast<EntityRecord*>(m_archetypeManager->GetEntityRecord(entity));
@@ -902,7 +891,7 @@ namespace Astra
             }
             if (!rec->archetype->GetMask().Test(componentId)) ASTRA_UNLIKELY
                 return false;   // component absent
-            const int col = rec->archetype->GetColumnMeta().idToColumn[componentId];
+            const int col = rec->archetype->GetColumnMeta().ColumnOf(componentId);
             if (col < 0) ASTRA_UNLIKELY
                 return false;   // present tag: no storage column to carry a bit
             ArchetypeChunk* chunk = rec->chunk;
@@ -933,7 +922,7 @@ namespace Astra
         // Type-erased query -- the shared body the typed IsEnabled delegates to.
         ASTRA_NODISCARD bool IsEnabledByID(Entity entity, ComponentID componentId) const
         {
-            if (componentId >= MAX_COMPONENTS) ASTRA_UNLIKELY
+            if (componentId == INVALID_COMPONENT) ASTRA_UNLIKELY
                 return false;
             const auto* rec = m_archetypeManager->GetEntityRecord(entity);
             if (!rec || !rec->chunk) ASTRA_UNLIKELY
@@ -953,7 +942,7 @@ namespace Astra
             }
             if (!rec->archetype->GetMask().Test(componentId)) ASTRA_UNLIKELY
                 return false;   // absent => not enabled (behavior table)
-            const int col = rec->archetype->GetColumnMeta().idToColumn[componentId];
+            const int col = rec->archetype->GetColumnMeta().ColumnOf(componentId);
             if (col < 0) ASTRA_UNLIKELY
                 return true;    // present tag (no storage): always enabled
             if (!rec->chunk->GetDisabledWords(col)) ASTRA_UNLIKELY
@@ -1728,7 +1717,7 @@ namespace Astra
                     for (const ArchetypeChunk::SparseBlock& b : chunk.GetSparseBlocks())
                     {
                         const ComponentID id = storage.ComponentOfSlot(b.slot);
-                        const StorageKind kind = id < MAX_COMPONENTS ? storage.KindOf(id) : StorageKind::Table;
+                        const StorageKind kind = id != INVALID_COMPONENT ? storage.KindOf(id) : StorageKind::Table;
                         uint32_t presentPop = 0, disabledPop = 0;
                         for (size_t w = 0; w < words; ++w)
                         {
@@ -1772,7 +1761,7 @@ namespace Astra
             for (uint16_t slot = 0; slot < ASTRA_MAX_SPARSE_COMPONENTS; ++slot)
             {
                 const ComponentID id = storage.ComponentOfSlot(slot);
-                if (id >= MAX_COMPONENTS) continue;                 // unassigned slot
+                if (id == INVALID_COMPONENT) continue;              // unassigned slot
                 const StorageKind kind = storage.KindOf(id);
                 if (kind == StorageKind::Sparse)
                 {
@@ -2292,14 +2281,14 @@ namespace Astra
         friend class CommandBuffer;   // ExecuteCreateEntity/ExecuteCreateEntities -> CreateEntityInternal
 
         // ---- Storage routing (spec 2026-10-01 s3.3) ----
-        // A component's effective kind in THIS registry. Out-of-range ids (a refused
-        // registration) are reported as Table, so the archetype path refuses them as it
+        // A component's effective kind in THIS registry. INVALID_COMPONENT (a type
+        // that was refused an id) is reported as Table, so the archetype path refuses them as it
         // does today.
         template<Component T>
         ASTRA_NODISCARD StorageKind KindOfT() const noexcept
         {
             const ComponentID id = TypeID<T>::Value();
-            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY
+            if (id == INVALID_COMPONENT) ASTRA_UNLIKELY
                 return StorageKind::Table;
             return m_componentStorage->KindOf(id);
         }
@@ -2446,13 +2435,25 @@ namespace Astra
         // store never reads a descriptor kind (one bool check).
         bool MarkWrittenRouted(Entity entity, ComponentID id)
         {
-            if (m_componentStorage->HasAnyStore() && id < MAX_COMPONENTS
+            if (m_componentStorage->HasAnyStore() && id != INVALID_COMPONENT
                 && m_componentStorage->KindOf(id) != StorageKind::Table) ASTRA_UNLIKELY
                 return MarkStoreWritten(entity, id);
             return m_archetypeManager->MarkWritten(entity, id);
         }
 
-        bool MarkStoreWritten(Entity entity, ComponentID id)
+        // One test decides hot or cold for the whole call: the body below asks several
+        // per-id tables, and each would otherwise repeat the test and keep a call to its own
+        // cold half. The same holds for StoreLookup.
+        ASTRA_FORCEINLINE bool MarkStoreWritten(Entity entity, ComponentID id)
+        {
+            if (id < kHotComponentThreshold) ASTRA_LIKELY
+                return MarkStoreWrittenBody(entity, id);
+            return MarkColdStoreWritten(entity, id);
+        }
+
+        ASTRA_NOINLINE bool MarkColdStoreWritten(Entity entity, ComponentID id) { return MarkStoreWrittenBody(entity, id); }
+
+        ASTRA_FORCEINLINE bool MarkStoreWrittenBody(Entity entity, ComponentID id)
         {
             if (!m_entityManager.IsValid(entity)) ASTRA_UNLIKELY
                 return false;
@@ -2480,7 +2481,7 @@ namespace Astra
         // tick; untracked: the page version (page-coarse); tag, stale or absent: false.
         ASTRA_NODISCARD bool StoreTickNewer(Entity entity, ComponentID id, Tick since, bool added) const
         {
-            if (id >= MAX_COMPONENTS || !m_entityManager.IsValid(entity)) ASTRA_UNLIKELY
+            if (id == INVALID_COMPONENT || !m_entityManager.IsValid(entity)) ASTRA_UNLIKELY
                 return false;
             switch (m_componentStorage->KindOf(id))
             {
@@ -2510,9 +2511,18 @@ namespace Astra
 
         // Non-stamping, type-erased store lookup: the element pointer (or
         // EmptyComponentSentinel() for a present tag), or nullptr when absent or stale.
-        ASTRA_NODISCARD void* StoreLookup(Entity entity, ComponentID id) const noexcept
+        ASTRA_NODISCARD ASTRA_FORCEINLINE void* StoreLookup(Entity entity, ComponentID id) const noexcept
         {
-            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY
+            if (id < kHotComponentThreshold) ASTRA_LIKELY
+                return StoreLookupBody(entity, id);
+            return StoreLookupCold(entity, id);
+        }
+
+        ASTRA_NODISCARD ASTRA_NOINLINE void* StoreLookupCold(Entity entity, ComponentID id) const noexcept { return StoreLookupBody(entity, id); }
+
+        ASTRA_NODISCARD ASTRA_FORCEINLINE void* StoreLookupBody(Entity entity, ComponentID id) const noexcept
+        {
+            if (id == INVALID_COMPONENT) ASTRA_UNLIKELY
                 return nullptr;
             switch (m_componentStorage->KindOf(id))
             {
@@ -2566,6 +2576,30 @@ namespace Astra
                 return static_cast<T*>(p);
         }
 
+        // The mutable fetch from a store. It is a write (spec s3.3), as for a chunk column. A
+        // tag has no value to stamp.
+        template<Component T>
+        ASTRA_NODISCARD ASTRA_FORCEINLINE T* StoreGetMut(Entity entity)
+        {
+            const ComponentID id = TypeID<T>::Value();
+            void* p = StoreLookup(entity, id);
+            if (!p) ASTRA_UNLIKELY
+                return nullptr;
+            if constexpr (std::is_empty_v<T>)
+                return StoreTagInstance<T>();
+            else
+            {
+                (void)MarkStoreWritten(entity, id);
+                return static_cast<T*>(p);
+            }
+        }
+
+        // StoreGetMut for a Table-trait T that this registry declares universal. Out of line:
+        // it sits beside the chunk fetch in every typed GetComponent, which must stay small
+        // enough to be inlined into its callers.
+        template<Component T>
+        ASTRA_NODISCARD ASTRA_NOINLINE T* UniversalGetMut(Entity entity) { return StoreGetMut<T>(entity); }
+
         // ---- Storage policies: the Sparse funnel (spec s7.2) ----
 
         // Effective kind of a Sparse-TRAIT type in this registry: Sparse, or Universal
@@ -2605,17 +2639,16 @@ namespace Astra
         // in Debug; Release refuses, spec s3.2).
         void* SparseAttach(Entity entity, const EntityRecord& rec, ComponentID id, void* src)
         {
-            SparseSet* set = m_componentStorage->Sparse(id);   // acquires the slot on first use
+            const auto [set, slot, coarse] = m_componentStorage->SparseForInsert(id);   // acquires the slot on first use
             if (!set) ASTRA_UNLIKELY
                 return nullptr;
-            const int slot = m_componentStorage->SparseSlotOf(id);
             ASTRA_ASSERT(slot >= 0 && !set->Contains(entity), "SparseAttach: no slot, or entity is already a member");
             void* element = src ? set->InsertMove(entity, src) : set->Insert(entity);
             rec.chunk->SetSparsePresent(static_cast<uint16_t>(slot), rec.location.GetEntityIndex(), true);
             m_archetypeManager->BumpSparseStructuralCounter();
             // A tracked element's {added, changed} are stamped by the set on insert; an
             // untracked one is born into the component's coarse version.
-            m_componentStorage->StampCoarse(id, CurrentTick());
+            *coarse = CurrentTick();
             return set->Descriptor().size == 0 ? EmptyComponentSentinel() : element;
         }
 
@@ -2624,8 +2657,8 @@ namespace Astra
         // this. Non-creating (G2). Returns false when `entity` is not a member.
         bool SparseDetach(Entity entity, const EntityRecord& rec, ComponentID id)
         {
-            const int slot = m_componentStorage->SparseSlotOf(id);
-            SparseSet* set = m_componentStorage->FindSparse(id);
+            const auto [set, slot, coarse] = m_componentStorage->FindSparseEntry(id);
+            (void)coarse;
             if (slot < 0 || !set || !set->Erase(entity)) ASTRA_UNLIKELY
                 return false;
             rec.chunk->SetSparsePresent(static_cast<uint16_t>(slot), rec.location.GetEntityIndex(), false);
@@ -2830,10 +2863,24 @@ namespace Astra
         // THE single-entity creation funnel. Every create path without a component pack
         // ends here, including the CommandBuffer executors, so universal construction and
         // init cannot be skipped. `preallocated` is a live id that has no location yet.
-        Entity CreateEntityInternal(Entity preallocated)
+        // Inline, with the universal work behind one test: in a registry with no universal
+        // the refill, the construction and the universal signals are all no-ops, and paying a
+        // call and its register saves on every create is not. m_hasUniversals also covers the
+        // refill: only a declared universal is ever suspended, and the declarations of a
+        // registry never shrink (asserted where a universal is suspended).
+        ASTRA_FORCEINLINE Entity CreateEntityInternal(Entity preallocated)
         {
             if (!preallocated.IsValid()) ASTRA_UNLIKELY
                 return Entity::Invalid();
+            if (m_hasUniversals) ASTRA_UNLIKELY
+                return CreateEntityWithUniversals(preallocated);
+            m_archetypeManager->AddEntity(preallocated);   // root archetype
+            m_signalManager.Emit<Events::EntityCreated>(preallocated);
+            return preallocated;
+        }
+
+        ASTRA_NOINLINE Entity CreateEntityWithUniversals(Entity preallocated)
+        {
             RefillSuspendedUniversals();
             m_archetypeManager->AddEntity(preallocated);   // root archetype
             ConstructUniversalsFor(preallocated, nullptr, 0);
@@ -2872,7 +2919,7 @@ namespace Astra
         // slot construction, so the two can never disagree.
         ASTRA_NODISCARD bool PlacedInArchetype(ComponentID id) const noexcept
         {
-            return id < MAX_COMPONENTS && !IsUniversalId(id);
+            return id != INVALID_COMPONENT && !IsUniversalId(id);
         }
 
         // Spec s7.1, a pack that names a declared universal (final review I1): the archetype
@@ -2901,7 +2948,7 @@ namespace Astra
             static_assert(StorageOfV<C> == Storage::Sparse, "Table-trait members are placed with the archetype");
             m_componentRegistry->RegisterComponent<C>();   // KindOf needs the descriptor (Sparse trait)
             const ComponentID id = TypeID<C>::Value();
-            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY
+            if (id == INVALID_COMPONENT) ASTRA_UNLIKELY
                 return;
             // Release: a Sparse member past the 32-slot cap is dropped here (Sparse() returns
             // nullptr). Debug asserts in AcquireSparseSlot; a creator has no return channel
@@ -2988,7 +3035,7 @@ namespace Astra
             using C = std::decay_t<V>;
             m_componentRegistry->RegisterComponent<C>();
             const ComponentID id = TypeID<C>::Value();
-            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY
+            if (id == INVALID_COMPONENT) ASTRA_UNLIKELY
                 return;
 
             const auto moveInto = [&](auto&& sink)
@@ -3094,7 +3141,7 @@ namespace Astra
         void EmitAddedFor(Entity entity)
         {
             const ComponentID id = TypeID<C>::Value();
-            if (id >= MAX_COMPONENTS) ASTRA_UNLIKELY
+            if (id == INVALID_COMPONENT) ASTRA_UNLIKELY
                 return;
             switch (PackMemberKind<C>(id))
             {
@@ -3342,7 +3389,11 @@ namespace Astra
             if (!holdsDeparting)
                 return;
             if (wasUniversal && std::find(m_suspendedUniversals.begin(), m_suspendedUniversals.end(), id) == m_suspendedUniversals.end())
+            {
+                // The create path tests only m_hasUniversals before it refills (CreateEntityInternal).
+                ASTRA_ASSERT(m_hasUniversals, "a suspended universal must be a declared one");
                 m_suspendedUniversals.push_back(id);   // refilled when it is registered again
+            }
 
             const int slot = storage.SparseSlotOf(id);   // Sparse, or an enableable Universal's mirror slot
             storage.ReleaseComponent(id);
@@ -3409,21 +3460,22 @@ namespace Astra
         bool DeriveStoragePresence()
         {
             ComponentStorage& storage = *m_componentStorage;
-            for (size_t raw = 0; raw < MAX_COMPONENTS; ++raw)
+            bool ok = true;
+            storage.ForEachStoredId([&](ComponentID id)
             {
-                const auto id = static_cast<ComponentID>(raw);
+                if (!ok)
+                    return;
                 const StorageKind kind = storage.KindOf(id);
                 if (kind == StorageKind::Sparse)
                 {
                     const int slot = storage.SparseSlotOf(id);
                     SparseSet* set = storage.FindSparse(id);
-                    if (slot < 0 || !set || set->Size() == 0) continue;
+                    if (slot < 0 || !set || set->Size() == 0) return;
                     const Entity* dense = set->Entities();
                     for (size_t d = 0; d < set->Size(); ++d)
                     {
                         const EntityRecord* rec = m_archetypeManager->GetEntityRecord(dense[d]);
-                        if (!rec || !rec->chunk)
-                            return false;
+                        if (!rec || !rec->chunk) { ok = false; return; }
                         const size_t index = rec->location.GetEntityIndex();
                         rec->chunk->SetSparsePresent(static_cast<uint16_t>(slot), index, true);
                         if (set->IsDisabled(dense[d]))
@@ -3434,8 +3486,7 @@ namespace Astra
                 else if (kind == StorageKind::Universal)
                 {
                     UniversalColumn* column = storage.FindUniversal(id);
-                    if (!column || !column->Descriptor().isEnableable) continue;
-                    bool ok = true;
+                    if (!column || !column->Descriptor().isEnableable) return;
                     column->ForEachLive([&](Entity e, const void*)
                     {
                         if (!ok || !column->IsDisabled(e)) return;
@@ -3444,11 +3495,9 @@ namespace Astra
                         if (slot < 0 || !rec || !rec->chunk) { ok = false; return; }
                         rec->chunk->SetSparseDisabled(static_cast<uint16_t>(slot), rec->location.GetEntityIndex(), true);
                     });
-                    if (!ok)
-                        return false;
                 }
-            }
-            return true;
+            });
+            return ok;
         }
 
         EntityManager m_entityManager;

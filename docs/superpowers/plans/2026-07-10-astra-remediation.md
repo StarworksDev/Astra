@@ -12,7 +12,7 @@
 
 - C++20; header-only; **no exceptions** (test project builds with exceptions off; never add `throw`/`try`); no new dependencies.
 - Must compile on MSVC 2022+, GCC 11+, Clang 13+ (CI covers gcc/clang — avoid MSVC-only constructs).
-- Test files are globbed by premake (`tests/**.cpp`), but the checked-in `.vcxproj` files are static: **after adding any new file, regenerate the solution**: `D:\dev\_shared\tools\premake5 vs2022` (run from repo root; same as `scripts\generate_vs2022.bat`).
+- Test files are globbed by premake (`tests/**.cpp`), but the checked-in `.vcxproj` files are static: **after adding any new file, regenerate the solution**: `premake5 vs2022` (run from repo root; same as `scripts\generate_vs2022.bat`).
 - Build: `"C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" Astra.sln -p:Configuration=<Debug|Release|Dist> -p:Platform=x64 -m -v:minimal` (build the whole solution; `-t:AstraTest` does not work — projects are nested in solution folders).
 - Test: `bin\<Config>-windows-x86_64\AstraTest\AstraTest.exe --gtest_brief=1`. **Gate for every task: full suite passes in BOTH Debug and Release** (Task 1 makes the Debug gate possible).
 - Work on a branch: `git checkout -b remediation/3.4 dev` (first task creates it).
@@ -296,7 +296,7 @@ Read each file top to bottom (all under `tests/`) and evaluate against this rubr
 - [ ] **Step 5: Regenerate and verify nothing changed behaviorally**
 
 ```bash
-D:/dev/_shared/tools/premake5 vs2022
+premake5 vs2022
 ```
 
 Rebuild Debug + Release, then:
@@ -399,7 +399,7 @@ TEST(DefaultConstruct, PodZeroedAfterSlotReuse)
 
 - [ ] **Step 2: Regenerate the solution, build Release, verify the tests fail**
 
-Run `D:\dev\_shared\tools\premake5 vs2022`, build Release, then:
+Run `premake5 vs2022`, build Release, then:
 `bin\Release-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=DefaultConstruct.*`
 Expected: `NsdmiAppliedOnCreateEntity` FAILS (current=0), `NsdmiAppliedOnBatchCreate` FAILS, `PodZeroedAfterSlotReuse` FAILS (x=123).
 

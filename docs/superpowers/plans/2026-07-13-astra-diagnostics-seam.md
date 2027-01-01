@@ -20,7 +20,7 @@
 - **Debug-break must be *continuable*** — never `__builtin_trap()`.
 - **Build:** `"C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" Astra.sln -p:Configuration=Debug -p:Platform=x64 -m` (also `Release` and `Dist` at the gate). `-t:AstraTest` does NOT work — build the whole solution.
 - **Test exe:** `bin/<Config>-windows-x86_64/AstraTest/AstraTest.exe` (GoogleTest).
-- **New test file → regenerate premake once:** `D:\dev\_shared\tools\premake5 vs2022` from repo root. **Never `git add ide/`, `Astra.sln`, `Makefile`, `*.make`** (gitignored). One gtest macro style per file (`TEST`, not `TEST_F`). New `.hpp` files need no regen (header-only).
+- **New test file → regenerate premake once:** `premake5 vs2022` from repo root. **Never `git add ide/`, `Astra.sln`, `Makefile`, `*.make`** (gitignored). One gtest macro style per file (`TEST`, not `TEST_F`). New `.hpp` files need no regen (header-only).
 - **Baseline:** 563 tests on `dev`. IDE clang diagnostics for this project are misconfigured false positives (expects Clang 20, "no gtest", "unknown type name 'concept'") — IGNORE; judge only by the MSVC build.
 - **Branch:** `diagnostics-seam` (already created, off `dev`). Do not push.
 
@@ -101,7 +101,7 @@ TEST(Log, LevelNameMapsAllLevels)
 
 - [ ] **Step 2: Regenerate premake, build Debug, confirm it fails**
 
-Run (repo root): `D:\dev\_shared\tools\premake5 vs2022`
+Run (repo root): `premake5 vs2022`
 Then build Debug. Expected: compile error — `Astra/Core/Log.hpp` not found.
 
 - [ ] **Step 3: Create `include/Astra/Core/Log.hpp`**
@@ -415,7 +415,7 @@ TEST(Assert, FailEnsureReportsAndReturnsFalseWithoutAborting)
 
 - [ ] **Step 2: Regenerate premake, build Debug, confirm it fails**
 
-Run: `D:\dev\_shared\tools\premake5 vs2022`, then build Debug.
+Run: `premake5 vs2022`, then build Debug.
 Expected: compile error — `Astra/Core/Assert.hpp` not found.
 
 - [ ] **Step 3: Create `include/Astra/Core/Assert.hpp`**

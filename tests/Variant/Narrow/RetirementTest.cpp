@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 #include <iterator>
 #include <memory>
+#include <utility>
 #include <vector>
 #include "../../TestComponents.hpp"
 #include "Astra/Entity/EntityManager.hpp"
@@ -272,4 +273,31 @@ TEST_F(EntityManagerSerializationTest, RetireThenSaveLoadNeverReturnsId)
     }
     EXPECT_GT(created, 0u);
     EXPECT_EQ(loaded->Create(), Entity::Invalid());
+}
+
+// No component access reaches a retired slot, whatever version the handle carries.
+TEST_F(RegistryTest, ComponentAccessThroughARetiredSlotMisses)
+{
+    using namespace Astra::Test;
+    Astra::Entity e = registry->CreateEntityWith(Position{1, 2, 3});
+    const Astra::Entity first = e;
+    for (std::size_t i = 1; i < Astra::Entity::VERSION_MASK; ++i)
+    {
+        registry->DestroyEntity(e);
+        e = registry->CreateEntityWith(Position{1, 2, 3});
+        ASSERT_EQ(e.GetID(), first.GetID());
+    }
+    registry->DestroyEntity(e);
+    ASSERT_EQ(registry->GetEntityManager().GetRetiredCount(), 1u);
+
+    for (std::size_t version = 0; version <= Astra::Entity::VERSION_MASK; ++version)
+    {
+        const Astra::Entity h(first.GetID(), static_cast<Astra::Entity::VersionType>(version));
+        EXPECT_EQ(std::as_const(*registry).GetComponent<Position>(h), nullptr) << version;
+        EXPECT_EQ(registry->GetComponent<Position>(h), nullptr) << version;
+        EXPECT_FALSE(registry->HasComponent<Position>(h)) << version;
+        EXPECT_FALSE(registry->Modified<Position>(h)) << version;
+        EXPECT_FALSE(registry->AddComponent(h, Velocity{})) << version;
+        EXPECT_FALSE(registry->EmplaceComponent<Velocity>(h)) << version;
+    }
 }

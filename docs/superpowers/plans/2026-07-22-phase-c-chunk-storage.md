@@ -494,7 +494,7 @@ git commit -m "perf(archetype): trivial-memcpy transition move via merge-join, g
 - [ ] **Step 1: Rebuild `bench_astra` + run all three**
 
 Public API unchanged, so `bench_astra.cpp` compiles as-is:
-`cmd //c '"D:\dev\starworks\Astra\bench-compare\build_one.bat" /std:c++20 /O2 /DNDEBUG /EHsc /I..\include /I..\vendor\Mosaic\include bench_astra.cpp advapi32.lib'`
+`cmd //c '"build_one.bat" /std:c++20 /O2 /DNDEBUG /EHsc /I..\include /I..\vendor\Mosaic\include bench_astra.cpp advapi32.lib'`
 Run `./bench_astra.exe`, `./bench_entt.exe`, `./bench_flecs.exe`. If the machine is noisy (as in W6+W2), use the same-session A/B method: build a second `bench_astra` from the pre-Phase-C commit (`a8712d6`) in a temp `git worktree`, interleave ≥6 runs, report medians of the paired deltas.
 
 - [ ] **Step 2: Update RESULTS.md — honestly**

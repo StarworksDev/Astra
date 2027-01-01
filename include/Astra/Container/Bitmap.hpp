@@ -13,9 +13,13 @@
 
 namespace Astra
 {
-    template<size_t Bits>
-    class alignas(CACHE_LINE_SIZE) Bitmap
+    // `Align` is the object's alignment, at least 16 (the SIMD paths load aligned 128-bit
+    // lanes). A local with an alignment above the stack's 16 costs its function a stack
+    // realignment, so a bitmap built on the stack in a hot path takes 16.
+    template<size_t Bits, size_t Align = CACHE_LINE_SIZE>
+    class alignas(Align) Bitmap
     {
+        static_assert(Align >= 16 && (Align & (Align - 1)) == 0, "Bitmap alignment must be a power of two of at least 16");
     public:
         static constexpr size_t BITS_PER_WORD = 64;
         static constexpr size_t WORD_COUNT = (Bits + BITS_PER_WORD - 1) / BITS_PER_WORD;
@@ -65,65 +69,54 @@ namespace Astra
             return (m_words[word] & (Word(1) << bit)) != 0;
         }
         
-        ASTRA_NODISCARD bool HasAll(const Bitmap& mask) const noexcept
+        // Every whole pair of words is one 128-bit compare; an odd last word is scalar.
+        ASTRA_NODISCARD ASTRA_FORCEINLINE bool HasAll(const Bitmap& mask) const noexcept
         {
+            size_t i = 0;
             if constexpr (WORD_COUNT >= SIMD_WORDS)
             {
-                auto this128 = Simd::Ops::Load128(m_words.data());
-                auto mask128 = Simd::Ops::Load128(mask.m_words.data());
-                auto result = Simd::Ops::And128(this128, mask128);
-                
-                if (!Simd::Ops::TestEqual128(result, mask128)) ASTRA_UNLIKELY
+                for (; i + SIMD_WORDS <= WORD_COUNT; i += SIMD_WORDS)
                 {
-                    return false;
-                }
-                    
-                for (size_t i = SIMD_WORDS; i < WORD_COUNT; ++i)
-                {
-                    if ((m_words[i] & mask.m_words[i]) != mask.m_words[i]) ASTRA_UNLIKELY
+                    auto this128 = Simd::Ops::Load128(m_words.data() + i);
+                    auto mask128 = Simd::Ops::Load128(mask.m_words.data() + i);
+                    auto result = Simd::Ops::And128(this128, mask128);
+                    if (!Simd::Ops::TestEqual128(result, mask128)) ASTRA_UNLIKELY
                     {
                         return false;
                     }
                 }
             }
-            else
+            for (; i < WORD_COUNT; ++i)
             {
-                for (size_t i = 0; i < WORD_COUNT; ++i)
+                if ((m_words[i] & mask.m_words[i]) != mask.m_words[i]) ASTRA_UNLIKELY
                 {
-                    if ((m_words[i] & mask.m_words[i]) != mask.m_words[i]) ASTRA_UNLIKELY
-                    {
-                        return false;
-                    }
+                    return false;
                 }
             }
             return true;
         }
         
-        ASTRA_NODISCARD bool operator==(const Bitmap& other) const noexcept
+        // Branch-free: the word differences are OR-ed and tested once, a fixed-count loop
+        // the compilers unroll (and vectorize) for the small widths masks use.
+        ASTRA_NODISCARD ASTRA_FORCEINLINE bool operator==(const Bitmap& other) const noexcept
         {
-            if constexpr (WORD_COUNT >= SIMD_WORDS)
+            Word diff = 0;
+            for (size_t i = 0; i < WORD_COUNT; ++i)
             {
-                auto this128 = Simd::Ops::Load128(m_words.data());
-                auto other128 = Simd::Ops::Load128(other.m_words.data());
-                
-                if (!Simd::Ops::TestEqual128(this128, other128)) ASTRA_UNLIKELY
-                {
-                    return false;
-                }
-                    
-                for (size_t i = SIMD_WORDS; i < WORD_COUNT; ++i)
-                {
-                    if (m_words[i] != other.m_words[i]) ASTRA_UNLIKELY
-                    {
-                        return false;
-                    }
-                }
+                diff |= m_words[i] ^ other.m_words[i];
             }
-            else
+            return diff == 0;
+        }
+
+        // True when the two bitmaps share a set bit; builds no temporary.
+        ASTRA_NODISCARD bool Intersects(const Bitmap& other) const noexcept
+        {
+            Word common = 0;
+            for (size_t i = 0; i < WORD_COUNT; ++i)
             {
-                return std::memcmp(m_words.data(), other.m_words.data(), sizeof(Word) * WORD_COUNT) == 0;
+                common |= m_words[i] & other.m_words[i];
             }
-            return true;
+            return common != 0;
         }
         
         // Bitwise AND
@@ -185,7 +178,7 @@ namespace Astra
             return !Any();
         }
         
-        ASTRA_NODISCARD size_t GetHash() const noexcept
+        ASTRA_NODISCARD ASTRA_FORCEINLINE size_t GetHash() const noexcept
         {
             // Use CRC32 when available for better performance and distribution
             size_t hash = 0;

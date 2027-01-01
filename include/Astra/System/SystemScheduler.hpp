@@ -920,23 +920,18 @@ namespace Astra
 
         // Pairwise mutable conflict: share a component OR resource with a write on
         // either side. (Same semantics as the grouping conflict test, in pairwise
-        // form.) Returns the first conflicting component bit in `outComp` (or
-        // MAX_COMPONENTS if the conflict is resource-only), and likewise the first
-        // resource bit in `outRes`, for the report.
+        // form.) Returns the first conflicting component id in `outComp` (or
+        // INVALID_COMPONENT if the conflict is resource-only), and likewise the first
+        // resource id in `outRes`, for the report.
         ASTRA_NODISCARD static bool Conflicts(const SystemMetadata& a, const SystemMetadata& b,
-                                              size_t& outComp, size_t& outRes)
+                                              ComponentID& outComp, ComponentID& outRes)
         {
             const ComponentMask comp = (a.writes & b.writes) | (a.writes & b.reads) | (a.reads & b.writes);
             const ComponentMask res  = (a.resourceWrites & b.resourceWrites)
                                      | (a.resourceWrites & b.resourceReads)
                                      | (a.resourceReads  & b.resourceWrites);
-            outComp = MAX_COMPONENTS;
-            outRes  = MAX_COMPONENTS;
-            for (size_t bit = 0; bit < MAX_COMPONENTS; ++bit)
-            {
-                if (outComp == MAX_COMPONENTS && comp.Test(bit)) outComp = bit;
-                if (outRes  == MAX_COMPONENTS && res.Test(bit))  outRes  = bit;
-            }
+            outComp = comp.FirstSetBit();
+            outRes  = res.FirstSetBit();
             return comp.Any() || res.Any();
         }
 
@@ -1001,7 +996,7 @@ namespace Astra
                     // Systems in different segments are deterministically ordered by the
                     // SyncPoint fence between them -- never ambiguous.
                     if (m_systems[a].metadata.segmentIndex != m_systems[b].metadata.segmentIndex) continue;
-                    size_t comp = 0, res = 0;
+                    ComponentID comp = INVALID_COMPONENT, res = INVALID_COMPONENT;
                     if (!Conflicts(m_systems[a].metadata, m_systems[b].metadata, comp, res)) continue;
                     if (OrderingReaches(a, b, succ) || OrderingReaches(b, a, succ)) continue;   // ordered
                     if (SuppressedAsAmbiguous(a, b)) continue;                                  // opted out
@@ -1009,8 +1004,8 @@ namespace Astra
                         + std::to_string(m_systems[a].metadata.insertionOrder) + " and "
                         + std::to_string(m_systems[b].metadata.insertionOrder)
                         + " mutably conflict but declare no relative order.";
-                    if (comp != MAX_COMPONENTS) msg += " component id " + std::to_string(comp) + '.';
-                    if (res  != MAX_COMPONENTS) msg += " resource id "  + std::to_string(res)  + '.';
+                    if (comp != INVALID_COMPONENT) msg += " component id " + std::to_string(comp) + '.';
+                    if (res  != INVALID_COMPONENT) msg += " resource id "  + std::to_string(res)  + '.';
                     msg += " Add Before/After, or AmbiguousWith to silence.";
                     ASTRA_LOG_WARN(msg);
                 }

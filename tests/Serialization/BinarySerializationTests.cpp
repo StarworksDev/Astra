@@ -7,6 +7,7 @@
 #include <span>
 #include <vector>
 #include "../TestComponents.hpp"
+#include "../Support/ArchiveRecord.hpp"
 
 namespace
 {
@@ -854,7 +855,7 @@ TEST_F(BinarySerializationTests, EmptyContainerSerialization)
 //
 // Astra::Test::Hierarchy is the suite's ASTRA_ENABLEABLE component (spec 2026-07-25
 // section 2; see RegistryTest.cpp's EnA alias). Reused here rather than introducing a
-// new type -- the suite sits near the TypeID ceiling.
+// new type, which would grow the binary.
 
 // Full round trip through the public Registry::Save()/Load() API: mixed
 // enabled/disabled state across enough entities to span multiple chunks must
@@ -937,10 +938,7 @@ TEST_F(BinarySerializationTests, CorruptDisabledBitsRefused)
 
         Astra::ComponentMask mask;
         mask.Set(hierId);
-        for (size_t i = 0; i < Astra::ComponentMask::WORD_COUNT; ++i)
-        {
-            writer(mask.Data()[i]);
-        }
+        Astra::TestSupport::WriteArchetypeMaskField(writer, mask);
 
         writer(static_cast<uint64_t>(chunkEntityCount));   // archetype entityCount
         writer(entitiesPerChunk);

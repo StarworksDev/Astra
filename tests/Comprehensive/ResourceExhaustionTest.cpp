@@ -8,6 +8,7 @@
 #include "Astra/Component/ComponentRegistry.hpp"
 #include "Astra/Core/TypeID.hpp"
 #include "../TestComponents.hpp"
+#include "../Support/RawDescriptors.hpp"
 
 using namespace Astra;
 using namespace Astra::Test;
@@ -32,44 +33,36 @@ protected:
     }
 };
 
-// Test maximum component types registration
+// There is no component-type ceiling: hundreds of types past the hot threshold register,
+// and an entity stores, reads and drops one of them like any other component.
 TEST_F(ResourceExhaustionTest, MaxComponentTypes)
 {
+    using Astra::TestSupport::RawDescriptor;
+    constexpr ComponentID kFirst = 1000;
+    constexpr ComponentID kLast = 1299;
     auto componentRegistry = std::make_shared<ComponentRegistry>();
     Registry testRegistry(componentRegistry);
-    
-    // We can register up to MAX_COMPONENTS (64 by default)
-    size_t registeredCount = 0;
-    
-    // Register components up to the limit
-    for (size_t i = 0; i < MAX_COMPONENTS; ++i)
-    {
-        // Use different struct sizes to simulate real components
-        switch (i % 4)
-        {
-            case 0:
-                componentRegistry->RegisterComponent<Position>();
-                break;
-            case 1:
-                componentRegistry->RegisterComponent<Velocity>();
-                break;
-            case 2:
-                componentRegistry->RegisterComponent<Health>();
-                break;
-            case 3:
-                componentRegistry->RegisterComponent<Transform>();
-                break;
-        }
-        registeredCount++;
-        
-        // Only register unique components once
-        if (registeredCount >= 8) break; // We only have 8 unique test components
-    }
-    
-    // Verify we can create entities with registered components
-    Entity entity = testRegistry.CreateEntityWith(Position{1, 2, 3});
-    EXPECT_TRUE(entity.IsValid());
-    EXPECT_NE(testRegistry.GetComponent<Position>(entity), nullptr);
+    const size_t before = componentRegistry->Size();
+
+    EXPECT_EQ(Astra::TestSupport::InstallRawRange(*componentRegistry, kFirst, kLast), 300u);
+    EXPECT_EQ(componentRegistry->Size(), before + 300u);
+    EXPECT_NE(componentRegistry->GetComponentDescriptor(kFirst), nullptr);
+    ASSERT_NE(componentRegistry->GetComponentDescriptor(kLast), nullptr);
+
+    const Entity e = testRegistry.CreateEntity();
+    const Position pos{1, 2, 3};
+    ASSERT_TRUE(testRegistry.AddComponentByID(e, kLast, &pos, sizeof(Position)));
+
+    const auto* stored = static_cast<const Position*>(testRegistry.GetComponentByHash(e, RawDescriptor(kLast).hash));
+    ASSERT_NE(stored, nullptr);
+    EXPECT_EQ(*stored, pos);
+    const EntityRecord* record = testRegistry.GetArchetypeManager()->GetEntityRecord(e);
+    ASSERT_NE(record, nullptr);
+    EXPECT_GE(record->archetype->GetColumnMeta().ColumnOf(kLast), 0);
+    EXPECT_TRUE(record->archetype->GetMask().HasCold());
+
+    EXPECT_TRUE(testRegistry.RemoveComponentByID(e, kLast));
+    EXPECT_FALSE(testRegistry.HasComponentByHash(e, RawDescriptor(kLast).hash));
 }
 
 // Test entity ID space exhaustion and wraparound
@@ -142,14 +135,7 @@ TEST_F(ResourceExhaustionTest, ArchetypeChunkPoolExhaustion)
     // Chunks now consume shared per-archetype column metadata instead of a
     // descriptors vector. Build it from `descriptors` (must outlive the chunks;
     // its column descriptor pointers reference `descriptors`).
-    ArchetypeColumnMeta meta;
-    for (const auto& d : descriptors)
-    {
-        if (d.size == 0) continue;
-        const uint16_t col = meta.columnCount++;
-        meta.columns[col] = { d.id, static_cast<uint32_t>(d.size), &d };
-        meta.idToColumn[d.id] = static_cast<int16_t>(col);
-    }
+    ArchetypeColumnMeta meta = ArchetypeColumnMeta::FromDescriptors(descriptors);
 
     std::vector<std::unique_ptr<ArchetypeChunk, ArchetypeChunkPool::ChunkDeleter>> allocations;
     

@@ -7,7 +7,7 @@
 # Usage: .\scripts\vendor.ps1 -Consumer <path-to-consumer-repo-root>
 param([Parameter(Mandatory = $true)][string]$Consumer)
 $ErrorActionPreference = "Stop"
-$src = "D:\dev\starworks\Mosaic"
+$src = Split-Path -Parent $PSScriptRoot
 $dst = "$Consumer\ThirdParty\Mosaic"
 
 robocopy $src $dst /MIR /NFL /NDL /NJH `

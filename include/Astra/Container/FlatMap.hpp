@@ -664,19 +664,22 @@ namespace Astra
             std::swap(m_groupAlloc, other.m_groupAlloc);
         }
         
-        // TryGet methods for consistency with other containers
+        // The mapped value of `key`, or nullptr. Reads the slot FindImpl returns directly:
+        // no iterator is built, so the lookup does no empty-slot skipping.
         template<typename K>
         ASTRA_NODISCARD MappedType* TryGet(const K& key) noexcept
         {
-            auto it = Find(key);
-            return it != end() ? &it->second : nullptr;
+            std::uint8_t h2;
+            const SizeType idx = FindImpl(key, h2);
+            return idx < m_capacity ? &m_slots[idx].GetValue()->second : nullptr;
         }
         
         template<typename K>
         ASTRA_NODISCARD const MappedType* TryGet(const K& key) const noexcept
         {
-            auto it = Find(key);
-            return it != end() ? &it->second : nullptr;
+            std::uint8_t h2;
+            const SizeType idx = FindImpl(key, h2);
+            return idx < m_capacity ? &m_slots[idx].GetValue()->second : nullptr;
         }
         
     private:

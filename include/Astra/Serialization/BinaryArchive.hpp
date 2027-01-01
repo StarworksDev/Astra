@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <type_traits>
@@ -106,8 +107,26 @@ namespace Astra
      *     payload is prefixed with a u64 byte length (under LZ4, the byte size
      *     of the whole WriteCompressedBlock frame, its two uint32 sizes
      *     included); the reader verifies it. v6 and older bodies are unchanged.
+     *     The archetype record carries no mask words (their number depended on
+     *     the saving build's component ceiling); v6 and older records keep them.
      */
     inline constexpr uint16_t BINARY_FORMAT_VERSION = 7;
+
+    // Mask words per archetype record in archives older than kArchetypeCountRecordVersion.
+    // Those records hold the saving build's whole component mask, so the count is that
+    // build's ceiling divided by 64: 2 for the shipped 128-id build. A consumer whose old
+    // archives came from a build with a raised ceiling defines its word count here.
+    #ifndef ASTRA_LEGACY_ARCHIVE_MASK_WORDS
+        #define ASTRA_LEGACY_ARCHIVE_MASK_WORDS 2u
+    #endif
+
+    // First format whose archetype record carries no mask words.
+    inline constexpr uint16_t kArchetypeCountRecordVersion = 7;
+    // Mask words an archetype record holds in an archive older than kArchetypeCountRecordVersion.
+    inline constexpr std::size_t kLegacyArchiveMaskWords = ASTRA_LEGACY_ARCHIVE_MASK_WORDS;
+    static_assert(kLegacyArchiveMaskWords >= 1 && kLegacyArchiveMaskWords <= 4,
+                  "ASTRA_LEGACY_ARCHIVE_MASK_WORDS must be 1..4 (ids 0..255)");
+    static_assert(kArchetypeCountRecordVersion <= BINARY_FORMAT_VERSION);
     inline constexpr char BINARY_MAGIC[6] = "ASTRA";
     
     /**

@@ -1,5 +1,5 @@
-# Runs AstraTest, AstraTestNarrow and AstraTestLegacy for one configuration -- the PowerShell twin of
-# scripts/run-tests.sh, with the same arguments:
+# Runs AstraTest, AstraTestNarrow, AstraTestLegacy and AstraTestCold for one configuration -- the
+# PowerShell twin of scripts/run-tests.sh, with the same arguments:
 #
 #   scripts/run-tests.ps1 <Debug|Release|Dist> [--rng-seed N]
 #
@@ -34,7 +34,7 @@ $suffix = if ($null -ne $seed) { "-seed$seed" } else { '' }
 
 # The default binary plus the width-variant ones (tests/Variant/*), each with
 # its own JUnit file; the exit code is non-zero if any of them fails.
-$names = @('AstraTest', 'AstraTestNarrow', 'AstraTestLegacy')
+$names = @('AstraTest', 'AstraTestNarrow', 'AstraTestLegacy', 'AstraTestCold')
 foreach ($name in $names) {
     $binary = Join-Path $root "bin/$Config-windows-x86_64/$name/$name.exe"
     if (-not (Test-Path $binary)) {

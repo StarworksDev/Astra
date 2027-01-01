@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <string_view>
 #include <type_traits>
@@ -287,11 +288,29 @@ namespace Astra
             // Not noexcept: first resolution may allocate in the context.
             ASTRA_NODISCARD static ComponentID Value()
             {
-                static const ComponentID s_id =
-                    GetTypeContext()->GetOrAssignComponentID(
-                        TypeHash<T>(), TypeNameInternal<T>(), MakeTypeIdentity<T>());
+                static const ComponentID s_id = Resolve();
                 return s_id;
             }
+
+            // The id Value() resolved, as one plain load: no test of the static's guard.
+            // INVALID_COMPONENT until the first Value() in this module, and for a type that
+            // was refused an id; a caller that reads it asks Value() then. An id never
+            // changes once assigned, so a relaxed load can only be early, never wrong.
+            ASTRA_NODISCARD static ComponentID Cached() noexcept
+            {
+                return s_cached.load(std::memory_order_relaxed);
+            }
+
+        private:
+            static ComponentID Resolve()
+            {
+                const ComponentID id = GetTypeContext()->GetOrAssignComponentID(
+                    TypeHash<T>(), TypeNameInternal<T>(), MakeTypeIdentity<T>());
+                s_cached.store(id, std::memory_order_relaxed);
+                return id;
+            }
+
+            inline static std::atomic<ComponentID> s_cached{INVALID_COMPONENT};
         };
     }
 
@@ -314,6 +333,13 @@ namespace Astra
         ASTRA_NODISCARD static ComponentID Value()
         {
             return Detail::TypeIDStorage<Type>::Value();
+        }
+
+        // Value() without its first-use check: INVALID_COMPONENT while Value() has not run in
+        // this module. For a per-entity path that falls back to Value() on that answer.
+        ASTRA_NODISCARD static ComponentID Cached() noexcept
+        {
+            return Detail::TypeIDStorage<Type>::Cached();
         }
 
         // Compile-time type name in Astra's canonical spelling: the same string on

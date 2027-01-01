@@ -71,11 +71,11 @@ TEST(EnableableTag, RegistersAndGetsABitOnlyColumn)
     const Astra::EntityRecord* rec = RecordOf(reg, e);
     ASSERT_NE(rec, nullptr);
     const Astra::ArchetypeColumnMeta& meta = rec->archetype->GetColumnMeta();
-    const int col = meta.idToColumn[tagId];
+    const int col = meta.ColumnOf(tagId);
     ASSERT_GE(col, 0);                                            // the tag HAS a column...
     EXPECT_EQ(meta.columns[col].stride, 0u);                      // ...that carries no data
     EXPECT_EQ(meta.enableableColumnCount, 1u);
-    EXPECT_EQ(meta.idToColumn[Astra::TypeID<Player>::Value()], -1);   // a non-enableable tag still has none
+    EXPECT_EQ(meta.ColumnOf(Astra::TypeID<Player>::Value()), -1);   // a non-enableable tag still has none
     EXPECT_EQ(rec->chunk->GetComponentArray<EnTag>(), nullptr);   // no data region
     EXPECT_NE(rec->chunk->GetComponentArrayByID(tagId), nullptr); // in-arena base, never dereferenced
     EXPECT_NE(rec->chunk->GetDisabledWords(col), nullptr);        // but a disabled-word region
@@ -128,7 +128,7 @@ TEST(EnableableTag, BitSurvivesSwapRemoveIncludingTheTailItself)
     for (int i : {0, 1, 3, 4, 5})
         EXPECT_TRUE(reg.IsEnabled<EnTag>(es[i])) << i;
     const Astra::EntityRecord* rec = RecordOf(reg, es[7]);
-    const int col = rec->archetype->GetColumnMeta().idToColumn[Astra::TypeID<EnTag>::Value()];
+    const int col = rec->archetype->GetColumnMeta().ColumnOf(Astra::TypeID<EnTag>::Value());
     EXPECT_EQ(rec->chunk->GetDisabledCount(col), 1u);
     ExpectBitInvariant(reg);
 }

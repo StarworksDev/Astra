@@ -204,6 +204,57 @@ static void BM_CreateEntitiesBatch(benchmark::State& state)
     state.SetItemsProcessed(state.iterations() * count);
 }
 
+// Typed creation: every CreateEntity<Ts...> builds a creation mask, hashes it and compares it in
+// the archetype map, which the empty-entity rows above never do.
+static void BM_CreateEntitiesTyped(benchmark::State& state)
+{
+    const size_t count = state.range(0);
+
+    for (auto _ : state)
+    {
+        Astra::Registry registry;
+        for (size_t i = 0; i < count; ++i)
+        {
+            benchmark::DoNotOptimize(registry.CreateEntity<Position, Velocity>());
+        }
+    }
+
+    state.SetItemsProcessed(state.iterations() * count);
+}
+
+// Archetype transitions: after the first entity, each add and each remove is one cached edge
+// lookup on the source archetype.
+static void BM_ArchetypeTransition(benchmark::State& state)
+{
+    const size_t count = state.range(0);
+
+    for (auto _ : state)
+    {
+        state.PauseTiming();
+        auto registry = std::make_unique<Astra::Registry>();
+        std::vector<Astra::Entity> entities;
+        entities.reserve(count);
+        for (size_t i = 0; i < count; ++i)
+        {
+            entities.push_back(registry->CreateEntity<Position, Velocity>());
+        }
+        state.ResumeTiming();
+
+        for (auto entity : entities)
+        {
+            registry->EmplaceComponent<Comp<0>>(entity);
+            registry->RemoveComponent<Comp<0>>(entity);
+        }
+
+        // Teardown is not a transition; keep it out of the measurement.
+        state.PauseTiming();
+        registry.reset();
+        state.ResumeTiming();
+    }
+
+    state.SetItemsProcessed(state.iterations() * count * 2);
+}
+
 // Tests adding components to existing entities one by one
 static void BM_AddComponents(benchmark::State& state)
 {
@@ -1316,6 +1367,8 @@ static void BM_SystemScheduler_CustomExecutor(benchmark::State& state)
 // Register benchmarks with common entity counts
 BENCHMARK(BM_CreateEntities)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
 BENCHMARK(BM_CreateEntitiesBatch)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
+BENCHMARK(BM_CreateEntitiesTyped)->Arg(10'000)->Arg(100'000);
+BENCHMARK(BM_ArchetypeTransition)->Arg(10'000)->Arg(100'000);
 BENCHMARK(BM_AddComponents)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
 BENCHMARK(BM_RemoveComponents)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
 

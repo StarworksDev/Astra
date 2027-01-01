@@ -3,6 +3,8 @@
 
 #include <bit>
 #include <span>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "../TestComponents.hpp"
@@ -18,8 +20,8 @@
 //
 // Carries: a structural move skips the disabled-bit, tick and sparse-presence carry
 // work when neither the archetype nor the chunk holds any such state, and must still
-// carry all three whenever one exists. Types are the shared test components only
-// (the binary sits near its ComponentID ceiling).
+// carry all three whenever one exists. AstraTestCold repeats both for cold component ids,
+// and AstraTestNarrow checks handles to a retired slot.
 
 using namespace Astra::Test;
 using Astra::Entity;
@@ -38,7 +40,7 @@ namespace
     {
         const auto* rec = reg.GetArchetypeManager()->GetEntityRecord(e);
         if (!rec || !rec->chunk) { ADD_FAILURE() << "entity not located"; return {}; }
-        const int col = rec->archetype->GetColumnMeta().idToColumn[Astra::TypeID<T>::Value()];
+        const int col = rec->archetype->GetColumnMeta().ColumnOf(Astra::TypeID<T>::Value());
         if (col < 0) { ADD_FAILURE() << "T has no storage column"; return {}; }
         const Astra::EntityTicks* ticks = rec->chunk->GetTicks(col);
         if (!ticks) { ADD_FAILURE() << "T is not change-tracked"; return {}; }
@@ -50,7 +52,7 @@ namespace
     {
         const auto* rec = reg.GetArchetypeManager()->GetEntityRecord(e);
         if (!rec || !rec->chunk) { ADD_FAILURE() << "entity not located"; return 0; }
-        const int col = rec->archetype->GetColumnMeta().idToColumn[Astra::TypeID<T>::Value()];
+        const int col = rec->archetype->GetColumnMeta().ColumnOf(Astra::TypeID<T>::Value());
         if (col < 0) { ADD_FAILURE() << "T has no storage column"; return 0; }
         return rec->chunk->GetColumnVersion(col);
     }
@@ -117,6 +119,11 @@ namespace
             // whether its slot is dead or live.
             {"version 0, dead slot", Entity(destroyed.GetID(), 0)},
             {"version 0, live slot", Entity(out.occupant.GetID(), 0)},
+            // The live id with a version that differs only above the low 8, 16 or 31 bits:
+            // a comparison narrowed to fewer bits would take these for the occupant.
+            {"version + 2^8", Entity(out.occupant.GetID(), out.occupant.GetVersion() + (1u << 8))},
+            {"version + 2^16", Entity(out.occupant.GetID(), out.occupant.GetVersion() + (1u << 16))},
+            {"version + 2^31", Entity(out.occupant.GetID(), out.occupant.GetVersion() + (1u << 31))},
         };
         return out;
     }
@@ -247,6 +254,111 @@ TEST(FastPathValidity, UniversalReadsAndAddsMissForEveryDeadHandle)
         EXPECT_FALSE(reg.EmplaceComponent<Position>(h)) << what;
     }
     EXPECT_TRUE(reg.AddComponent<Position>(dh.occupant, Position{}));   // present: a no-op answering true
+}
+
+TEST(FastPathValidity, UniversalWritesThroughADeadHandleStampNothing)
+{
+    Registry::Config cfg;
+    cfg.AddUniversal<Position>();
+    Registry reg(cfg);
+    const DeadHandles dh = MakeDeadHandles(reg, [](Registry& r) { return r.CreateEntity(); });
+    const Tick before = reg.CurrentTick();
+    AdvanceTo(reg, before + 3);
+    for (const auto& [what, h] : dh.handles)
+    {
+        EXPECT_FALSE(reg.Modified<Position>(h)) << what;
+        EXPECT_FALSE(reg.Modified(h, Astra::TypeID<Position>::Value())) << what;
+        EXPECT_FALSE(reg.SetIfNeq(h, Position{5, 5, 5})) << what;
+        EXPECT_EQ(reg.GetComponent<Position>(h), nullptr) << what;
+    }
+    EXPECT_FALSE(reg.IsChanged<Position>(dh.occupant, before));
+    EXPECT_EQ(std::as_const(reg).GetComponent<Position>(dh.occupant)->x, 0.0f);
+}
+
+TEST(FastPathValidity, ByIdAddsAndRemovesAreRefusedForEveryDeadHandle)
+{
+    Registry reg;
+    const DeadHandles dh = MakeDeadHandles(reg, [](Registry& r)
+    {
+        const Entity e = r.CreateEntityWith(Position{});
+        r.AddComponent<PosS>(e, PosS{});
+        return e;
+    });
+    reg.GetComponentRegistry()->RegisterComponent<Velocity>();
+    const Velocity v{1, 2, 3};
+    for (const auto& [what, h] : dh.handles)
+    {
+        EXPECT_FALSE(reg.AddComponentByID(h, Astra::TypeID<Velocity>::Value(), &v, sizeof(v))) << what;
+        EXPECT_FALSE(reg.RemoveComponentByID(h, Astra::TypeID<Position>::Value())) << what;
+        EXPECT_FALSE(reg.RemoveComponentByID(h, Astra::TypeID<PosS>::Value())) << what;
+    }
+    EXPECT_FALSE(reg.HasComponent<Velocity>(dh.occupant));
+    EXPECT_TRUE(reg.HasComponent<Position>(dh.occupant));
+    EXPECT_TRUE(reg.HasComponent<PosS>(dh.occupant));
+}
+
+// An id inside the table's range whose page was released again.
+TEST(FastPathValidity, HandlesIntoAReleasedPageMiss)
+{
+    constexpr size_t kPage = Astra::EntityTable::Config::DEFAULT_ENTITIES_PER_SEGMENT;
+    Registry reg;
+    const Entity keep = reg.CreateEntityWith(Position{1, 2, 3});
+    std::vector<Entity> es(kPage * 5);
+    ASSERT_EQ(reg.CreateEntities<Position>(es.size(), es), es.size());
+    const Entity keepLast = reg.CreateEntityWith(Position{4, 5, 6});   // keeps the last page, and so the range
+    reg.DestroyEntities(es);
+
+    size_t released = 0;
+    for (size_t i = 0; i < es.size(); i += kPage / 2)
+    {
+        const Entity h = es[i];
+        released += reg.GetEntityManager().GetRecordTable().GetRecord(h.GetID()) == nullptr;
+        EXPECT_EQ(std::as_const(reg).GetComponent<Position>(h), nullptr);
+        EXPECT_EQ(reg.GetComponent<Position>(h), nullptr);
+        EXPECT_FALSE(reg.HasComponent<Position>(h));
+        EXPECT_FALSE(reg.AddComponent<Velocity>(h, Velocity{}));
+        EXPECT_FALSE(reg.EmplaceComponent<Velocity>(h));
+        EXPECT_FALSE(reg.Modified<Position>(h));
+        EXPECT_FALSE(reg.SetIfNeq(h, Position{}));
+    }
+    EXPECT_GT(released, 0u) << "no page was released, so the null-page case was not reached";
+    EXPECT_EQ(reg.GetComponent<Position>(keep)->x, 1.0f);
+    EXPECT_EQ(reg.GetComponent<Position>(keepLast)->x, 4.0f);
+}
+
+// Version 0 is refused for its own sake, not because a dead slot happens to have no
+// location: an entity destroyed through the entity manager alone leaves one behind.
+TEST(FastPathValidity, VersionZeroIsRefusedEvenWhenTheDeadSlotStillHasALocation)
+{
+    Registry reg;
+    const Entity e = reg.CreateEntityWith(Position{1, 2, 3});
+    ASSERT_TRUE(reg.GetEntityManager().Destroy(e));
+    const Entity zero(e.GetID(), 0);
+    ASSERT_NE(reg.GetEntityManager().GetRecordTable().GetRecord(e.GetID())->archetype, nullptr);
+
+    EXPECT_EQ(std::as_const(reg).GetComponent<Position>(zero), nullptr);
+    EXPECT_EQ(reg.GetComponent<Position>(zero), nullptr);
+    EXPECT_FALSE(reg.HasComponent<Position>(zero));
+    EXPECT_FALSE(reg.Modified<Position>(zero));
+    EXPECT_FALSE(reg.Modified(zero, Astra::TypeID<Position>::Value()));
+    EXPECT_FALSE(reg.SetIfNeq(zero, Position{9, 9, 9}));
+    EXPECT_FALSE(reg.AddComponent<Velocity>(zero, Velocity{}));
+    EXPECT_FALSE(reg.EmplaceComponent<Velocity>(zero));
+}
+
+// A live entity the registry has not placed yet (made through the entity manager) holds
+// nothing, and an add to it changes nothing.
+TEST(FastPathValidity, ALiveEntityWithoutALocationHoldsNothing)
+{
+    Registry reg;
+    const Entity e = reg.GetEntityManager().Create();
+    ASSERT_TRUE(reg.IsValid(e));
+    reg.AddComponent<Position>(e, Position{});
+    reg.EmplaceComponent<Position>(e);
+    EXPECT_EQ(std::as_const(reg).GetComponent<Position>(e), nullptr);
+    EXPECT_EQ(reg.GetComponent<Position>(e), nullptr);
+    EXPECT_FALSE(reg.HasComponent<Position>(e));
+    EXPECT_FALSE(reg.Modified<Position>(e));
 }
 
 // ---------------------------------------------------------------------------
