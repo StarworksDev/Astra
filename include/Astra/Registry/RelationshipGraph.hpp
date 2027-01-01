@@ -475,8 +475,7 @@ namespace Astra
         {
             // Write parent-child relationships
             // Write parent count
-            uint32_t parentCount = static_cast<uint32_t>(m_parents.Size());
-            writer(parentCount);
+            writer.WriteCount32(m_parents.Size());
             
             // Write each parent-child pair
             for (const auto& [child, parent] : m_parents)
@@ -487,14 +486,12 @@ namespace Astra
             
             // Write children mappings
             // Note: We can reconstruct this from parents, but storing it is faster
-            uint32_t parentWithChildrenCount = static_cast<uint32_t>(m_children.Size());
-            writer(parentWithChildrenCount);
+            writer.WriteCount32(m_children.Size());
             
             for (const auto& [parent, children] : m_children)
             {
                 writer(parent.GetValue());
-                uint32_t childCount = static_cast<uint32_t>(children.size());
-                writer(childCount);
+                writer.WriteCount32(children.size());
                 
                 for (Entity child : children)
                 {
@@ -503,14 +500,12 @@ namespace Astra
             }
             
             // Write link relationships
-            uint32_t linkedEntityCount = static_cast<uint32_t>(m_links.Size());
-            writer(linkedEntityCount);
+            writer.WriteCount32(m_links.Size());
             
             for (const auto& [entity, links] : m_links)
             {
                 writer(entity.GetValue());
-                uint32_t linkCount = static_cast<uint32_t>(links.size());
-                writer(linkCount);
+                writer.WriteCount32(links.size());
                 
                 for (Entity linked : links)
                 {
@@ -534,8 +529,8 @@ namespace Astra
 
             // Bound parentCount against the remaining buffer via the reader's
             // width-agnostic count-bound helper (parentCount is a uint32_t on
-            // disk; Serialize above writes it via writer(static_cast<uint32_t>(
-            // m_parents.Size()))). Each parent-child pair's fixed on-disk
+            // disk; Serialize above writes it via writer.WriteCount32(
+            // m_parents.Size()), which refuses a count above UINT32_MAX). Each parent-child pair's fixed on-disk
             // footprint is child.GetValue() + parent.GetValue(), both
             // Entity::StorageType, written unconditionally per pair below.
             constexpr uint64_t kMinBytesPerParentRecord = sizeof(Entity::StorageType) * 2;
@@ -573,7 +568,7 @@ namespace Astra
 
             // Bound parentWithChildrenCount against the remaining buffer using the
             // same helper; it is a uint32_t on disk (Serialize writes
-            // static_cast<uint32_t>(m_children.Size())). Each entry's guaranteed
+            // writer.WriteCount32(m_children.Size())). Each entry's guaranteed
             // fixed prefix is parent.GetValue() (Entity::StorageType) + childCount
             // (uint32_t); the children themselves are variable-length (including
             // possibly zero).
@@ -600,7 +595,7 @@ namespace Astra
 
                 // Bound childCount against the remaining buffer using the same
                 // helper; it is a uint32_t on disk (Serialize writes
-                // static_cast<uint32_t>(children.size())). Each child's fixed
+                // writer.WriteCount32(children.size())). Each child's fixed
                 // on-disk footprint is child.GetValue() (Entity::StorageType),
                 // written unconditionally per child in the loop below.
                 constexpr uint64_t kMinBytesPerChild = sizeof(Entity::StorageType);
@@ -638,7 +633,7 @@ namespace Astra
 
             // Bound linkedEntityCount against the remaining buffer using the same
             // helper; it is a uint32_t on disk (Serialize writes
-            // static_cast<uint32_t>(m_links.Size())). Each entry's guaranteed
+            // writer.WriteCount32(m_links.Size())). Each entry's guaranteed
             // fixed prefix is entity.GetValue() (Entity::StorageType) + linkCount
             // (uint32_t); the links themselves are variable-length (including
             // possibly zero).
@@ -665,7 +660,7 @@ namespace Astra
 
                 // Bound linkCount against the remaining buffer using the same
                 // helper; it is a uint32_t on disk (Serialize writes
-                // static_cast<uint32_t>(links.size())). Each link's fixed
+                // writer.WriteCount32(links.size())). Each link's fixed
                 // on-disk footprint is linked.GetValue() (Entity::StorageType),
                 // written unconditionally per link in the loop below.
                 constexpr uint64_t kMinBytesPerLink = sizeof(Entity::StorageType);

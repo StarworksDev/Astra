@@ -289,8 +289,7 @@ TEST_F(RegistryTest, SerializationErrorHandling)
 // restored table has both recycled versions and holes), then asserts BOTH
 // liveness (IsValid) and location (a component value read through the
 // restored archetype) are correct after load. Uses the existing
-// Astra::Test::Position/Velocity types (near the TypeID ceiling -- no new
-// component types).
+// Astra::Test::Position/Velocity types (no new component types).
 TEST(RegistrySerialization, UnifiedRecordRoundTripPreservesLivenessAndLocation)
 {
     using namespace Astra::Test;
@@ -353,10 +352,8 @@ namespace
     //      impossible to store. Name's footprint is a std::string handle (~32 B); its
     //      SERIALIZED column -- the bytes SerializeColumn emits, exactly what compression
     //      wraps -- is the full string contents, which we make ~5 MB.
-    //   2. The test binary sits at the 128-component-type ceiling, so the component must
-    //      be one ALREADY registered elsewhere in the suite (using a type no other test
-    //      touches would consume a fresh global TypeID and overflow a later test's
-    //      ComponentMask). Astra::Test::Name is used across many suites -> zero new IDs.
+    //   2. Reusing a shared test type keeps the binary small; Astra::Test::Name is used
+    //      across many suites.
     constexpr size_t kBigChars = 5'000'000;   // ~5 MB serialized column ( > 4 MB )
 
     // Deterministic, LZ4-friendly fill: repeats every 26 chars, so compression
@@ -446,9 +443,8 @@ TEST(RegistrySerialization, LZ4_CompressesAndRoundTripsLargeColumn)
 // ================= Acceptance + edge-case tests (Task 4, spec section 6) =================
 //
 // All four tests below reuse existing shared component types from
-// tests/TestComponents.hpp (Position, Name, Player, Hierarchy) -- the suite
-// sits near the 128-component-type ceiling, so no new types are declared
-// here. Entity identity (index+version) is preserved across a Save()/Load()
+// tests/TestComponents.hpp (Position, Name, Player, Hierarchy), so no new
+// types are declared here. Entity identity (index+version) is preserved across a Save()/Load()
 // round trip in this codebase (see UnifiedRecordRoundTripPreservesLivenessAndLocation
 // and BinarySerializationTests.cpp's EnabledBitsRoundTrip above/elsewhere), so
 // these tests index back into the loaded registry with the original Entity

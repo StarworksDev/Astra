@@ -225,7 +225,7 @@ namespace Astra
             ASTRA_FORCEINLINE void StampYields(const ArchetypeColumnMeta& cm, ArchetypeChunk* chunk, std::index_sequence<Is...>) noexcept
             {
                 ((Detail::IsMutableYield<Components>
-                    ? StampColumnIfPresent(chunk, cm.idToColumn[YieldId<Is>()])
+                    ? StampColumnIfPresent(chunk, cm.ColumnOf(YieldId<Is>()))
                     : void()), ...);
             }
 

@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - **Branch:** `feat/change-detection` off dev @ `4ac19ff`. Local only, NEVER push. Finish = opus whole-branch review (chunk layout + scheduler + iteration) -> fix wave -> authoritative 3-config -> **confirm with user** -> FF-merge to dev, delete branch. Sanitizer lane runs on the next push (not in this movement).
-- **Build (PowerShell):** `& "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" Astra.sln -p:Configuration=<CFG> -p:Platform=x64 -m` with `<CFG>` in {Debug, Release, Dist}. Tests: `.\bin\<CFG>-windows-x86_64\AstraTest\AstraTest.exe`. `-t:AstraTest` does NOT work (solution folders) -- build the whole solution. Adding a `.cpp` under `tests/` REQUIRES `D:\dev\_shared\tools\premake5 vs2022` first (files are globbed at generation time). Stale PDB lock -> `taskkill /F /IM mspdbsrv.exe`. IDE clang diagnostics are false positives; judge only by MSBuild. `CompressionTest.PerformanceBenchmark` is a known load flake.
+- **Build (PowerShell):** `& "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" Astra.sln -p:Configuration=<CFG> -p:Platform=x64 -m` with `<CFG>` in {Debug, Release, Dist}. Tests: `.\bin\<CFG>-windows-x86_64\AstraTest\AstraTest.exe`. `-t:AstraTest` does NOT work (solution folders) -- build the whole solution. Adding a `.cpp` under `tests/` REQUIRES `premake5 vs2022` first (files are globbed at generation time). Stale PDB lock -> `taskkill /F /IM mspdbsrv.exe`. IDE clang diagnostics are false positives; judge only by MSBuild. `CompressionTest.PerformanceBenchmark` is a known load flake.
 - **Baseline test counts** (dev @ `fa0900a`, last recorded): **Debug 881 / Release 878 / Dist 878** -- re-verify on the branch base before Task 1 and record the real numbers in the ledger. Deltas govern over absolutes.
 - **Archive format is UNCHANGED (stays v5).** No tick or version is written to disk. Any task that touches `Archetype::Serialize`/`SerializeColumn`/`DeserializeColumn` bytes is out of scope.
 - **Zero cost when unused (spec §2.7), structurally:** no per-entity tick storage unless `IsChangeTrackedV<T>`; a view that names no `Changed`/`Added` instantiates no filter code (`if constexpr` gate, exactly like `HasEnabledFilter`); a view whose every yielded component is `const` stamps nothing (compile-time empty column list); the coarse stamp on a non-const view is one plain store per mutable column per visited chunk.
@@ -128,7 +128,7 @@ TEST(ChangeDetectionTick, EntityTicksIsTwoTicksTightlyPacked)
 }
 ```
 
-- [ ] **Step 3: Regenerate the solution and confirm the test fails to compile.** Run `D:\dev\_shared\tools\premake5 vs2022`, then build Debug. Expected: errors naming `Astra::Tick` / `CurrentTick`.
+- [ ] **Step 3: Regenerate the solution and confirm the test fails to compile.** Run `premake5 vs2022`, then build Debug. Expected: errors naming `Astra::Tick` / `CurrentTick`.
 
 - [ ] **Step 4: Create `include/Astra/Core/Tick.hpp`:**
 

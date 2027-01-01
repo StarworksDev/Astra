@@ -37,10 +37,7 @@ TEST_F(EntityTest, ConstructionWithIDAndVersion)
 // Test construction with raw value
 TEST_F(EntityTest, ConstructionWithRawValue)
 {
-    // For 32-bit entity with 8-bit version:
-    // Version 5 << 24 = 0x05000000
-    // ID 100 = 0x64
-    // Combined = 0x05000064
+    // Version 5 << VERSION_SHIFT, ID 100 = 0x64 (trait-derived: layout-independent)
     Astra::Entity::StorageType rawValue = (static_cast<Astra::Entity::StorageType>(5) << Astra::Entity::VERSION_SHIFT) | 100;
     Astra::Entity entity(rawValue);
     
@@ -76,8 +73,8 @@ TEST_F(EntityTest, IDAndVersionExtraction)
         {0, 1},
         {12345, 42},
         {Astra::Entity::ID_MASK, 0},  // Max ID
-        {0, 255},  // Max version for 8-bit
-        {Astra::Entity::ID_MASK, 255}  // Max both
+        {0, Astra::Entity::VERSION_MASK},  // Max version
+        {Astra::Entity::ID_MASK, Astra::Entity::VERSION_MASK}  // Max both
     };
     
     for (const auto& tc : cases)
@@ -473,4 +470,17 @@ TEST(EntityRecord, DefaultIsDeadAndUnlocated)
     Astra::EntityRecord r;
     EXPECT_EQ(r.version, 0u);            // dead by default
     EXPECT_EQ(r.archetype, nullptr);    // unlocated by default
+}
+// The default handle layout (lane step 1): 64 total bits, 32 version bits.
+TEST_F(EntityTest, DefaultIs64x32)
+{
+    EXPECT_EQ(sizeof(Astra::Entity), 8u);
+    EXPECT_EQ(Astra::Entity::ID_MASK, 0xFFFF'FFFFull);
+    EXPECT_EQ(Astra::Entity::MAX_SAFE_ID, 0xFFFF'FFFEull);
+}
+
+TEST_F(EntityTest, NextVersionSaturatesAtMask)
+{
+    EXPECT_EQ(Astra::Detail::NextEntityVersion<uint32_t>(0xFFFF'FFFFu, 0xFFFF'FFFFu, 0), 0u);
+    EXPECT_EQ(Astra::Detail::NextEntityVersion<uint32_t>(0xFFFF'FFFEu, 0xFFFF'FFFFu, 0), 0xFFFF'FFFFu);
 }

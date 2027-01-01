@@ -67,6 +67,38 @@ namespace
         }
     }
 
+    // A 4-word bitmap compares in two 128-bit lanes: a difference confined to either
+    // lane, or to both, must be seen by HasAll and operator==.
+    TEST(BitmapFuzz, HasAllAndEqualityAt256)
+    {
+        std::mt19937_64 rng(0x256256);
+        for (int trial = 0; trial < 4000; ++trial)
+        {
+            Astra::Bitmap<256> a, mask;
+            std::bitset<256> ra, rmask;
+            const int setCount = 1 + int(rng() % 40);
+            for (int i = 0; i < setCount; ++i)
+            {
+                size_t x = rng() % 256; a.Set(x);    ra.set(x);
+                size_t y = rng() % 256; mask.Set(y); rmask.set(y);
+            }
+            ASSERT_EQ(a.HasAll(mask), (ra & rmask) == rmask) << "trial=" << trial;
+            ASSERT_EQ(a == mask, ra == rmask) << "trial=" << trial;
+
+            // A copy that differs in one bit, in any of the four words.
+            Astra::Bitmap<256> b = a;
+            std::bitset<256> rb = ra;
+            const size_t flip = rng() % 256;
+            if (rb.test(flip)) { b.Reset(flip); rb.reset(flip); }
+            else               { b.Set(flip);   rb.set(flip); }
+            ASSERT_FALSE(a == b) << "trial=" << trial << " flip=" << flip;
+            ASSERT_EQ(a.HasAll(b), (ra & rb) == rb) << "trial=" << trial << " flip=" << flip;
+            ASSERT_EQ(b.HasAll(a), (rb & ra) == ra) << "trial=" << trial << " flip=" << flip;
+            ASSERT_TRUE(a.HasAll(a));
+            ASSERT_TRUE(a == a);
+        }
+    }
+
     TEST(BitmapFuzz, OutOfBoundsIsNoop)
     {
         // Task 11: Set/Reset now assert loudly on out-of-range indices in Debug

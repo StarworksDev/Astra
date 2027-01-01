@@ -49,7 +49,61 @@ namespace Astra
         ((mask.Set(TypeID<Components>::Value())), ...);
         return mask;
     }
-    
+
+    namespace Detail
+    {
+        template<typename... Ids>
+        ASTRA_NODISCARD ASTRA_FORCEINLINE bool SetHotBits(ComponentMask::HotBits& hot, Ids... ids) noexcept
+        {
+            // The threshold is a power of two, so every id is below it exactly when their
+            // OR is: one compare for the whole pack.
+            static_assert(std::has_single_bit(static_cast<unsigned>(kHotComponentThreshold)),
+                          "SetHotBits tests the pack with one OR: kHotComponentThreshold must be a power of two");
+            if ((0u | ... | static_cast<unsigned>(ids)) >= kHotComponentThreshold) ASTRA_UNLIKELY
+                return false;
+            [[maybe_unused]] ComponentMask::Word* words = hot.Data();
+            ((words[ids / ComponentMask::BITS_PER_WORD] |= ComponentMask::Word(1) << (ids % ComponentMask::BITS_PER_WORD)), ...);
+            return true;
+        }
+    }
+
+    // The pack's ids as a hot bitmap, the archetype map's probe key for a pack with no
+    // cold id. `hot` must start empty. Returns false, leaving `hot` empty, when some id is
+    // cold: only a full ComponentMask names that pack.
+    template<Component... Components>
+    ASTRA_NODISCARD ASTRA_FORCEINLINE bool MakeHotBits(ComponentMask::HotBits& hot) noexcept
+    {
+        return Detail::SetHotBits(hot, TypeID<Components>::Value()...);
+    }
+
+    namespace Detail
+    {
+        // Word `w` of `mask` as an archetype record older than kArchetypeCountRecordVersion
+        // stores it: bit i of word w is component id 64 * w + i. The hot bitmap holds the
+        // first ComponentMask::HOT_WORDS words and the spill the ones after; words past
+        // both are 0.
+        ASTRA_NODISCARD inline uint64_t LegacyMaskWord(const ComponentMask& mask, std::size_t w) noexcept
+        {
+            if (w < ComponentMask::HOT_WORDS)
+                return mask.hot.Data()[w];
+            const std::size_t s = w - ComponentMask::HOT_WORDS;
+            return s < mask.spill.size() ? mask.spill[s] : 0;
+        }
+
+        // True when every id in `mask` fits in the kLegacyArchiveMaskWords words a legacy
+        // archetype record holds.
+        ASTRA_NODISCARD inline bool MaskFitsLegacyWords(const ComponentMask& mask) noexcept
+        {
+            const std::size_t words = ComponentMask::HOT_WORDS + mask.spill.size();
+            for (std::size_t w = kLegacyArchiveMaskWords; w < words; ++w)
+            {
+                if (LegacyMaskWord(mask, w) != 0)
+                    return false;
+            }
+            return true;
+        }
+    }
+
     class Archetype
     {
     public:
@@ -70,44 +124,7 @@ namespace Astra
         // after m_componentDescriptors is set.
         void BuildColumnMeta()
         {
-            m_columnMeta = ArchetypeColumnMeta{};   // resets idToColumn to -1, columnCount/isComplex to 0/false
-            for (const ComponentDescriptor& desc : m_componentDescriptors)
-            {
-                // A non-enableable tag has no column (idToColumn stays -1). An ENABLEABLE tag
-                // gets a BIT-ONLY column (spec 2026-10-01 s3.2): stride 0, no data region, a
-                // disabled-word region like any enableable column -- so SetEnabledByID, every
-                // view filter and every bit carry work unchanged through idToColumn.
-                if (desc.size == 0 && !desc.isEnableable) continue;
-                const uint16_t col = m_columnMeta.columnCount++;
-                m_columnMeta.columns[col] = { desc.id, static_cast<uint32_t>(desc.size), &desc };
-                if (!desc.is_trivially_copyable) m_columnMeta.isComplex = true;
-            }
-            // Guarantee ascending-by-id column order (merge-join requirement in W3). If
-            // m_componentDescriptors is already id-ascending this is a no-op; sort defensively.
-            std::sort(m_columnMeta.columns, m_columnMeta.columns + m_columnMeta.columnCount,
-                      [](const ArchetypeColumnMeta::ColumnDesc& a, const ArchetypeColumnMeta::ColumnDesc& b)
-                      { return a.id < b.id; });
-            for (uint16_t c = 0; c < m_columnMeta.columnCount; ++c)
-                m_columnMeta.idToColumn[m_columnMeta.columns[c].id] = static_cast<int16_t>(c);
-
-            // Record which columns opted into ASTRA_ENABLEABLE, in final (post-sort)
-            // ordinal order. enableableColumnCount == 0 is the zero-cost early-out the
-            // chunk carve + every preservation site takes for non-enableable archetypes.
-            m_columnMeta.enableableColumnCount = 0;
-            for (uint16_t c = 0; c < m_columnMeta.columnCount; ++c)
-            {
-                if (m_columnMeta.columns[c].descriptor->isEnableable)
-                    m_columnMeta.enableableColumns[m_columnMeta.enableableColumnCount++] = c;
-            }
-
-            // Same for AstraChangeTracked columns (Task 6): final ordinal order, so the
-            // chunk carve and every tick init/copy site share one early-out.
-            m_columnMeta.trackedColumnCount = 0;
-            for (uint16_t c = 0; c < m_columnMeta.columnCount; ++c)
-            {
-                if (m_columnMeta.columns[c].descriptor->isChangeTracked)
-                    m_columnMeta.trackedColumns[m_columnMeta.trackedColumnCount++] = c;
-            }
+            m_columnMeta = ArchetypeColumnMeta::FromDescriptors(m_componentDescriptors);
         }
 
         // Exact (non-pow2) capacity for a chunk of chunkBytes, under the same
@@ -533,8 +550,7 @@ namespace Astra
             // so this is normally empty -- computed ONCE (not per entity) and kept as a
             // defensive guard so a column the tuple misses is still default-constructed
             // rather than left as raw (zeroed) bytes.
-            uint16_t uncovered[MAX_COMPONENTS];
-            uint16_t uncoveredCount = 0;
+            SmallVector<uint16_t, 16> uncovered;
             [&]<std::size_t... Is>(std::index_sequence<Is...>)
             {
                 for (uint16_t c = 0; c < cm.columnCount; ++c)
@@ -542,14 +558,14 @@ namespace Astra
                     const ComponentID id = cm.columns[c].id;
                     const bool covered = ((TypeID<std::decay_t<std::tuple_element_t<Is, TupleType>>>::Value() == id) || ...);
                     if (!covered) ASTRA_UNLIKELY
-                        uncovered[uncoveredCount++] = c;
+                        uncovered.push_back(c);
                 }
             }(std::make_index_sequence<tupleSize>{});
 
             // Chunk-run loop: claim a contiguous run of slots in the current non-full
             // chunk, hoist that chunk's typed column bases ONCE for the run, then
             // move-construct each entity's components directly through those typed
-            // pointers (no idToColumn resolution, no per-element fn-ptr indirection).
+            // pointers (no ColumnOf resolution, no per-element fn-ptr indirection).
             size_t produced = 0;
             while (produced < count)
             {
@@ -611,9 +627,8 @@ namespace Astra
                     }(std::make_index_sequence<tupleSize>{});
 
                     // Defensive: default-construct any column the tuple did not cover.
-                    for (uint16_t u = 0; u < uncoveredCount; ++u)
+                    for (const uint16_t c : uncovered)
                     {
-                        const uint16_t c = uncovered[u];
                         cm.columns[c].descriptor->DefaultConstruct(chunk->GetColumnPointer(c, slot));
                     }
 
@@ -768,23 +783,26 @@ namespace Astra
             // optimization: memcpy of a move-only / non-trivially-relocatable component (e.g. one
             // owning a unique_ptr, or with lifetime-counting invariants) would skip its move ctor
             // and corrupt it. It must NOT be widened to a blanket memcpy.
+            // Both column tables are read once: element stores in the loop may alias them.
+            const ArchetypeColumnMeta::ColumnDesc* const dcols = dm.columns.data();
+            const ArchetypeColumnMeta::ColumnDesc* const scols = sm.columns.data();
             uint16_t a = 0, b = 0;
             while (a < dm.columnCount)
             {
-                const ComponentID dId = dm.columns[a].id;
+                const ComponentID dId = dcols[a].id;
                 // dstEntityIndex is < the dst chunk's count here: AllocateEntitySlot (invoked by
                 // MoveEntityInternal before this runs) already bumped the destination slot's
                 // count, so the count-asserting GetColumnPointer is safe on the destination.
                 void* dstPtr = dstChunk->GetColumnPointer(a, dstEntityIndex);
 
                 // Advance src past any ids strictly less than dId (src-only columns: dropped).
-                while (b < sm.columnCount && sm.columns[b].id < dId) ++b;
+                while (b < sm.columnCount && scols[b].id < dId) ++b;
 
-                if (b < sm.columnCount && sm.columns[b].id == dId) ASTRA_LIKELY   // matched: move src -> dst
+                if (b < sm.columnCount && scols[b].id == dId) ASTRA_LIKELY   // matched: move src -> dst
                 {
                     void* srcPtr = srcChunk->GetColumnPointer(b, srcEntityIndex);
-                    const ComponentDescriptor& desc = *dm.columns[a].descriptor;
-                    if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dm.columns[a].stride);
+                    const ComponentDescriptor& desc = *dcols[a].descriptor;
+                    if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dcols[a].stride);
                     else                            desc.MoveConstruct(dstPtr, srcPtr);
                     // Disabled-bit carry (Task 2): shared enableable column keeps its
                     // state. dst slot is freshly allocated (born enabled); the src bit
@@ -801,7 +819,7 @@ namespace Astra
                 }
                 else ASTRA_UNLIKELY                                              // dst-only: default-construct
                 {
-                    dm.columns[a].descriptor->DefaultConstruct(dstPtr);
+                    dcols[a].descriptor->DefaultConstruct(dstPtr);
                 }
                 ++a;
             }
@@ -933,10 +951,22 @@ namespace Astra
         
         void Serialize(BinaryWriter& writer) const
         {
-            // Write archetype metadata - serialize the bitmap's words
-            for (size_t i = 0; i < ComponentMask::WORD_COUNT; ++i)
+            // Records older than kArchetypeCountRecordVersion start with the component
+            // mask, in the fixed word count those archives were written with. A mask with
+            // an id past those words cannot be written there: refuse the save rather than
+            // drop the id. Newer records carry no mask; the reader rebuilds it from the
+            // descriptors.
+            if (writer.GetVersion() < kArchetypeCountRecordVersion)
             {
-                writer(m_mask.Data()[i]);
+                if (!Detail::MaskFitsLegacyWords(m_mask)) ASTRA_UNLIKELY
+                {
+                    writer.SetError(SerializationError::SizeMismatch);
+                    return;
+                }
+                for (size_t w = 0; w < kLegacyArchiveMaskWords; ++w)
+                {
+                    writer(Detail::LegacyMaskWord(m_mask, w));
+                }
             }
             writer(static_cast<uint64_t>(m_entityCount));
 
@@ -955,10 +985,10 @@ namespace Astra
             }
             writer(maxChunkEntityCount);
 
-            writer(static_cast<uint32_t>(m_chunks.size()));
+            writer.WriteCount32(m_chunks.size());
 
             // Write component descriptors
-            writer(static_cast<uint32_t>(m_componentDescriptors.size()));
+            writer.WriteCount32(m_componentDescriptors.size());
             for (const auto& desc : m_componentDescriptors)
             {
                 writer(desc.hash);  // Write stable hash instead of runtime ID
@@ -983,7 +1013,7 @@ namespace Astra
                 
                 // Write chunk metadata
                 size_t chunkEntityCount = chunk->GetCount();
-                writer(static_cast<uint32_t>(chunkEntityCount));
+                writer.WriteCount32(chunkEntityCount);
                 
                 // Write entities array
                 const auto& entities = chunk->GetEntities();
@@ -998,8 +1028,13 @@ namespace Astra
                 // column and writes nothing -- byte-identical to the earlier format.
                 for (const auto& desc : m_componentDescriptors)
                 {
-                    if (m_columnMeta.idToColumn[desc.id] < 0) continue;
+                    if (m_columnMeta.ColumnOf(desc.id) < 0) continue;
 
+                    // Format v7: every column payload is prefixed with a u64 byte
+                    // length (the whole WriteCompressedBlock frame in LZ4 mode) so a
+                    // reader can verify it, and later skip an unknown column. A writer
+                    // stamped below v7 (a synthesized legacy archive) keeps the old body.
+                    const bool framed = writer.GetVersion() >= 7;
                     if (writer.GetCompressionMode() == CompressionMode::LZ4)
                     {
                         // Per-column block (orthogonal to versioning): serialize the
@@ -1012,18 +1047,43 @@ namespace Astra
                         // compression happens exactly once, here in the outer stream.
                         std::vector<std::byte> colBuf;
                         {
-                            BinaryWriter sub(colBuf);
+                            BinaryWriter sub(colBuf, 256);
                             sub.SetChecksumEnabled(false);
                             SerializeColumn(sub, chunk.get(), desc, chunkEntityCount);
                             sub.Flush();
+                            if (sub.HasError()) writer.SetError(sub.GetError());
                         }
-                        writer.WriteCompressedBlock(colBuf.data(), colBuf.size());
+                        if (framed)
+                            writer.WriteLengthPrefixedCompressedBlock(colBuf.data(), colBuf.size());
+                        else
+                            writer.WriteCompressedBlock(colBuf.data(), colBuf.size());
                     }
                     else
                     {
-                        // None mode: byte-identical to the pre-compression format --
-                        // SerializeColumn writes straight into the main stream.
-                        SerializeColumn(writer, chunk.get(), desc, chunkEntityCount);
+                        if (framed)
+                        {
+                            // v7 None mode mirrors the LZ4 shape without compression: serialize
+                            // ONCE into a checksum-off sub-buffer (padding is relative to the
+                            // payload, as under LZ4), write u64 n, then the n bytes as ONE call.
+                            // The reader mirrors it with one n-byte read, so the chunk-sensitive
+                            // checksum agrees and a later skip is a single n-byte read.
+                            std::vector<std::byte> colBuf;
+                            {
+                                BinaryWriter sub(colBuf, 256);
+                                sub.SetChecksumEnabled(false);
+                                SerializeColumn(sub, chunk.get(), desc, chunkEntityCount);
+                                sub.Flush();
+                                if (sub.HasError()) writer.SetError(sub.GetError());
+                            }
+                            writer(static_cast<uint64_t>(colBuf.size()));
+                            writer.WriteBytes(colBuf.data(), colBuf.size());
+                        }
+                        else
+                        {
+                            // v<=6 None mode: byte-identical to the pre-compression format --
+                            // SerializeColumn writes straight into the main stream.
+                            SerializeColumn(writer, chunk.get(), desc, chunkEntityCount);
+                        }
                     }
                 }
             }
@@ -1033,16 +1093,24 @@ namespace Astra
         {
             using ResultType = Result<std::unique_ptr<Archetype>, SerializationError>;
 
-            // Read archetype metadata - deserialize the bitmap's words
-            ComponentMask mask;
-            for (size_t i = 0; i < ComponentMask::WORD_COUNT; ++i)
+            // Records older than kArchetypeCountRecordVersion start with the saving run's
+            // mask words. Only their popcount is used (checked against the descriptor count
+            // below); newer records have no mask field.
+            const bool legacyRecord = reader.GetVersion() < kArchetypeCountRecordVersion;
+            size_t legacyMaskCount = 0;
+            if (legacyRecord)
             {
-                reader(mask.Data()[i]);
-            }
+                for (size_t w = 0; w < kLegacyArchiveMaskWords; ++w)
+                {
+                    uint64_t word = 0;
+                    reader(word);
+                    legacyMaskCount += static_cast<size_t>(std::popcount(word));
+                }
 
-            if (reader.HasError())
-            {
-                return ResultType::Err(reader.GetError());
+                if (reader.HasError())
+                {
+                    return ResultType::Err(reader.GetError());
+                }
             }
 
             uint64_t entityCount;
@@ -1059,7 +1127,7 @@ namespace Astra
 
             // Bound chunkCount against the remaining buffer via the reader's
             // width-agnostic count-bound helper (chunkCount is a uint32_t on disk;
-            // Archetype::Serialize writes it via writer(static_cast<uint32_t>(...))).
+            // Archetype::Serialize writes it via writer.WriteCount32(...), which refuses a count above UINT32_MAX).
             // Each chunk's only guaranteed fixed prefix is its 4-byte chunkEntityCount
             // field; everything after it is variable-length.
             if (reader.CountExceedsRemaining(chunkCount, sizeof(uint32_t)))
@@ -1106,6 +1174,7 @@ namespace Astra
             };
             std::vector<ArchivedColumn> archived;
             archived.reserve(descriptorCount);
+            ComponentMask archivedIds;   // ids resolved so far, to refuse a repeated descriptor
 
             for (uint32_t i = 0; i < descriptorCount; ++i)
             {
@@ -1133,6 +1202,15 @@ namespace Astra
 
                 if (it != registryDescriptors.end())
                 {
+                    // A component named twice would build two columns for one id.
+                    // Hashes resolve to distinct ids, so a repeated id is a repeated
+                    // descriptor: corrupt input.
+                    if (archivedIds.Test(it->id))
+                    {
+                        return ResultType::Err(SerializationError::CorruptedData);
+                    }
+                    archivedIds.Set(it->id);
+
                     const bool diverted = hooks && hooks->IsDiverted(it->id);
                     archived.push_back(ArchivedColumn{*it, size, hasDisabledSection != 0, diverted});
                     if (!diverted)
@@ -1146,30 +1224,23 @@ namespace Astra
                 }
             }
 
-            // CR-4: the on-disk ComponentMask words (read above into `mask`) hold the
-            // SAVING run's ComponentID bit positions. ComponentIDs are assigned per-run
-            // and are NOT stable across processes, so constructing the archetype from
-            // those raw bits desyncs Has<T>/queries/the archetype-map key when the
-            // archive is loaded in a different run. The per-descriptor block, by
-            // contrast, is keyed on the stable TypeID::Hash() and was just resolved to
-            // THIS run's descriptors (each carrying this run's desc.id, tags included).
-            // Rebuild the mask from those resolved ids so it is correct in the loading
-            // run; the raw disk words are consumed off the wire but their VALUES are not
-            // trusted.
+            // The mask is always rebuilt from the descriptors, which are keyed on the
+            // stable TypeID::Hash() and were just resolved to THIS run's descriptors (each
+            // carrying this run's desc.id, tags included). ComponentIDs are assigned per
+            // run, so the mask words an older record carries hold the SAVING run's bit
+            // positions and are never used as the mask.
             ComponentMask localMask;
             for (const auto& d : descriptors)
             {
                 localMask.Set(d.id);
             }
 
-            // Cross-process integrity check: the saved mask's popcount is run-
-            // independent (it counts how many components the archetype has, not which
-            // ids), so it must equal the descriptor count regardless of process. A
-            // mismatch means the mask half and the descriptor half of the record
-            // disagree -> corrupt/crafted input.
-            // s8.3: the disk mask counts every ARCHIVED component (run-independent,
-            // archive-internal); the rebuilt localMask counts only the Table ones.
-            if (mask.Count() != archived.size())
+            // Older records only: their mask's popcount is run-independent (it counts the
+            // archetype's components, not which ids), so it must equal the descriptor
+            // count. A mismatch means the two halves of the record disagree -> corrupt
+            // input. The disk mask counts every ARCHIVED component; the rebuilt localMask
+            // counts only the ones this registry stores in tables.
+            if (legacyRecord && legacyMaskCount != archived.size())
             {
                 return ResultType::Err(SerializationError::CorruptedData);
             }
@@ -1329,7 +1400,17 @@ namespace Astra
                         // archive wrote nothing for reads zero bytes in DivertColumn.
                         const bool diskHasColumn = column.diskSize > 0 || column.hasDisabledSection;
                         bool ok = false;
-                        if (diskHasColumn && reader.GetVersion() >= 5 && reader.GetCompressionMode() == CompressionMode::LZ4)
+                        if (diskHasColumn && reader.GetVersion() >= 7)
+                        {
+                            // Format v7: u64 n + n bytes; ReadFramedPayload verifies the length
+                            // and that the decode consumed the whole payload.
+                            ok = reader.ReadFramedPayload([&](BinaryReader& sub)
+                            {
+                                return DivertColumn(sub, chunk, desc, chunkEntityCount,
+                                                    column.diskSize > 0, column.hasDisabledSection, *hooks);
+                            });
+                        }
+                        else if (diskHasColumn && reader.GetVersion() >= 5 && reader.GetCompressionMode() == CompressionMode::LZ4)
                         {
                             auto blk = reader.ReadCompressedBlock();
                             if (blk.IsErr())
@@ -1374,7 +1455,25 @@ namespace Astra
                     // but never acted on before v5, so last-build v4 "LZ4" files hold plain
                     // columns). Gate on version AND mode so those legacy files read as raw
                     // (spec 4), never misparsed through ReadCompressedBlock.
-                    if (reader.GetVersion() >= 5 && reader.GetCompressionMode() == CompressionMode::LZ4)
+                    if (reader.GetVersion() >= 7)
+                    {
+                        // Format v7: u64 n + n bytes (the whole compressed frame under LZ4);
+                        // ReadFramedPayload verifies the length and full consumption.
+                        const bool okFramed = reader.ReadFramedPayload([&](BinaryReader& sub)
+                        {
+                            colResult = DeserializeColumn(sub, chunk, archetype.get(), desc,
+                                                          static_cast<size_t>(chunkEntityCount),
+                                                          column.diskSize > 0, column.hasDisabledSection);
+                            return colResult.IsOk();
+                        });
+                        if (!okFramed)
+                        {
+                            if (colResult.IsErr())
+                                return colResult;
+                            return ResultType::Err(reader.HasError() ? reader.GetError() : SerializationError::CorruptedData);
+                        }
+                    }
+                    else if (reader.GetVersion() >= 5 && reader.GetCompressionMode() == CompressionMode::LZ4)
                     {
                         auto blk = reader.ReadCompressedBlock();
                         if (blk.IsErr())
@@ -1597,32 +1696,45 @@ namespace Astra
         void SetTickSource(const Tick* source) noexcept { m_tickSource = source; }
         ASTRA_NODISCARD Tick Now() const noexcept { return m_tickSource ? *m_tickSource : Tick{1}; }
 
-        ASTRA_NODISCARD Archetype* GetAddEdge(ComponentID id) const noexcept
+        // Transition edges. A hot id reads one slot of a dense per-direction array; a cold id
+        // binary-searches a sorted per-direction list, out of line.
+        ASTRA_NODISCARD ASTRA_FORCEINLINE Archetype* GetAddEdge(ComponentID id) const noexcept
         {
-            ASTRA_ASSERT(id < MAX_COMPONENTS, "component id out of range");
-            return m_addEdges ? m_addEdges[id] : nullptr;
+            if (id < kHotComponentThreshold) ASTRA_LIKELY
+                return m_addEdges ? m_addEdges[id] : nullptr;
+            return FindColdEdge(m_coldAddEdges, id);
         }
-        ASTRA_NODISCARD Archetype* GetRemoveEdge(ComponentID id) const noexcept
+        ASTRA_NODISCARD ASTRA_FORCEINLINE Archetype* GetRemoveEdge(ComponentID id) const noexcept
         {
-            ASTRA_ASSERT(id < MAX_COMPONENTS, "component id out of range");
-            return m_removeEdges ? m_removeEdges[id] : nullptr;
+            if (id < kHotComponentThreshold) ASTRA_LIKELY
+                return m_removeEdges ? m_removeEdges[id] : nullptr;
+            return FindColdEdge(m_coldRemoveEdges, id);
         }
         void SetAddEdge(ComponentID id, Archetype* to)
         {
-            ASTRA_ASSERT(id < MAX_COMPONENTS, "component id out of range");
-            if (!m_addEdges) m_addEdges = std::make_unique<Archetype*[]>(MAX_COMPONENTS);  // value-inits to nullptr
-            m_addEdges[id] = to;
+            SetEdge(m_addEdges, m_coldAddEdges, id, to);
         }
         void SetRemoveEdge(ComponentID id, Archetype* to)
         {
-            ASTRA_ASSERT(id < MAX_COMPONENTS, "component id out of range");
-            if (!m_removeEdges) m_removeEdges = std::make_unique<Archetype*[]>(MAX_COMPONENTS);
-            m_removeEdges[id] = to;
+            SetEdge(m_removeEdges, m_coldRemoveEdges, id, to);
         }
         void ClearEdgesTo(Archetype* target) noexcept
         {
-            if (m_addEdges)    for (ComponentID i = 0; i < MAX_COMPONENTS; ++i) if (m_addEdges[i]    == target) m_addEdges[i]    = nullptr;
-            if (m_removeEdges) for (ComponentID i = 0; i < MAX_COMPONENTS; ++i) if (m_removeEdges[i] == target) m_removeEdges[i] = nullptr;
+            for (std::unique_ptr<Archetype*[]>* hot : {&m_addEdges, &m_removeEdges})
+                if (*hot)
+                    for (ComponentID i = 0; i < kHotComponentThreshold; ++i)
+                        if ((*hot)[i] == target) (*hot)[i] = nullptr;
+            const auto pointsAtTarget = [target](const ColdEdge& e) noexcept { return e.second == target; };
+            std::erase_if(m_coldAddEdges, pointsAtTarget);
+            std::erase_if(m_coldRemoveEdges, pointsAtTarget);
+        }
+        // Bytes the edge storage holds: the dense hot arrays that exist plus the cold lists'
+        // capacity.
+        ASTRA_NODISCARD std::size_t EdgeBytes() const noexcept
+        {
+            const std::size_t hot = (m_addEdges ? 1u : 0u) + (m_removeEdges ? 1u : 0u);
+            return hot * kHotComponentThreshold * sizeof(Archetype*) +
+                   (m_coldAddEdges.capacity() + m_coldRemoveEdges.capacity()) * sizeof(ColdEdge);
         }
         // Drop ALL cached transition edges (both directions). Used when every edge
         // target has been freed en masse (e.g. Deserialize replaces the archetype set)
@@ -1631,6 +1743,8 @@ namespace Astra
         {
             m_addEdges.reset();
             m_removeEdges.reset();
+            std::vector<ColdEdge>().swap(m_coldAddEdges);
+            std::vector<ColdEdge>().swap(m_coldRemoveEdges);
         }
 
     private:
@@ -1640,7 +1754,7 @@ namespace Astra
         // Extracted verbatim from Serialize()'s per-column loop body (Task 2 of
         // the LZ4 per-column compression plan, NO behavior change) so Task 3's
         // compressed-column path can reuse it. Caller guarantees desc has a column
-        // here (idToColumn >= 0): a data column, or an enableable tag's bit-only
+        // here (ColumnOf >= 0): a data column, or an enableable tag's bit-only
         // column, which writes ZERO data bytes and then its disabled section.
         void SerializeColumn(BinaryWriter& w, ArchetypeChunk* chunk, const ComponentDescriptor& desc, size_t chunkEntityCount) const
         {
@@ -1691,8 +1805,8 @@ namespace Astra
             if (desc.isEnableable)
             {
                 // An enableable tag reaches here through its bit-only column
-                // (zero data bytes above); every admitted desc has idToColumn >= 0.
-                const int col = m_columnMeta.idToColumn[desc.id];
+                // (zero data bytes above); every admitted desc has ColumnOf >= 0.
+                const int col = m_columnMeta.ColumnOf(desc.id);
                 w(chunk->GetDisabledCount(col));
 
                 const uint64_t* words = chunk->GetDisabledWords(col);
@@ -1852,10 +1966,10 @@ namespace Astra
                 {
                     // This build still stores per-entity disabled bits for the
                     // type -- apply the validated section to the live chunk.
-                    const int col = archetype->m_columnMeta.idToColumn[desc.id];
+                    const int col = archetype->m_columnMeta.ColumnOf(desc.id);
                     uint64_t* liveWords = chunk->GetDisabledWords(col);
                     std::memcpy(liveWords, diskWords.data(), wordCount * sizeof(uint64_t));
-                    chunk->m_columns[col].disabledCount = diskDisabledCount;
+                    chunk->Columns()[col].disabledCount = diskDisabledCount;
                 }
                 // else: the archive carried disabled bits, but THIS build no
                 // longer marks the component ASTRA_ENABLEABLE. The bytes are
@@ -2086,14 +2200,95 @@ namespace Astra
         template<typename... Components, typename Func, size_t... Is>
         ASTRA_FORCEINLINE void ForEachImpl(ArchetypeChunk* chunk, size_t count, Func&& func, std::index_sequence<Is...>)
         {
-            auto arrays = std::tuple{chunk->GetComponentArray<Components>()...};
-            (void)arrays; // silence -Wunused-but-set-variable when Components is empty
-            const auto& entities = chunk->GetEntities();
+            ForEachRow<Components...>(chunk->GetEntities(), count, func, chunk->GetComponentArray<Components>()...);
+        }
 
+        // One chunk's entity loop. The arrays are parameters, not a tuple: MSVC inlines up to a
+        // size limit per calling function, and in a caller that has used it up a tuple's
+        // constructor stays a call that takes the arrays' addresses, so the loop reloads every
+        // one of them from the stack for each entity.
+        template<typename... Components, typename Func, typename... Arrays>
+        ASTRA_FORCEINLINE static void ForEachRow(const std::vector<Entity>& entities, size_t count, Func& func, Arrays*... arrays)
+        {
             for (size_t i = 0; i < count; ++i)
             {
-                func(entities[i], GetComponentValue<Components>(std::get<Is>(arrays), i)...);
+                func(entities[i], GetComponentValue<Components>(arrays, i)...);
             }
+        }
+
+        // The chunk loop of ForEachBody: each component's array comes from its column
+        // ordinal, resolved once per call, so a chunk costs no id -> column lookup.
+        template<typename... Components, typename Func, size_t... Is>
+        ASTRA_FORCEINLINE void ForEachImplColumns(ArchetypeChunk* chunk, size_t count, Func&& func, const int* cols, std::index_sequence<Is...>)
+        {
+            ForEachRow<Components...>(chunk->GetEntities(), count, func, ColumnArray<Components>(chunk, cols[Is])...);
+        }
+
+        // The typed array of column ordinal `col` in `chunk` (nullptr for a tag or an absent
+        // component), as GetComponentArray<T> returns it.
+        template<typename T>
+        ASTRA_FORCEINLINE static auto ColumnArray(ArchetypeChunk* chunk, int col) noexcept
+        {
+            using Bare = std::remove_const_t<T>;
+            if constexpr (std::is_empty_v<Bare>)
+                return static_cast<Bare*>(nullptr);
+            else if constexpr (std::is_const_v<T>)
+                return static_cast<const Bare*>(chunk->GetColumnBase(col));
+            else
+                return static_cast<Bare*>(chunk->GetColumnBase(col));
+        }
+
+        // Column ordinal of every component, in pack order, or -1 when the archetype does
+        // not store it. Tags are resolved too, so an ordinal's index is its pack position;
+        // a tag yields no array and is never stamped.
+        //
+        // On MSVC, three or more components are resolved in a call of their own (one per
+        // archetype and walk). MSVC inlines up to a size limit per calling function; with five
+        // lookups expanded in front of the entity loop, a ForEach caller reached it and the
+        // callback became a call per entity. One or two stay inline: the call costs more than
+        // the lookups when a walk visits few entities, because the caller reads two ordinals
+        // back with one wide load that must wait for both narrow stores. The callback itself
+        // must never be handed to an out-of-line function: what it captures by reference would
+        // then live in memory during the loop, on every compiler.
+        template<typename... Components>
+        ASTRA_FORCEINLINE void ResolveColumns([[maybe_unused]] int* cols) const noexcept
+        {
+#if defined(_MSC_VER) && !defined(__clang__)
+            if constexpr (sizeof...(Components) > 2)
+            {
+                ResolveColumnsOutOfLine<Components...>(cols);
+                return;
+            }
+#endif
+            ResolveColumnsInline<Components...>(cols);
+        }
+
+        template<typename... Components>
+        ASTRA_FORCEINLINE void ResolveColumnsInline([[maybe_unused]] int* cols) const noexcept
+        {
+            [[maybe_unused]] size_t i = 0;
+            ((cols[i++] = m_columnMeta.ColumnOf(TypeID<std::remove_const_t<Components>>::Value())), ...);
+        }
+
+        template<typename... Components>
+        ASTRA_NOINLINE void ResolveColumnsOutOfLine(int* cols) const noexcept { ResolveColumnsInline<Components...>(cols); }
+
+        // StampMutableColumns over ResolveColumns' ordinals: only the mutable yields.
+        //
+        // A call of its own on MSVC (one per chunk). Inline, its tests of the same ordinals
+        // that select the arrays make MSVC stop carrying a local that the callback captures by
+        // reference in a register: `sum += c.value` then re-reads the value stored for the
+        // previous entity, and the loop runs at the speed of that round trip through memory,
+        // two to four times slower.
+        template<typename... Components, size_t... Is>
+#if defined(_MSC_VER) && !defined(__clang__)
+        ASTRA_NOINLINE
+#else
+        ASTRA_FORCEINLINE
+#endif
+        static void StampMutableYields(ArchetypeChunk* chunk, const int* cols, Tick now, std::index_sequence<Is...>) noexcept
+        {
+            ((Detail::IsMutableYield<Components> && cols[Is] >= 0 ? chunk->StampColumn(cols[Is], now) : void()), ...);
         }
 
         // ---- Coarse change-detection stamp for the iteration entry points ----
@@ -2104,7 +2299,7 @@ namespace Astra
         {
             size_t i = 0;
             ((cols[i++] = Detail::IsMutableYield<Components>
-                ? m_columnMeta.idToColumn[TypeID<std::remove_const_t<Components>>::Value()]
+                ? m_columnMeta.ColumnOf(TypeID<std::remove_const_t<Components>>::Value())
                 : -1), ...);
         }
 
@@ -2126,13 +2321,13 @@ namespace Astra
                 return;
 
             constexpr bool AnyMutable = (Detail::IsMutableYield<Components> || ...);
+            // One column resolve per component per call, shared by every chunk's arrays,
+            // the next-chunk prefetch and the stamp.
             [[maybe_unused]] int cols[sizeof...(Components) == 0 ? 1 : sizeof...(Components)];
+            ResolveColumns<Components...>(cols);
             [[maybe_unused]] Tick now = 0;
             if constexpr (Stamp && AnyMutable)
-            {
-                ResolveMutableColumns<Components...>(cols);
                 now = Now();
-            }
 
             const size_t numChunks = m_chunks.size();
 
@@ -2156,15 +2351,15 @@ namespace Astra
                         if constexpr (sizeof...(Components) > 0)
                         {
                             using FirstComponent = std::tuple_element_t<0, std::tuple<Components...>>;
-                            Simd::Ops::PrefetchT0(nextChunk->GetComponentArray<FirstComponent>());
+                            Simd::Ops::PrefetchT0(ColumnArray<FirstComponent>(nextChunk.get(), cols[0]));
                         }
                     }
                 }
 
                 if constexpr (Stamp && AnyMutable)
-                    StampMutableColumns(chunk.get(), cols, now);
+                    StampMutableYields<Components...>(chunk.get(), cols, now, std::index_sequence_for<Components...>{});
 
-                ForEachImpl<Components...>(chunk.get(), count, std::forward<Func>(func), std::index_sequence_for<Components...>{});
+                ForEachImplColumns<Components...>(chunk.get(), count, std::forward<Func>(func), cols, std::index_sequence_for<Components...>{});
             }
         }
 
@@ -2288,10 +2483,49 @@ namespace Astra
         // archetype (tests), which then stamps with 1 -- "stamped at least once".
         const Tick* m_tickSource = nullptr;
 
-        // Add/remove transition edges, indexed by ComponentID (< MAX_COMPONENTS).
-        // Lazily allocated on first edge; nullptr slot = no cached edge; freed with the archetype.
+        // Add/remove transition edges. Hot ids (< kHotComponentThreshold) index a dense array
+        // per direction, allocated on the first hot edge; nullptr slot = no cached edge. Cold
+        // ids live in a list per direction sorted by id, holding only the edges that exist.
+        using ColdEdge = std::pair<ComponentID, Archetype*>;
         std::unique_ptr<Archetype*[]> m_addEdges;
         std::unique_ptr<Archetype*[]> m_removeEdges;
+        std::vector<ColdEdge> m_coldAddEdges;
+        std::vector<ColdEdge> m_coldRemoveEdges;
+
+        ASTRA_NOINLINE static Archetype* FindColdEdge(const std::vector<ColdEdge>& edges, ComponentID id) noexcept
+        {
+            const auto it = std::lower_bound(edges.begin(), edges.end(), id,
+                                             [](const ColdEdge& e, ComponentID key) noexcept { return e.first < key; });
+            return it != edges.end() && it->first == id ? it->second : nullptr;
+        }
+
+        // A null target clears the edge; on the cold side the entry is erased, so the list
+        // holds only live edges.
+        static void SetEdge(std::unique_ptr<Archetype*[]>& hot, std::vector<ColdEdge>& cold, ComponentID id, Archetype* to)
+        {
+            ASTRA_ASSERT(id != INVALID_COMPONENT, "an edge needs a real component id");
+            if (id < kHotComponentThreshold) ASTRA_LIKELY
+            {
+                if (!hot)
+                {
+                    if (!to) return;
+                    hot = std::make_unique<Archetype*[]>(kHotComponentThreshold);  // value-inits to nullptr
+                }
+                hot[id] = to;
+                return;
+            }
+            const auto it = std::lower_bound(cold.begin(), cold.end(), id,
+                                             [](const ColdEdge& e, ComponentID key) noexcept { return e.first < key; });
+            if (it != cold.end() && it->first == id)
+            {
+                if (to) it->second = to;
+                else cold.erase(it);
+            }
+            else if (to)
+            {
+                cold.insert(it, ColdEdge{id, to});
+            }
+        }
 
         friend class ArchetypeManager;
         friend class Registry;

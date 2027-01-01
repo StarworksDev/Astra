@@ -619,7 +619,7 @@ namespace Astra
             {
                 // Handing out the Mut does not mark; its first mutable use does, with
                 // the tick current at this call.
-                const int col = rec->archetype->GetColumnMeta().idToColumn[TypeID<Bare>::Value()];
+                const int col = rec->archetype->GetColumnMeta().ColumnOf(TypeID<Bare>::Value());
                 return Mut<R>(rec->archetype->template GetComponent<Bare>(rec->location),
                               rec->chunk->GetTicks(col) + rec->location.GetEntityIndex(),
                               m_archetypeManager->CurrentTick());
@@ -638,14 +638,14 @@ namespace Astra
             if constexpr (IsEnableableV<Bare>)
             {
                 const ArchetypeColumnMeta& cm = rec->archetype->GetColumnMeta();
-                if (rec->chunk->IsDisabled(cm.idToColumn[TypeID<Bare>::Value()], rec->location.GetEntityIndex()))
+                if (rec->chunk->IsDisabled(cm.ColumnOf(TypeID<Bare>::Value()), rec->location.GetEntityIndex()))
                     return nullptr;
             }
             if constexpr (Detail::IsMutableYield<O> && IsChangeTrackedV<O>)
             {
                 // Plan deviation 5: a present non-const tracked optional is a raw O*,
                 // so it marks the entity unconditionally (see MarkTrackedOptional).
-                const int col = rec->archetype->GetColumnMeta().idToColumn[TypeID<Bare>::Value()];
+                const int col = rec->archetype->GetColumnMeta().ColumnOf(TypeID<Bare>::Value());
                 rec->chunk->GetTicks(col)[rec->location.GetEntityIndex()].changed = m_archetypeManager->CurrentTick();
             }
             return rec->archetype->template GetComponent<Bare>(rec->location);
@@ -777,7 +777,7 @@ namespace Astra
             const ArchetypeColumnMeta& cm = rec->archetype->GetColumnMeta();
             const size_t idx = rec->location.GetEntityIndex();
             bool disabled = false;
-            ((disabled = disabled || rec->chunk->IsDisabled(cm.idToColumn[TypeID<Fs>::Value()], idx)), ...);
+            ((disabled = disabled || rec->chunk->IsDisabled(cm.ColumnOf(TypeID<Fs>::Value()), idx)), ...);
             return !disabled;
         }
 
@@ -810,7 +810,7 @@ namespace Astra
             [&]<typename... Ts>(std::tuple<Ts...>*)
             {
                 ((m_kinds[PlanIndex<Ts>] == StorageKind::Universal
-                    ? (m_anyUniversal = true,
+                    ? (void)(m_anyUniversal = true,
                        m_matchRequired.Reset(TypeID<Ts>::Value()),
                        m_matchExcluded.Reset(TypeID<Ts>::Value()))
                     : void()), ...);
@@ -825,7 +825,7 @@ namespace Astra
         {
             if (!mask.HasAll(m_matchRequired))
                 return false;
-            if ((mask & m_matchExcluded).Any())
+            if (mask.Intersects(m_matchExcluded))
                 return false;
             return GroupsPass(mask);
         }
@@ -839,6 +839,7 @@ namespace Astra
             int              slot = -1;            // sparse slot (Sparse; enableable Universal's mirror); -1 = none
             SparseSet*       sparse = nullptr;     // Sparse kind with a slot
             UniversalColumn* universal = nullptr;  // Universal kind
+            Tick*            coarse = nullptr;     // Sparse kind with a set: the set's coarse version
         };
         using StoreArray = std::array<StoreRef, NPlanSlots>;
 
@@ -1014,10 +1015,10 @@ namespace Astra
             if constexpr (AnyMutable)
             {
                 ((Detail::IsMutableYield<std::tuple_element_t<ReqIs, RequiredTypes>>
-                    ? chunk->StampColumn(cm.idToColumn[TypeID<std::remove_const_t<std::tuple_element_t<ReqIs, RequiredTypes>>>::Value()], now)
+                    ? chunk->StampColumn(cm.ColumnOf(TypeID<std::remove_const_t<std::tuple_element_t<ReqIs, RequiredTypes>>>::Value()), now)
                     : void()), ...);
                 (((Detail::IsMutableYield<std::tuple_element_t<OptIs, OptionalTypes>> && hasOptional[OptIs])
-                    ? chunk->StampColumn(cm.idToColumn[TypeID<std::remove_const_t<std::tuple_element_t<OptIs, OptionalTypes>>>::Value()], now)
+                    ? chunk->StampColumn(cm.ColumnOf(TypeID<std::remove_const_t<std::tuple_element_t<OptIs, OptionalTypes>>>::Value()), now)
                     : void()), ...);
             }
         }
@@ -1348,9 +1349,9 @@ namespace Astra
                                                           std::index_sequence<ReqIs...>, std::index_sequence<OptIs...>) noexcept
         {
             ((reqTicks[ReqIs] = (Detail::IsMutableYield<std::tuple_element_t<ReqIs, RequiredTypes>> && IsChangeTrackedV<std::tuple_element_t<ReqIs, RequiredTypes>>)
-                ? chunk->GetTicks(cm.idToColumn[TypeID<std::remove_const_t<std::tuple_element_t<ReqIs, RequiredTypes>>>::Value()]) : nullptr), ...);
+                ? chunk->GetTicks(cm.ColumnOf(TypeID<std::remove_const_t<std::tuple_element_t<ReqIs, RequiredTypes>>>::Value())) : nullptr), ...);
             ((optTicks[OptIs] = (hasOptional[OptIs] && Detail::IsMutableYield<std::tuple_element_t<OptIs, OptionalTypes>> && IsChangeTrackedV<std::tuple_element_t<OptIs, OptionalTypes>>)
-                ? chunk->GetTicks(cm.idToColumn[TypeID<std::remove_const_t<std::tuple_element_t<OptIs, OptionalTypes>>>::Value()]) : nullptr), ...);
+                ? chunk->GetTicks(cm.ColumnOf(TypeID<std::remove_const_t<std::tuple_element_t<OptIs, OptionalTypes>>>::Value())) : nullptr), ...);
         }
 
         // `Stamp` mirrors the chunk loops' parameter: with Stamp=false (Single()'s
@@ -1397,7 +1398,7 @@ namespace Astra
                                                   const uint64_t** reqWords, bool& allZero, bool& anyFull)
         {
             using T = std::tuple_element_t<F, EnabledRequiredFilter>;
-            const int col = cm.idToColumn[TypeID<T>::Value()];  // required => present, enableable => has words
+            const int col = cm.ColumnOf(TypeID<T>::Value());  // required => present, enableable => has words
             reqWords[F] = chunk->GetDisabledWords(col);
             const uint32_t dc = chunk->GetDisabledCount(col);
             if (dc == static_cast<uint32_t>(count)) anyFull = true;   // fully disabled => empty intersection
@@ -1425,7 +1426,7 @@ namespace Astra
             using OptT = std::tuple_element_t<K, OptionalTypes>;
             if constexpr (IsEnableableV<OptT>)
             {
-                if (std::get<K>(optPtrs) && chunk->GetDisabledCount(cm.idToColumn[TypeID<OptT>::Value()]) != 0)
+                if (std::get<K>(optPtrs) && chunk->GetDisabledCount(cm.ColumnOf(TypeID<OptT>::Value())) != 0)
                     allZero = false;
             }
         }
@@ -1442,7 +1443,7 @@ namespace Astra
             OptT* base = std::get<K>(optPtrs);
             if constexpr (IsEnableableV<OptT>)
             {
-                if (base && chunk->IsDisabled(cm.idToColumn[TypeID<OptT>::Value()], i))
+                if (base && chunk->IsDisabled(cm.ColumnOf(TypeID<OptT>::Value()), i))
                     return static_cast<OptT*>(nullptr);
             }
             return base ? &base[i] : static_cast<OptT*>(nullptr);
@@ -1488,7 +1489,7 @@ namespace Astra
         ASTRA_FORCEINLINE static bool AllNewer([[maybe_unused]] ArchetypeChunk* chunk, [[maybe_unused]] const ArchetypeColumnMeta& cm,
                                                [[maybe_unused]] Tick since, std::tuple<Ts...>*) noexcept
         {
-            return (IsNewer(chunk->GetColumnVersion(cm.idToColumn[TypeID<std::remove_const_t<Ts>>::Value()]), since) && ...);
+            return (IsNewer(chunk->GetColumnVersion(cm.ColumnOf(TypeID<std::remove_const_t<Ts>>::Value())), since) && ...);
         }
         ASTRA_FORCEINLINE static bool ChangeChunkPasses(ArchetypeChunk* chunk, const ArchetypeColumnMeta& cm, Tick since) noexcept
         {
@@ -1523,7 +1524,7 @@ namespace Astra
                                                     [[maybe_unused]] uint64_t* excluded, [[maybe_unused]] bool& anyExcluded, std::tuple<Ts...>*) noexcept
         {
             ((IsChangeTrackedV<Ts>
-                ? ExcludeNotNewer<UseAdded>(chunk->GetTicks(cm.idToColumn[TypeID<std::remove_const_t<Ts>>::Value()]), count, since, excluded, anyExcluded)
+                ? ExcludeNotNewer<UseAdded>(chunk->GetTicks(cm.ColumnOf(TypeID<std::remove_const_t<Ts>>::Value())), count, since, excluded, anyExcluded)
                 : void()), ...);
         }
 
@@ -1687,9 +1688,13 @@ namespace Astra
             // Reads never create a store (RULINGS G2): a set or column that does not exist
             // yet means no entity holds / has been given the component.
             case StorageKind::Sparse:
-                s.slot = storage->SparseSlotOf(id);
-                s.sparse = storage->FindSparse(id);       // no slot => no member anywhere
+            {
+                const auto entry = storage->FindSparseEntry(id);
+                s.slot = entry.slot;
+                s.sparse = entry.set;                     // no slot => no member anywhere
+                s.coarse = entry.set ? entry.coarse : nullptr;
                 break;
+            }
             case StorageKind::Universal:
                 s.universal = storage->FindUniversal(id);
                 s.slot = storage->SparseSlotOf(id);       // enableable Universal: its disabled-mirror slot
@@ -1933,7 +1938,7 @@ namespace Astra
             switch (m_kinds[PlanIndex<Bare>])
             {
             case StorageKind::Table:
-                return !rec->chunk->IsDisabled(rec->archetype->GetColumnMeta().idToColumn[TypeID<Bare>::Value()],
+                return !rec->chunk->IsDisabled(rec->archetype->GetColumnMeta().ColumnOf(TypeID<Bare>::Value()),
                                                rec->location.GetEntityIndex());
             case StorageKind::Sparse:    return !(s.sparse && s.sparse->IsDisabled(e));
             case StorageKind::Universal: return !(s.universal && s.universal->IsDisabled(e));
@@ -1953,7 +1958,7 @@ namespace Astra
             {
             case StorageKind::Table:
             {
-                const int col = rec->archetype->GetColumnMeta().idToColumn[TypeID<Bare>::Value()];
+                const int col = rec->archetype->GetColumnMeta().ColumnOf(TypeID<Bare>::Value());
                 if (!IsNewer(rec->chunk->template GetColumnVersion<Par>(col), since))
                     return false;
                 if constexpr (IsChangeTrackedV<Bare>)
@@ -2067,22 +2072,25 @@ namespace Astra
             return d;
         }
 
-        // One candidate entity: archetype match, per-entity constraints, stamp, fetch, call.
+        // One candidate entity: excluded Table types, per-entity constraints, stamp, fetch, call.
         // Par: this runs on a parallel worker (shared stamp locations go through atomic_ref).
+        // `testExcluded`: the view excludes a Table-kind type (VisitSparseRange).
         template<bool Stamp, bool Par, typename Func, size_t... ReqIs, size_t... OptIs>
-        void VisitEntityStorageImpl(Entity e, Func& func, Tick now, Tick since,
+        void VisitEntityStorageImpl(Entity e, Func& func, Tick now, Tick since, bool testExcluded,
                                     std::index_sequence<ReqIs...> reqSeq, std::index_sequence<OptIs...> optSeq)
         {
             const EntityRecord* rec = m_archetypeManager->GetEntityRecord(e);
             if (!rec || !rec->chunk) ASTRA_UNLIKELY
                 return;
-            if (!MatchesArchetype(rec->archetype->GetMask()) || !EntityPasses<Par>(rec, e, m_stores, since))
+            if (testExcluded && rec->archetype->GetMask().Intersects(m_matchExcluded))
+                return;
+            if (!EntityPasses<Par>(rec, e, m_stores, since))
                 return;
             ArchetypeChunk* chunk = rec->chunk;
             const ArchetypeColumnMeta& cm = rec->archetype->GetColumnMeta();
             const size_t i = rec->location.GetEntityIndex();
             if constexpr (Stamp)
-                StampVisit<Par>(chunk, cm, now, reqSeq, optSeq);
+                StampVisit<Par>(chunk, cm, m_stores, now, reqSeq, optSeq);
             std::tuple<Fetch<std::tuple_element_t<ReqIs, RequiredTypes>>...> req{
                 MakeFetch<std::tuple_element_t<ReqIs, RequiredTypes>>(chunk, cm, m_stores)... };
             std::tuple<Fetch<std::tuple_element_t<OptIs, OptionalTypes>>...> opt{
@@ -2097,8 +2105,13 @@ namespace Astra
         template<bool Stamp, bool Par = false, typename Func>
         void VisitSparseRange(SparseSet* set, size_t lo, size_t hi, Func& func, Tick now, Tick since)
         {
+            // A set drives only when no Table-kind type is required (PickSparseDriver), and
+            // EntityPasses decides the groups, so of MatchesArchetype's tests only the excluded
+            // types are left. Most views exclude none, and then no archetype mask is read.
+            ASTRA_ASSERT(m_matchRequired.None(), "a sparse-driven walk with a required Table-kind type");
+            const bool testExcluded = m_matchExcluded.Any();
             for (size_t d = lo; d < hi && d < set->Size(); ++d)
-                VisitEntityStorageImpl<Stamp, Par>(set->Entities()[d], func, now, since,
+                VisitEntityStorageImpl<Stamp, Par>(set->Entities()[d], func, now, since, testExcluded,
                                                    std::make_index_sequence<std::tuple_size_v<RequiredTypes>>{},
                                                    std::make_index_sequence<std::tuple_size_v<OptionalTypes>>{});
         }
@@ -2175,7 +2188,7 @@ namespace Astra
             uint32_t dc = 0;
             if (m_kinds[PlanIndex<Bare>] == StorageKind::Table)
             {
-                const int col = cm.idToColumn[TypeID<Bare>::Value()];   // required => present
+                const int col = cm.ColumnOf(TypeID<Bare>::Value());   // required => present
                 dc = chunk->GetDisabledCount(col);
                 words = chunk->GetDisabledWords(col);
             }
@@ -2274,7 +2287,7 @@ namespace Astra
             switch (m_kinds[PlanIndex<Bare>])
             {
             case StorageKind::Table:
-                return IsNewer(chunk->template GetColumnVersion<Par>(cm.idToColumn[TypeID<Bare>::Value()]), since);
+                return IsNewer(chunk->template GetColumnVersion<Par>(cm.ColumnOf(TypeID<Bare>::Value())), since);
             case StorageKind::Sparse:
                 if constexpr (IsChangeTrackedV<Bare>)
                     return true;
@@ -2314,7 +2327,7 @@ namespace Astra
             {
             case StorageKind::Table:
                 if constexpr (IsChangeTrackedV<Bare>)
-                    ExcludeNotNewer<UseAdded>(chunk->GetTicks(cm.idToColumn[TypeID<Bare>::Value()]), count, since, excluded, anyExcluded);
+                    ExcludeNotNewer<UseAdded>(chunk->GetTicks(cm.ColumnOf(TypeID<Bare>::Value())), count, since, excluded, anyExcluded);
                 break;
             case StorageKind::Sparse:
                 if constexpr (IsChangeTrackedV<Bare>)
@@ -2441,7 +2454,7 @@ namespace Astra
             else
             {
                 f.chunk = chunk;
-                f.col = cm.idToColumn[TypeID<Bare>::Value()];
+                f.col = cm.ColumnOf(TypeID<Bare>::Value());
                 if constexpr (!std::is_empty_v<Bare>)
                 {
                     if (f.col >= 0)
@@ -2466,7 +2479,7 @@ namespace Astra
                 using Bare = std::remove_const_t<T>;
                 if (m_kinds[PlanIndex<Bare>] != StorageKind::Table)
                     return;
-                const int col = cm.idToColumn[TypeID<Bare>::Value()];
+                const int col = cm.ColumnOf(TypeID<Bare>::Value());
                 if (col >= 0)                                   // an Optional absent here has none
                     chunk->template StampColumn<Par>(col, now);
             }
@@ -2486,31 +2499,32 @@ namespace Astra
         // Coarse write stamp of a non-const UNTRACKED Sparse yield: the per-component
         // version IsChanged reads for untracked Sparse (Task 20), once per visited chunk
         // -- the Table column stamp's twin. SHARED LOCATION (Task 28 atomic_ref pass):
-        // ComponentStorage's coarse slot for this component.
+        // ComponentStorage's coarse slot for this component, resolved with the stores (`st`:
+        // a walk's m_stores, or the ones Get() resolved for its one entity).
         // `Gated` (Optional yields): stamp only when this chunk holds the type -- Table
         // parity, where an Optional absent from the archetype has no column to stamp.
         // Required args are already guaranteed present by RequirePresent. A Sparse-trait
-        // type declared Universal in this registry is skipped: its coarse version is
-        // never read (StoreTickNewer reads the page version).
+        // type declared Universal in this registry is skipped (it has no `coarse`): its
+        // coarse version is never read (StoreTickNewer reads the page version).
         template<typename T, bool Gated, bool Par>
-        ASTRA_FORCEINLINE void StampSparseCoarse([[maybe_unused]] ArchetypeChunk* chunk, [[maybe_unused]] ComponentStorage* storage,
-                                                 [[maybe_unused]] Tick now) const
+        ASTRA_FORCEINLINE void StampSparseCoarse([[maybe_unused]] ArchetypeChunk* chunk, [[maybe_unused]] const StoreArray& st, [[maybe_unused]] Tick now) const
         {
             using Bare = std::remove_const_t<T>;
             if constexpr (Detail::IsMutableYield<T> && !IsChangeTrackedV<Bare> && StorageOfV<Bare> == Storage::Sparse)
             {
-                if (!storage || m_kinds[PlanIndex<Bare>] != StorageKind::Sparse)
+                const StoreRef& s = st[PlanIndex<Bare>];
+                if (!s.coarse)
                     return;
                 if constexpr (Gated)
                 {
-                    const StoreRef& s = m_stores[PlanIndex<Bare>];
-                    if (s.slot < 0)
-                        return;
                     const auto* b = chunk->FindSparseBlock(static_cast<uint16_t>(s.slot));
                     if (!b || b->presentCount == 0)
                         return;
                 }
-                storage->template StampCoarse<Par>(TypeID<Bare>::Value(), now);
+                if constexpr (Par)
+                    StampTickShared(*s.coarse, now);
+                else
+                    *s.coarse = now;
             }
         }
 
@@ -2518,13 +2532,12 @@ namespace Astra
         // chunk stamps once -- the Table column versions and the untracked-Sparse coarse
         // versions. Tasks 28 and 29 call this instead of repeating the folds.
         template<bool Par = false, size_t... ReqIs, size_t... OptIs>
-        ASTRA_FORCEINLINE void StampVisit(ArchetypeChunk* chunk, const ArchetypeColumnMeta& cm, Tick now,
+        ASTRA_FORCEINLINE void StampVisit(ArchetypeChunk* chunk, const ArchetypeColumnMeta& cm, const StoreArray& st, Tick now,
                                           std::index_sequence<ReqIs...> reqSeq, std::index_sequence<OptIs...> optSeq) const
         {
             StampChunkStorage<Par>(chunk, cm, now, reqSeq, optSeq);
-            [[maybe_unused]] ComponentStorage* storage = m_archetypeManager->GetComponentStorage();
-            (StampSparseCoarse<std::tuple_element_t<ReqIs, RequiredTypes>, false, Par>(chunk, storage, now), ...);
-            (StampSparseCoarse<std::tuple_element_t<OptIs, OptionalTypes>, true, Par>(chunk, storage, now), ...);
+            (StampSparseCoarse<std::tuple_element_t<ReqIs, RequiredTypes>, false, Par>(chunk, st, now), ...);
+            (StampSparseCoarse<std::tuple_element_t<OptIs, OptionalTypes>, true, Par>(chunk, st, now), ...);
         }
 
         // Per-entity write stamp of a non-const UNTRACKED Universal required yield: its
@@ -2730,7 +2743,7 @@ namespace Astra
             // Coarse stamp after every whole-chunk reject (Ruling B: a skipped chunk is
             // not "visited" and must not be stamped).
             if constexpr (Stamp)
-                StampVisit<Par>(chunk, cm, now, reqSeq, optSeq);
+                StampVisit<Par>(chunk, cm, m_stores, now, reqSeq, optSeq);
 
             w.req = { MakeFetch<std::tuple_element_t<ReqIs, RequiredTypes>>(chunk, cm, m_stores)... };
             w.opt = { MakeFetch<std::tuple_element_t<OptIs, OptionalTypes>>(chunk, cm, m_stores)... };
@@ -2877,7 +2890,7 @@ namespace Astra
             const size_t i = rec->location.GetEntityIndex();
             const Tick now = m_archetypeManager->CurrentTick();
 
-            StampVisit<false>(chunk, cm, now, reqSeq, optSeq);   // Task 25's shared stamp block
+            StampVisit<false>(chunk, cm, st, now, reqSeq, optSeq);   // Task 25's shared stamp block
             std::tuple<Fetch<std::tuple_element_t<ReqIs, RequiredTypes>>...> req{
                 MakeFetch<std::tuple_element_t<ReqIs, RequiredTypes>>(chunk, cm, st)... };
             std::tuple<Fetch<std::tuple_element_t<OptIs, OptionalTypes>>...> opt{
@@ -2937,9 +2950,8 @@ namespace Astra
                 // Range-for yields plain T& (tracked non-const yields are refused), so an
                 // untracked Sparse/Universal write is stamped here, like ForEach's visit.
                 const Tick now = m_archetypeManager->CurrentTick();
-                ComponentStorage* storage = m_archetypeManager->GetComponentStorage();
                 (StampRequiredStore<std::tuple_element_t<ReqIs, RequiredTypes>, false>(std::get<ReqIs>(req), e, now), ...);
-                (StampSparseCoarse<std::tuple_element_t<ReqIs, RequiredTypes>, false, false>(chunk, storage, now), ...);
+                (StampSparseCoarse<std::tuple_element_t<ReqIs, RequiredTypes>, false, false>(chunk, m_stores, now), ...);
             }
             return ok;
         }

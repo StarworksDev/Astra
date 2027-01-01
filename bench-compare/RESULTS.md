@@ -1623,7 +1623,7 @@ above.
 3-round gate on `94f4346`. Per-process log (`peak` is the most `cl`/`link` processes seen while it ran; a second `try` is a redo):
 
 ```
-gate2 branch=D:\dev\starworks\Astra-storage\bin\fix3\head.exe
+gate2 branch=<Astra-storage>\bin\fix3\head.exe
 round 1
   975 try 1 start 2026-10-25T05:37:45 quiet cpu=17,21,22,16,20 ; end 2026-10-25T05:40:37 cl/link-peak-during=1
   975 try 2 start 2026-10-25T05:41:17 quiet cpu=21,20,19,21,15 ; end 2026-10-25T05:44:04 cl/link-peak-during=0
@@ -2267,3 +2267,182 @@ Most rows were LOUD (base spread above 5 %), so the gate script judged only 4 of
 - The column addresses are identical for the base and the branch (a standalone probe printed every chunk's column addresses; they match to the byte).
 
 **Status.** The regression that reproduced as code is fixed. The remaining 1- and 2-component deltas are placement effects on this machine; their exact mechanism (cache-set or 4K-alias conflicts are suspected) needs hardware counters, which VTune cannot read here while the hypervisor runs. The 2 % gate itself cannot be judged on this machine until benchmarks can run on reserved P-cores: re-run `benchmark/s4_gate.ps1` there before relying on the small structural deltas (AddRemoveByID, CreateEntities, RemoveComponents, RangeForFive, +2 .. +6 %), which are the per-operation storage-kind checks the branch adds and are expected to remain.
+
+## Lane step 3 (component cap): gate measurements (2026-12-31)
+
+Base: `959af65` plus the two benchmark rows of `e2a027d`. Branch: `763680b`. Both sides build the same `benchmark/Benchmark.cpp`.
+
+**Judging rule.** Instruction counts decide, time confirms. A gate row more than 2% worse in instruction counts is a failure. Time is used only for rows where the base agrees with itself within 1% in the same run (column "time A/A %"); every other row cannot be judged on time.
+
+**Result.** Gate passed on instruction counts: 0 of 98 cells (49 rows, two compilers) are more than 2% worse; the worst is +1.60%. Time could judge 16 of the 49 rows, fewer than in earlier runs; one of those is more than 2% slower: `ArchetypeTransition/10000`, +2.4%.
+
+### Method
+
+Instruction counts: valgrind 3.25.1 (callgrind) under WSL2 Arch Linux on an i7-12700K, gcc 16.2.1 and clang 22.1.8, the repo's `Release` flags (`-O3 -flto -march=native`) plus `-mno-gfni` on both sides.
+- valgrind 3.25.1 cannot decode GFNI. Without the flag the branch's clang binary stops on `vgf2p8affineqb`. The base's clang binary is bit-identical with and without it, so the branch's clang counts are for a build that differs slightly from the native one.
+- Only the timed loop is counted: callgrind dumps at `State::PauseTiming` and `State::ResumeTiming`, and only the parts that end at `PauseTiming` are summed. Setup, teardown and `PauseTiming` sections are excluded.
+- `--trace-children=yes` is needed: `BENCHMARK_MAIN` re-executes the binary to turn ASLR off.
+- Each value is (count at 5 iterations - count at 1 iteration) / 4, so first-iteration work is excluded.
+- Repeatability: in the first measurement all 49 gate rows in all four binaries were measured twice, and all 196 pairs were identical to the instruction. This measurement is one run per binary; 192 of its 196 base values equal the first one.
+- "base" and "branch" are instructions per item: per entity, per lookup (`GetMultipleComponents`) or per add or remove (`ArchetypeTransition`). "0.00" in `IterateTwoComponentsOne` means fewer than 0.005.
+- gcc reduces the `IterateSingleComponent` loop to a counter (4 instructions per 8 entities), so that gcc row measures no component access. The other gcc `Iterate` rows were not inspected.
+
+Time: MSVC `Release` on one Windows lab machine (20 logical processors), full speed requested and not refused. Arms base, base, branch, 9 rounds, each arm first three times. Median real time of 9 samples. "A/A" is the second base arm against the first; "branch" is the branch against the median of both base arms. The short reference row run before and after each round ranged from 10.6 us to 13.7 us (median 11.5 us).
+
+### Gate rows
+
+| benchmark | gcc base | gcc branch | gcc delta % | clang base | clang branch | clang delta % | time A/A % | time branch % | time verdict |
+|---|---|---|---|---|---|---|---|---|---|
+| BM_CreateEntities/10000 | 264.00 | 257.71 | -2.38 | 305.66 | 289.08 | -5.43 | +0.36 | +1.25 | not more than 2% slower |
+| BM_CreateEntities/100000 | 221.05 | 212.06 | -4.06 | 275.47 | 260.92 | -5.28 | +4.16 | -0.11 | cannot be judged |
+| BM_CreateEntities/1000000 | 216.43 | 207.03 | -4.34 | 272.78 | 258.28 | -5.31 | +2.47 | -10.40 | cannot be judged |
+| BM_CreateEntitiesBatch/10000 | 232.41 | 220.71 | -5.04 | 227.61 | 207.61 | -8.79 | +0.91 | +0.60 | not more than 2% slower |
+| BM_CreateEntitiesBatch/100000 | 187.29 | 173.88 | -7.16 | 195.63 | 178.96 | -8.52 | +1.26 | -1.99 | cannot be judged |
+| BM_CreateEntitiesBatch/1000000 | 182.04 | 168.27 | -7.57 | 192.31 | 175.76 | -8.61 | +3.87 | -7.78 | cannot be judged |
+| BM_CreateEntitiesTyped/10000 | 771.41 | 701.05 | -9.12 | 651.79 | 628.06 | -3.64 | +0.43 | -3.46 | not more than 2% slower |
+| BM_CreateEntitiesTyped/100000 | 712.93 | 643.51 | -9.74 | 605.97 | 588.01 | -2.96 | -0.96 | -6.35 | not more than 2% slower |
+| BM_ArchetypeTransition/10000 | 613.07 | 596.81 | -2.65 | 598.08 | 558.79 | -6.57 | +0.24 | +2.40 | more than 2% slower |
+| BM_ArchetypeTransition/100000 | 612.49 | 596.46 | -2.62 | 597.50 | 558.47 | -6.53 | +0.21 | +1.58 | not more than 2% slower |
+| BM_IterateSingleComponent/10000 | 0.58 | 0.55 | -4.34 | 4.05 | 4.04 | -0.41 | -1.90 | +0.52 | cannot be judged |
+| BM_IterateSingleComponent/100000 | 0.51 | 0.51 | -0.80 | 4.01 | 4.01 | -0.07 | +11.82 | +5.71 | cannot be judged |
+| BM_IterateSingleComponent/1000000 | 0.50 | 0.50 | -0.23 | 4.00 | 4.00 | -0.02 | +0.26 | +0.53 | not more than 2% slower |
+| BM_IterateTwoComponents/10000 | 0.74 | 0.70 | -5.00 | 6.08 | 6.06 | -0.35 | -3.81 | +17.95 | cannot be judged |
+| BM_IterateTwoComponents/100000 | 0.64 | 0.64 | -0.92 | 6.01 | 6.01 | -0.06 | +11.66 | +1.76 | cannot be judged |
+| BM_IterateTwoComponents/1000000 | 0.63 | 0.63 | -0.37 | 6.00 | 6.00 | -0.02 | +1.21 | +5.50 | cannot be judged |
+| BM_IterateTwoComponentsHalf/10000 | 0.41 | 0.38 | -7.67 | 3.08 | 3.05 | -0.78 | -9.13 | +6.17 | cannot be judged |
+| BM_IterateTwoComponentsHalf/100000 | 0.33 | 0.32 | -1.57 | 3.01 | 3.01 | -0.13 | -14.92 | +7.92 | cannot be judged |
+| BM_IterateTwoComponentsHalf/1000000 | 0.32 | 0.32 | -0.44 | 3.00 | 3.00 | -0.04 | +1.10 | +5.07 | cannot be judged |
+| BM_IterateTwoComponentsOne/10000 | 0.01 | 0.01 | -10.00 | 0.01 | 0.01 | -2.31 | -1.19 | -24.48 | cannot be judged |
+| BM_IterateTwoComponentsOne/100000 | 0.00 | 0.00 | -10.00 | 0.00 | 0.00 | -2.31 | +0.84 | -24.00 | not more than 2% slower |
+| BM_IterateTwoComponentsOne/1000000 | 0.00 | 0.00 | -10.00 | 0.00 | 0.00 | -2.31 | -0.48 | -23.87 | not more than 2% slower |
+| BM_IterateThreeComponents/10000 | 1.63 | 1.58 | -2.82 | 8.11 | 8.07 | -0.42 | +12.99 | +8.53 | cannot be judged |
+| BM_IterateThreeComponents/100000 | 1.52 | 1.51 | -0.52 | 8.02 | 8.01 | -0.07 | +4.82 | -2.15 | cannot be judged |
+| BM_IterateThreeComponents/1000000 | 1.51 | 1.51 | -0.22 | 8.01 | 8.00 | -0.03 | +1.11 | -1.35 | cannot be judged |
+| BM_IterateFiveComponents/10000 | 4.18 | 4.12 | -1.43 | 15.17 | 15.12 | -0.33 | -8.02 | -3.75 | cannot be judged |
+| BM_IterateFiveComponents/100000 | 4.03 | 4.02 | -0.28 | 15.03 | 15.02 | -0.06 | +11.34 | +1.40 | cannot be judged |
+| BM_IterateFiveComponents/1000000 | 4.02 | 4.01 | -0.15 | 15.01 | 15.01 | -0.03 | +2.03 | +2.29 | cannot be judged |
+| BM_RangeForSingleComponent/10000 | 5.04 | 5.05 | +0.14 | 8.05 | 8.06 | +0.04 | +9.66 | -0.78 | cannot be judged |
+| BM_RangeForSingleComponent/100000 | 5.01 | 5.01 | +0.02 | 8.01 | 8.01 | +0.01 | +7.24 | +5.73 | cannot be judged |
+| BM_RangeForSingleComponent/1000000 | 5.00 | 5.00 | +0.01 | 8.00 | 8.00 | +0.00 | +1.19 | +4.13 | cannot be judged |
+| BM_RangeForTwoComponents/10000 | 5.07 | 5.08 | +0.36 | 9.08 | 9.10 | +0.17 | -0.56 | -1.70 | not more than 2% slower |
+| BM_RangeForTwoComponents/100000 | 5.01 | 5.01 | +0.06 | 9.01 | 9.02 | +0.03 | +24.14 | +9.60 | cannot be judged |
+| BM_RangeForTwoComponents/1000000 | 5.00 | 5.00 | +0.02 | 9.00 | 9.01 | +0.01 | -0.34 | -1.62 | not more than 2% slower |
+| BM_RangeForTwoComponentsHalf/10000 | 3.06 | 3.07 | +0.42 | 5.07 | 5.08 | +0.30 | -5.39 | +0.67 | cannot be judged |
+| BM_RangeForTwoComponentsHalf/100000 | 3.01 | 3.01 | +0.07 | 5.01 | 5.01 | +0.05 | +1.69 | -6.14 | cannot be judged |
+| BM_RangeForTwoComponentsHalf/1000000 | 3.00 | 3.00 | +0.02 | 5.00 | 5.00 | +0.01 | +1.15 | +2.18 | cannot be judged |
+| BM_RangeForThreeComponents/10000 | 5.08 | 5.12 | +0.69 | 10.11 | 10.14 | +0.32 | +5.27 | -2.11 | cannot be judged |
+| BM_RangeForThreeComponents/100000 | 5.01 | 5.02 | +0.12 | 10.02 | 10.02 | +0.05 | +9.66 | +4.38 | cannot be judged |
+| BM_RangeForThreeComponents/1000000 | 5.01 | 5.01 | +0.05 | 10.01 | 10.01 | +0.02 | -0.08 | +0.26 | not more than 2% slower |
+| BM_RangeForFiveComponents/10000 | 6.14 | 6.24 | +1.60 | 16.16 | 16.20 | +0.23 | +1.37 | +4.53 | cannot be judged |
+| BM_RangeForFiveComponents/100000 | 6.03 | 6.04 | +0.31 | 16.03 | 16.04 | +0.04 | +18.72 | +3.33 | cannot be judged |
+| BM_RangeForFiveComponents/1000000 | 6.01 | 6.02 | +0.16 | 16.01 | 16.02 | +0.02 | +4.06 | -0.03 | cannot be judged |
+| BM_GetComponent/10000 | 81.00 | 76.00 | -6.17 | 35.00 | 34.00 | -2.86 | -1.05 | -13.25 | cannot be judged |
+| BM_GetComponent/100000 | 81.00 | 76.00 | -6.17 | 35.00 | 34.00 | -2.86 | +0.20 | -12.60 | not more than 2% slower |
+| BM_GetComponent/1000000 | 81.00 | 76.00 | -6.17 | 35.00 | 34.00 | -2.86 | -2.63 | -12.09 | cannot be judged |
+| BM_GetMultipleComponents/10000 | 77.00 | 72.00 | -6.49 | 79.00 | 75.00 | -5.06 | +0.19 | -15.55 | not more than 2% slower |
+| BM_GetMultipleComponents/100000 | 77.00 | 72.00 | -6.49 | 79.00 | 75.00 | -5.06 | +0.62 | -15.21 | not more than 2% slower |
+| BM_GetMultipleComponents/1000000 | 77.00 | 72.00 | -6.49 | 79.00 | 75.00 | -5.06 | -0.10 | -15.23 | not more than 2% slower |
+
+### Where time and counts disagree
+
+Besides the run in the table (`763680b`), four runs timed the branch against the same base, computed the same way: `d95f121` without padding, `d95f121` with functions padded by 64 bytes, and `763680b` padded by 16 and by 48 bytes. `d95f121` is the commit before `763680b`, which changed the component-kind lookup and also force-inlined `FindSparse` and `FindSparseEntry`. The padded runs measured a subset of the rows.
+
+- `ArchetypeTransition`: +2.4% (10k) and +1.6% (100k) on time with counts below the base. The padded runs gave +1.4% to +2.2%; the unpadded run of `d95f121` gave +1.8% (10k) and +3.0% (100k, A/A +0.20%, so judgeable). The cause was not established.
+- `IterateTwoComponents/1000000` cannot be judged in this run, but was +5.5% here and +6.4% to +7.4% in the four other runs, three of them judgeable and three with functions padded differently, so padding does not explain it. The entity loop is instruction for instruction the one of `0016ff1`, which measured about +2%; only its registers and its address within a cache line differ. The one call added per chunk cannot be the cause: the row has 74 chunks. The base's loop has the same number of instructions with the two writes in the other order.
+- `IterateTwoComponentsHalf/1000000` ranged from +0.8% to +5.6% across the five runs, with the same number of instructions per entity as the base, which points to code placement.
+- `RangeForFiveComponents/10000` ranged from +2.2% to +8.1% across the five runs, two of them judgeable (`d95f121`: +2.2% unpadded, +6.1% padded). MSVC spends one or two more instructions per entity (about 40) on addressing.
+- `RangeForThreeComponents/1000000` was +2.3% in the unpadded run of `d95f121` (A/A -0.38%, so judgeable) and +0.2% to +0.7% in the three runs of `763680b`, all judgeable.
+
+### Recorded rows (not gated)
+
+Counted once each at 1 and 5 iterations. `Parallel` rows are not counted (thread scheduling). Time as above.
+
+| benchmark | gcc delta % | clang delta % | time A/A % | time branch % |
+|---|---|---|---|---|
+| BM_AddComponents/10000 | -0.24 | -9.25 | -0.25 | -1.12 |
+| BM_AddComponents/100000 | +0.12 | -9.00 | -0.02 | -0.10 |
+| BM_AddComponents/1000000 | +0.17 | -9.00 | -0.56 | -1.08 |
+| BM_RemoveComponents/10000 | -8.34 | -10.65 | +1.08 | -0.79 (cannot be judged) |
+| BM_RemoveComponents/100000 | -8.13 | -10.43 | -0.76 | -2.11 |
+| BM_RemoveComponents/1000000 | -8.19 | -10.50 | -0.68 | -6.52 |
+| BM_AddComponentsBatch/10000 | +0.67 | -0.38 | +0.59 | +0.13 |
+| BM_AddComponentsBatch/100000 | +0.95 | +0.07 | +0.81 | -0.70 |
+| BM_AddComponentsBatch/1000000 | +1.00 | +0.12 | +0.26 | -0.89 |
+| BM_RemoveComponentsBatch/10000 | -0.69 | -1.95 | +0.35 | -0.62 |
+| BM_RemoveComponentsBatch/100000 | -1.23 | -1.81 | +0.31 | -2.70 |
+| BM_RemoveComponentsBatch/1000000 | -0.42 | -1.75 | -0.28 | -3.79 |
+| BM_ForEachChild/1000 | -37.68 | +1.59 | +1.68 | -11.55 (cannot be judged) |
+| BM_ForEachChild/10000 | -37.87 | +1.64 | +0.56 | -11.13 |
+| BM_ForEachChild/100000 | -38.28 | +1.67 | -0.50 | -9.62 |
+| BM_ForEachDescendant/1000 | +1.63 | +1.83 | +0.69 | -13.14 |
+| BM_ForEachDescendant/10000 | +1.40 | +1.54 | -1.17 | -15.59 (cannot be judged) |
+| BM_ForEachDescendant/100000 | +1.39 | +1.54 | -1.26 | -14.84 (cannot be judged) |
+| BM_ForEachAncestor/1000 | -35.63 | +1.60 | +1.60 | -15.20 (cannot be judged) |
+| BM_ForEachAncestor/10000 | -35.93 | +1.53 | +1.14 | -13.87 (cannot be judged) |
+| BM_ForEachAncestor/100000 | -35.96 | +1.54 | -1.43 | -9.36 (cannot be judged) |
+| BM_ForEachLink/1000 | -37.82 | +1.81 | +0.98 | -13.96 |
+| BM_ForEachLink/10000 | -37.84 | +1.73 | -0.58 | -12.36 |
+| BM_ForEachLink/100000 | -38.28 | +1.67 | -1.85 | -10.95 (cannot be judged) |
+| BM_AddRemoveByID/1000 | -2.66 | -6.00 | -1.20 | +1.76 (cannot be judged) |
+| BM_AddRemoveByID/10000 | -1.90 | -5.25 | +0.28 | +1.45 |
+| BM_AddRemoveByID/100000 | -1.85 | -5.23 | -0.45 | +2.33 |
+| BM_CommandBufferAddRemove/1000 | -1.76 | -4.39 | +0.63 | +0.23 |
+| BM_CommandBufferAddRemove/10000 | -1.25 | -3.85 | -1.32 | +1.65 (cannot be judged) |
+| BM_CommandBufferAddRemove/100000 | -1.20 | -3.83 | -0.25 | +0.83 |
+| BM_Storage_IdentityChurn_Table/10000 | -1.27 | -5.87 | -0.14 | +0.52 |
+| BM_Storage_IdentityChurn_Table/100000 | -1.25 | -6.01 | +0.21 | -0.45 |
+| BM_Storage_IdentityChurn_Universal/10000 | -1.15 | -6.64 | +0.33 | +2.01 |
+| BM_Storage_IdentityChurn_Universal/100000 | -1.10 | -6.65 | +0.51 | +2.09 |
+| BM_Storage_AddRemoveChurn_Table/1000 | -4.66 | -6.73 | +0.02 | +2.44 |
+| BM_Storage_AddRemoveChurn_Table/10000 | -3.95 | -6.03 | -0.64 | +2.83 |
+| BM_Storage_AddRemoveChurn_Table/100000 | -3.93 | -6.03 | +0.01 | +1.57 |
+| BM_Storage_AddRemoveChurn_Sparse/1000 | +2.78 | -2.55 | +0.96 | +4.81 |
+| BM_Storage_AddRemoveChurn_Sparse/10000 | +2.82 | -2.59 | +0.42 | +6.52 |
+| BM_Storage_AddRemoveChurn_Sparse/100000 | +2.82 | -2.59 | -0.34 | +5.91 |
+| BM_Storage_FilteredIter_Table/100000/1 | -6.05 | -4.08 | -0.20 | -13.31 |
+| BM_Storage_FilteredIter_Table/100000/50 | -0.41 | -0.32 | +1.01 | -2.49 (cannot be judged) |
+| BM_Storage_FilteredIter_Table/100000/99 | -0.25 | -0.20 | -0.56 | +1.27 |
+| BM_Storage_FilteredIter_Sparse/100000/1 | +0.03 | -0.88 | -3.14 | -0.64 (cannot be judged) |
+| BM_Storage_FilteredIter_Sparse/100000/50 | +0.00 | -0.04 | +0.83 | -7.33 |
+| BM_Storage_FilteredIter_Sparse/100000/99 | +0.00 | -0.03 | +0.08 | -2.66 |
+| BM_Storage_SoleIter_Table/100000/1 | -7.87 | -5.98 | -0.10 | +3.18 |
+| BM_Storage_SoleIter_Table/100000/50 | -0.63 | -0.52 | -0.16 | +0.38 |
+| BM_Storage_SoleIter_Table/100000/99 | -0.38 | -0.32 | -0.31 | +2.34 |
+| BM_Storage_SoleIter_Sparse/100000/1 | -23.13 | -17.02 | +0.12 | -2.57 |
+| BM_Storage_SoleIter_Sparse/100000/50 | -23.16 | -17.05 | +0.01 | -3.00 |
+| BM_Storage_SoleIter_Sparse/100000/99 | -23.16 | -17.05 | -0.19 | -2.81 |
+| BM_Storage_SparseDrivenWrite_Serial/100000/50/real_time | -23.32 | -17.44 | +0.52 | -1.22 |
+| BM_Storage_SparseDrivenWrite_Serial/1000000/50/real_time | -23.32 | -17.44 | +0.41 | -1.58 |
+| BM_Storage_RandomGet_Table/10000 | -6.10 | -2.70 | -0.34 | -18.00 |
+| BM_Storage_RandomGet_Table/100000 | -6.10 | -2.70 | -0.25 | -14.46 |
+| BM_Storage_RandomGet_Table/1000000 | -6.10 | -2.70 | -0.45 | -14.86 |
+| BM_Storage_RandomGet_Sparse/10000 | -4.70 | -5.08 | -1.17 | -18.77 (cannot be judged) |
+| BM_Storage_RandomGet_Sparse/100000 | -4.70 | -5.08 | +0.29 | -0.44 |
+| BM_Storage_RandomGet_Sparse/1000000 | -4.70 | -5.08 | +2.04 | -2.04 (cannot be judged) |
+| BM_Storage_RandomGet_Universal/10000 | -1.29 | -11.98 | -1.95 | -8.76 (cannot be judged) |
+| BM_Storage_RandomGet_Universal/100000 | -1.29 | -11.98 | -2.14 | -0.39 (cannot be judged) |
+| BM_Storage_RandomGet_Universal/1000000 | -1.29 | -11.98 | +1.08 | -1.50 (cannot be judged) |
+| BM_ParallelForEachDescendant/1000 | not counted | not counted | -0.14 | -6.43 |
+| BM_ParallelForEachDescendant/10000 | not counted | not counted | -0.54 | +1.25 |
+| BM_ParallelForEachDescendant/100000 | not counted | not counted | -0.23 | +1.81 |
+| BM_Storage_SparseDrivenWrite_Parallel/100000/50/real_time | not counted | not counted | -0.81 | -3.68 |
+| BM_Storage_SparseDrivenWrite_Parallel/1000000/50/real_time | not counted | not counted | +1.29 | -4.39 (cannot be judged) |
+
+Only `AddRemoveChurn_Sparse` is more than 2% worse in counts (gcc, +2.8%) and it is +5% to +7% on MSVC time (it was +15%): an add and a remove ask several tables about the component id, and each has a test for ids of 256 and more that the base's fixed arrays did not need.
+
+`SoleIter_Sparse` and `SparseDrivenWrite_Serial` were +10% to +14%. The sparse-driven walk compared the archetype's mask, now four words, for every entity. It now does so only when the view excludes a table type.
+
+### What earlier measurements found
+
+| Branch | Counts more than 2% worse | What it led to |
+|---|---|---|
+| `54a928a` | 14 of 98 cells: `GetComponent`, `GetMultipleComponents` (both compilers), `ArchetypeTransition` (gcc) | one hot-or-cold test per typed access; cold and rare walks out of line (`0016ff1`) |
+| `0016ff1` | 0 of 98 cells | the MSVC slowdowns that the counts cannot see, below |
+
+Fixed on MSVC since `0016ff1`:
+- `FilteredIter_Table` was 3 to 4 times slower than the base (+223% to +338%). In the base the loop keeps the sum that the callback captures by reference in a register; on the branch it re-read it from memory for every entity (`add qword ptr [sum], rcx`), so each entity waited for the store of the previous one. The cause was the inlined column stamp in front of the loop, which tests the same column ordinals that select the arrays. Taking the stamp out restores the base's loop, so on MSVC it is a call of its own now, one per chunk. Integer sums and counters over two or more written components had the same fault in every callback shape tried; floating-point sums did not.
+- `IterateTwoComponentsOne` was +8.5% to +9.1%. It visits one entity, so it shows the fixed cost of a walk: the column ordinals were resolved in a call, which stored two 4-byte values that the caller read back with one 8-byte load, and such a load waits until both stores are done. One or two components are resolved inline again. Three or more still go through the call, because five inline lookups cost `IterateFiveComponents` the inlining of its callback.
+
+### AstraTest size (information)
+
+gcc `Release` on Linux, bytes, base to `54a928a`: 475,256,232 to 536,716,048 with symbols (+12.9%); 16,717,792 to 18,050,432 stripped (+8.0%). The branch also has more tests.

@@ -1,4 +1,4 @@
-// Compile check: 64-bit entity configuration (32-bit version).
+// Compile check: the default layout, spelled explicitly (64-bit entity, 32-bit version).
 #define ASTRA_ENTITY_BITS 64
 #define ASTRA_ENTITY_VERSION_BITS 32
 #include <Astra/Astra.hpp>

@@ -180,18 +180,18 @@ namespace Astra
 
     private:
         // One-time diagnostic (Astra "now" batch). With slot retirement, the
-        // fresh-id space is a world's lifetime budget: about 16.7M ids x
-        // VERSION_MASK creates at the default 24/8 split. It is logged once per
+        // fresh-id space is a world's lifetime budget: about ID_MASK ids x
+        // VERSION_MASK creates (2^32 - 1 of each in the default build). It is logged once per
         // stack so a create loop cannot flood the sink.
         void NoteFreshIdsExhausted() noexcept
         {
             if (m_exhaustionLogged)
                 return;
             m_exhaustionLogged = true;
-            ASTRA_LOG_WARN("Astra: entity ids exhausted -- every id is in use or retired; Create() returns Entity::Invalid() until one is freed. A long-running world should build with ASTRA_ENTITY_BITS=64.");
+            ASTRA_LOG_WARN("Astra: entity ids exhausted -- every id is in use or retired; Create() returns Entity::Invalid() until one is freed.");
         }
 
-        SmallVector<RecycledEntry, 256> m_recycledIDs;  // 256 entries inline (~1.25KB)
+        SmallVector<RecycledEntry, 256> m_recycledIDs;  // 256 entries inline (sizeof(RecycledEntry) * 256; the size follows the build's id/version widths)
         IDType m_nextID = 0;
         bool m_exhaustionLogged = false;
     };

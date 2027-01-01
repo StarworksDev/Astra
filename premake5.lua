@@ -23,6 +23,23 @@ local function astraMacArchitecture()
     return "ARM64"
 end
 
+newoption {
+    trigger = "entity-width",
+    value = "TOTALxVERSION",
+    description = "Override ASTRA_ENTITY_BITS/VERSION_BITS for AstraBenchmark only (e.g. 32x8); the binary lands in its own bin folder"
+}
+
+-- AstraBenchmark width override (--entity-width=TOTALxVERSION). Nothing else reads it.
+local benchWidthTotal, benchWidthVersion, benchWidthTag
+do
+    local w = _OPTIONS["entity-width"]
+    if w then
+        local t, v = w:match("^(%d+)x(%d+)$")
+        if not t then error("--entity-width expects TOTALxVERSION, e.g. 32x8") end
+        benchWidthTotal, benchWidthVersion, benchWidthTag = t, v, "-w" .. t .. "x" .. v
+    end
+end
+
 workspace "Astra"
     architecture "x64"
     filter "system:macosx"
@@ -66,27 +83,13 @@ workspace "Astra"
                 "include/Astra/**.cpp"
             }
         
-        project "AstraTest"
-            kind "ConsoleApp"
-            language "C++"
-            cppdialect "C++20"
-            staticruntime "on"
-            location "ide"  -- Project files go to ide folder
-            
-            targetdir ("bin/" .. outputdir .. "/%{prj.name}")
-            objdir ("bin-int/" .. outputdir .. "/%{prj.name}")
-            
-            files
-            {
-                "tests/**.hpp",
-                "tests/**.cpp"
-            }
-
-            removefiles
-            {
-                "tests/Compile/**.hpp",
-                "tests/Compile/**.cpp"
-            }
+        -- Everything the test binaries share: includes, GoogleTest (as SYSTEM includes),
+        -- links, warning flags and the per-configuration filters.
+        -- AstraTest and the width-variant binaries (astraTestVariant) all call this.
+        local function astraTestSettings()
+            -- The repo's tests/ directory (WidthVariantGuard scans it; the Legacy
+            -- binary loads its checked-in v6 blobs from it).
+            defines { "ASTRA_TEST_SOURCE_DIR=\"" .. path.getabsolute("tests") .. "\"" }
 
             includedirs
             {
@@ -111,19 +114,6 @@ workspace "Astra"
             links
             {
                 "GoogleTest"
-            }
-
-            -- TEST-BINARY-ONLY ceiling raise (human-approved 2026-08-09): the shared
-            -- AstraTest process mints ComponentIDs process-wide across every suite in
-            -- this binary, and that budget is now fully exhausted at the shipped
-            -- default of 128 (ComponentModule Task 4's two new reflected probe types
-            -- tipped SystemSchedulerResourceConflict over the ceiling -- Bitmap.hpp's
-            -- fatal "index < Bits" guard, exit code 3). Raising it here only widens
-            -- AstraTest's own headroom; the shipped default (Component.hpp) stays 128
-            -- for every other target (Astra, AstraBenchmark, AstraStudio, ...).
-            defines
-            {
-                "ASTRA_MAX_COMPONENTS=192"
             }
 
             filter "system:windows"
@@ -234,8 +224,10 @@ workspace "Astra"
                 rtti "off"
 
             filter {}
+            filter {}
+        end
 
-        project "AstraBenchmark"
+        project "AstraTest"
             kind "ConsoleApp"
             language "C++"
             cppdialect "C++20"
@@ -244,6 +236,33 @@ workspace "Astra"
             
             targetdir ("bin/" .. outputdir .. "/%{prj.name}")
             objdir ("bin-int/" .. outputdir .. "/%{prj.name}")
+            
+            files
+            {
+                "tests/**.hpp",
+                "tests/**.cpp"
+            }
+
+            removefiles
+            {
+                "tests/Compile/**.hpp",
+                "tests/Compile/**.cpp",
+                "tests/Variant/**.hpp",
+                "tests/Variant/**.cpp"
+            }
+
+            astraTestSettings()
+
+
+        project "AstraBenchmark"
+            kind "ConsoleApp"
+            language "C++"
+            cppdialect "C++20"
+            staticruntime "on"
+            location "ide"  -- Project files go to ide folder
+            
+            targetdir ("bin/" .. outputdir .. "/%{prj.name}" .. (benchWidthTag or ""))
+            objdir ("bin-int/" .. outputdir .. "/%{prj.name}" .. (benchWidthTag or ""))
             
             files
             {
@@ -269,6 +288,10 @@ workspace "Astra"
             {
                 "BENCHMARK_STATIC_DEFINE"   -- Required when linking static benchmark lib
             }
+
+            if benchWidthTotal then
+                defines { "ASTRA_ENTITY_BITS=" .. benchWidthTotal .. "LLU", "ASTRA_ENTITY_VERSION_BITS=" .. benchWidthVersion .. "LLU" }
+            end
             
             filter "system:windows"
                 systemversion "latest"
@@ -449,6 +472,47 @@ workspace "Astra"
         end
         astraCompileCheck("AstraCompile16", "tests/Compile/Entity16Main.cpp")
         astraCompileCheck("AstraCompile64", "tests/Compile/Entity64Main.cpp")
+
+        -- Width-variant test binaries: the tests that only a particular entity
+        -- width can run (a slot driven to VERSION_MASK needs a narrow version
+        -- field; hand-stamped pre-v7 archives need the legacy width) live under
+        -- tests/Variant/<dir> and build here with the same settings as AstraTest
+        -- but their own ASTRA_ENTITY_BITS / ASTRA_ENTITY_VERSION_BITS, plus any
+        -- extraDefines the variant needs.
+        local function astraTestVariant(name, entityBits, versionBits, dir, extraDefines)
+            project(name)
+                kind "ConsoleApp"
+                language "C++"
+                cppdialect "C++20"
+                staticruntime "on"
+                location "ide"
+                targetdir ("bin/" .. outputdir .. "/%{prj.name}")
+                objdir ("bin-int/" .. outputdir .. "/%{prj.name}")
+                files
+                {
+                    dir .. "/**.cpp",
+                    dir .. "/**.hpp",
+                    "tests/TestMain.cpp",
+                    "tests/Support/**.hpp"
+                }
+                defines
+                {
+                    "ASTRA_ENTITY_BITS=" .. entityBits,
+                    "ASTRA_ENTITY_VERSION_BITS=" .. versionBits
+                }
+                if extraDefines then
+                    defines(extraDefines)
+                end
+                astraTestSettings()
+        end
+        astraTestVariant("AstraTestNarrow", 16, 8, "tests/Variant/Narrow")
+        -- Its checked-in v6 blobs were written by a build whose component mask had
+        -- 3 words (192 ids), so its archetype records carry 3 mask words.
+        astraTestVariant("AstraTestLegacy", 32, 8, "tests/Variant/Legacy",
+            { "ASTRA_LEGACY_ARCHIVE_MASK_WORDS=3" })
+        -- Default widths; its global environment uses up the hot component ids, so every
+        -- type but Position and Velocity takes the cold path.
+        astraTestVariant("AstraTestCold", 64, 32, "tests/Variant/Cold")
 
     group ""
     

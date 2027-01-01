@@ -177,7 +177,7 @@ TEST(ComponentStorageRelease, ReleasingTheLastSparseBlockKeepsTheEnableableSwapR
     reg.DestroyEntity(a);   // swap-remove: b moves from slot 1 into slot 0
     ASSERT_EQ(am->GetEntityRecord(b)->location.GetEntityIndex(), 0u);
     EXPECT_FALSE(reg.IsEnabled<Timer>(b)) << "b's disabled bit must follow it into slot 0";
-    EXPECT_FALSE(chunk->IsDisabled(am->GetEntityRecord(b)->archetype->GetColumnMeta().idToColumn[Astra::TypeID<Timer>::Value()], 1))
+    EXPECT_FALSE(chunk->IsDisabled(am->GetEntityRecord(b)->archetype->GetColumnMeta().ColumnOf(Astra::TypeID<Timer>::Value()), 1))
         << "the vacated tail slot's bit is cleared";
 }
 

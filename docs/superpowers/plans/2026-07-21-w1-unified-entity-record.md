@@ -30,7 +30,7 @@ Copied verbatim from the spec — every task must honor all of these:
 "C:/Program Files/Microsoft Visual Studio/18/Community/MSBuild/Current/Bin/MSBuild.exe" Astra.sln -p:Configuration=Debug -p:Platform=x64 -m
 
 # Regenerate the solution after ADDING a new source/test file:
-D:/dev/_shared/tools/premake5 vs2022
+premake5 vs2022
 
 # Run the tests (per config):
 bin/Debug-windows-x86_64/AstraTest/AstraTest.exe
@@ -291,7 +291,7 @@ TEST(EntityRecordTable, ForEachRecordVisitsOnlyLiveSlots)
 
 - [ ] **Step 2: Regenerate the solution and confirm the new tests FAIL to compile**
 
-Run: `D:/dev/_shared/tools/premake5 vs2022` then build Debug.
+Run: `premake5 vs2022` then build Debug.
 Expected: FAIL — `SetRecord`/`GetRecord`/`ForEachRecord` do not exist yet.
 
 - [ ] **Step 3: Widen the `Segment` payload**

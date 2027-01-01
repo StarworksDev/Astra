@@ -31,3 +31,32 @@ TEST(CommandBufferAlignment, Align16SurvivesParityShiftingPredecessor)
     EXPECT_EQ(got->v[2], 3.0f);
     EXPECT_EQ(got->v[3], 4.0f);
 }
+
+// Entity arrays are stored right after their payload struct, so the struct
+// size must be a multiple of alignof(Entity); a bare uint32 count leaves the
+// array 4 bytes off and typed Entity access is undefined behaviour.
+TEST(CommandBufferAlignment, EntityArrayPayloadsAreEntityAligned)
+{
+    using namespace Astra;
+    EXPECT_EQ(sizeof(CreateEntitiesPayload) % alignof(Entity), 0u);
+    EXPECT_EQ(sizeof(DestroyEntitiesPayload) % alignof(Entity), 0u);
+    EXPECT_EQ(sizeof(AddComponentBatchPayload) % alignof(Entity), 0u);
+    EXPECT_EQ(sizeof(RemoveComponentBatchPayload) % alignof(Entity), 0u);
+    EXPECT_EQ(sizeof(CommandHeader) % alignof(Entity), 0u);
+}
+
+TEST(CommandBufferAlignment, BatchEntityCommandsRoundTrip)
+{
+    Astra::Registry reg;
+    Astra::CommandBuffer cmd(&reg);
+
+    Astra::Entity created[3];
+    cmd.CreateEntities(3, created);
+    ASSERT_TRUE(cmd.Execute().IsOk());
+    for (auto e : created) EXPECT_TRUE(reg.IsValid(e));
+
+    Astra::CommandBuffer destroy(&reg);
+    destroy.DestroyEntities(std::span<const Astra::Entity>(created, 3));
+    ASSERT_TRUE(destroy.Execute().IsOk());
+    for (auto e : created) EXPECT_FALSE(reg.IsValid(e));
+}

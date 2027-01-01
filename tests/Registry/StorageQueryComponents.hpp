@@ -1,8 +1,8 @@
 #pragma once
 
 // Storage-policies query suite (Tasks 22-30): test components + helpers. ONE new
-// TypeID only (SpTag; the binary shares one ASTRA_MAX_COMPONENTS id space -- see the
-// budget note in tests/TestComponents.hpp). SpB and SpE are chunk C's types (Task 16's
+// type only (SpTag; reuse keeps the binary small, see the note in
+// tests/TestComponents.hpp). SpB and SpE are chunk C's types (Task 16's
 // SparseStructureTestComponents.hpp), brought in by using-declarations, so they mint no
 // id. The Sparse data type is Astra::Test::PosS (Task 3);
 // Universal variants reuse Table types (Health, Timer, TrackedPos, TrackedVel)

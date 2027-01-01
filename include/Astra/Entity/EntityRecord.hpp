@@ -30,6 +30,7 @@ namespace Astra
         Entity::VersionType  version   = 0;        // 0 ⇒ dead/empty (NULL_VERSION)
     };
 
+    static_assert(sizeof(EntityRecord) == 32, "EntityRecord must stay 32 bytes at every entity width");
     static_assert(std::is_trivially_copyable_v<EntityRecord>,
         "EntityRecord must be trivially copyable so the paged table can memcpy/relocate slots");
     static_assert(std::is_trivially_destructible_v<EntityRecord>,

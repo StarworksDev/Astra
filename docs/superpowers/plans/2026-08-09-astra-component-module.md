@@ -13,7 +13,7 @@
 - Branch: `feature/component-module` off `dev`. Finish = local FF-merge to dev, delete branch, do NOT push.
 - Build: `"C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" Astra.sln -p:Configuration=Debug -p:Platform=x64 -m` (also Release/Dist for the final gate). Build the whole solution — `-t:AstraTest` does not work.
 - Test run: `bin/Debug-windows-x86_64/AstraTest/AstraTest.exe` (GoogleTest). Filter with `--gtest_filter=ComponentModule*`.
-- If `Astra.sln`/`ide/` are absent (fresh worktree) or a new test file is added, regenerate: `D:\dev\_shared\tools\premake5 vs2022` in the repo root.
+- If `Astra.sln`/`ide/` are absent (fresh worktree) or a new test file is added, regenerate: `premake5 vs2022` in the repo root.
 - **TypeID ceiling:** the test binary is near the 128-ComponentID ceiling. Every new probe type must be namespace-scoped with a unique prefixed namespace (`Astra_Test_Mod*`), and this plan adds **at most 7 new component-id-consuming types total**. Do not add more; reuse the ones defined here across sections of the same file.
 - `ASTRA_ENSURE_ALWAYS(cond, msg)` is a non-fatal log-and-continue **expression** (see `tests/Core/AssertTest.cpp:208`). Refusal paths must ALSO be observable (empty handle / nullptr / no-op) — never rely on ENSURE to stop execution.
 - Lock order: `m_registrationMutex` → meta mutex, never reversed. **No user code (reflect builder bodies) under either lock.** Descriptor building (traits + fn-pointer addresses) is not user code and may run under lock.
@@ -124,7 +124,7 @@ TEST(MetaRebind, EraseGuardsComponentLinkedHashes)
 
 - [ ] **Step 2: Regenerate the solution and run the test to verify it fails**
 
-Run: `D:\dev\_shared\tools\premake5 vs2022`, build Debug, then
+Run: `premake5 vs2022`, build Debug, then
 `bin/Debug-windows-x86_64/AstraTest/AstraTest.exe --gtest_filter=MetaRebind*`
 Expected: compile FAILURE — `MetaFactory` and `RebindInPlace` do not exist.
 

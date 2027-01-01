@@ -383,7 +383,7 @@ git commit -m "perf(archetype): array-indexed per-archetype edges; delete Archet
 - [ ] **Step 1: Rebuild the Astra benchmark + run all three**
 
 Rebuild `bench_astra.exe` (public API unchanged, so `bench_astra.cpp` compiles as-is):
-`cmd //c '"D:\dev\starworks\Astra\bench-compare\build_one.bat" /std:c++20 /O2 /DNDEBUG /EHsc /I..\include /I..\vendor\Mosaic\include bench_astra.cpp advapi32.lib'`
+`cmd //c '"build_one.bat" /std:c++20 /O2 /DNDEBUG /EHsc /I..\include /I..\vendor\Mosaic\include bench_astra.cpp advapi32.lib'`
 Run `./bench_astra.exe`, `./bench_entt.exe`, `./bench_flecs.exe` (EnTT/flecs unchanged). Capture the CSV; median of a few Astra runs.
 
 - [ ] **Step 2: Update RESULTS.md + sanity-check**

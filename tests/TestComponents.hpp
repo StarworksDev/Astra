@@ -9,6 +9,10 @@
 #include <vector>
 #include "Astra/Component/Component.hpp"
 
+// The shared test components. Reuse one of these before declaring a new type: every
+// component type instantiates its own storage and view code, so reuse keeps the test
+// binaries small. There is no limit on component types; ids past the hot threshold
+// (kHotComponentThreshold) take the cold path.
 namespace Astra::Test
 {
     // 1. Basic position component (trivially copyable)
@@ -365,7 +369,7 @@ namespace Astra::Test
     };
 
     // Change-detection suite (spec 2026-09-10 §3.2): the ONLY two change-tracked
-    // types in the test binary (TypeID budget). TrackedVel is also enableable so the
+    // types in the test binary (reuse them). TrackedVel is also enableable so the
     // enabled+changed union run-scan can be tested without a third type.
     struct TrackedPos
     {
@@ -387,8 +391,8 @@ namespace Astra::Test
     static_assert(Component<TrackedPos> && Component<TrackedVel>);
 
     // Storage-policies suite (spec 2026-10-01 s3.2, s9.1): Position's Sparse twin --
-    // same fields, ctor and equality; only the storage trait differs. ONE TypeID
-    // (budget): every storage test that needs a Sparse data type reuses it.
+    // same fields, ctor and equality; only the storage trait differs. Every
+    // storage test that needs a Sparse data type reuses it.
     struct PosS
     {
         static constexpr auto AstraStorage = Astra::Storage::Sparse;
@@ -400,7 +404,7 @@ namespace Astra::Test
     static_assert(Component<PosS>);
 
     // Enableable Table tag (spec 2026-10-01 s3.2, second bullet): an empty type that opts
-    // into AstraEnableable gets a BIT-ONLY archetype column. ONE TypeID (budget).
+    // into AstraEnableable gets a BIT-ONLY archetype column.
     struct EnTag
     {
         static constexpr bool AstraEnableable = true;

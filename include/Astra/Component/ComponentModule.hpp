@@ -157,7 +157,7 @@ namespace Astra
             // compile-time values; only the id assignment touches context state.
             const ComponentID id = m_context->GetOrAssignComponentID(
                 TypeID<T>::Hash(), TypeID<T>::Name(), MakeTypeIdentity<T>());
-            if (id == INVALID_COMPONENT || id >= MAX_COMPONENTS)
+            if (id == INVALID_COMPONENT)
                 return;                                    // refused type: never owned
 
             MetaBuildFn thunk = Detail::MetaFactory<T>::fn ? &Detail::BuildMetaThunk<T> : nullptr;

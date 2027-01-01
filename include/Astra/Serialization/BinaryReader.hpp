@@ -18,6 +18,7 @@
 
 #include "BinaryArchive.hpp"
 #include "Compression/Compression.hpp"
+#include "../Core/Log.hpp"
 #include "../Core/Result.hpp"
 #include "../Core/TypeID.hpp"
 
@@ -165,6 +166,23 @@ namespace Astra
                 return Result<BinaryHeader, SerializationError>::Err(SerializationError::UnsupportedVersion);
             }
             
+            {
+                const EntityWidths archive = header.ArchiveWidths();
+                if (archive.entity != kBuildEntityWidths.entity
+                    || archive.version != kBuildEntityWidths.version
+                    || archive.tag != kBuildEntityWidths.tag)
+                {
+                    m_error = SerializationError::EntityWidthMismatch;
+                    const std::string msg = "Astra: archive entity widths "
+                        + std::to_string(archive.entity) + "/" + std::to_string(archive.version) + "/" + std::to_string(archive.tag)
+                        + " do not match this build's "
+                        + std::to_string(kBuildEntityWidths.entity) + "/" + std::to_string(kBuildEntityWidths.version) + "/" + std::to_string(kBuildEntityWidths.tag)
+                        + "; binary archives do not migrate across entity widths";
+                    ASTRA_LOG_ERROR(msg);
+                    return Result<BinaryHeader, SerializationError>::Err(SerializationError::EntityWidthMismatch);
+                }
+            }
+
             if (!header.IsEndianCompatible())
             {
                 m_error = SerializationError::EndiannessMismatch;
@@ -185,7 +203,7 @@ namespace Astra
          * Read a potentially compressed block of data
          * Automatically handles decompression if needed
          */
-        Result<std::vector<uint8_t>, SerializationError> ReadCompressedBlock()
+        Result<std::vector<uint8_t>, SerializationError> ReadCompressedBlock(uint64_t maxFrameBytes = UINT64_MAX)
         {
             if (m_error != SerializationError::None)
             {
@@ -203,6 +221,15 @@ namespace Astra
                 return Result<std::vector<uint8_t>, SerializationError>::Err(m_error);
             }
             
+            // v7 framing: the frame (these two sizes + its body) must fit the u64 prefix
+            // that announced it, so a corrupt frame cannot claim, allocate or inflate past it.
+            const uint64_t frameBytes = 2 * sizeof(uint32_t) + (compressedSize == 0 ? originalSize : compressedSize);
+            if (frameBytes > maxFrameBytes)
+            {
+                m_error = SerializationError::CorruptedData;
+                return Result<std::vector<uint8_t>, SerializationError>::Err(SerializationError::CorruptedData);
+            }
+
             if (compressedSize == 0)
             {
                 // Data is uncompressed
@@ -268,6 +295,57 @@ namespace Astra
             }
         }
         
+        /**
+         * Format v7: read one "u64 n + n bytes" payload and hand its plain bytes to
+         * `decode(BinaryReader& sub)` (returns bool) through a checksum-off sub-reader.
+         * LZ4 archives carry a WriteCompressedBlock frame of exactly n bytes; None archives
+         * carry n raw bytes read in ONE call (mirroring the writer's single WriteBytes, so the
+         * chunk-sensitive checksum agrees). Padding is relative to the payload on both sides.
+         * Fails (CorruptedData) unless n is plausible, the frame/payload spans exactly n
+         * bytes, and `decode` consumes every plain byte.
+         */
+        template<typename Decode>
+        bool ReadFramedPayload(Decode&& decode)
+        {
+            uint64_t n = 0;
+            (*this)(n);
+            if (HasError() || CountExceedsRemaining(n, 1))
+            {
+                if (m_error == SerializationError::None) m_error = SerializationError::CorruptedData;
+                return false;
+            }
+            const size_t start = m_position;
+            std::vector<uint8_t> plain;
+            if (m_compressionMode == CompressionMode::LZ4)
+            {
+                auto blk = ReadCompressedBlock(n);
+                if (blk.IsErr())
+                    return false;
+                plain = std::move(*blk.GetValue());
+                if (m_position - start != n)
+                {
+                    m_error = SerializationError::CorruptedData;
+                    return false;
+                }
+            }
+            else
+            {
+                plain.resize(static_cast<size_t>(n));
+                ReadBytes(plain.data(), plain.size());
+                if (HasError())
+                    return false;
+            }
+            BinaryReader sub(std::span<const std::byte>(reinterpret_cast<const std::byte*>(plain.data()), plain.size()));
+            sub.SetChecksumEnabled(false);
+            if (!decode(sub) || sub.HasError() || sub.GetRemaining() != 0)
+            {
+                if (m_error == SerializationError::None)
+                    m_error = sub.HasError() ? sub.GetError() : SerializationError::CorruptedData;
+                return false;
+            }
+            return true;
+        }
+
         /**
          * Deserialize POD types
          */

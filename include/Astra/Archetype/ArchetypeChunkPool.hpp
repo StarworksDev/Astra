@@ -11,6 +11,7 @@
 #include <new>
 #include <optional>
 #include <span>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -41,26 +42,95 @@ namespace Astra
 
         uint16_t  columnCount{0};                        // N: storage-bearing components + enableable-tag bit-only columns
         bool      isComplex{false};                      // any column not trivially copyable
-        ColumnDesc columns[MAX_COMPONENTS]{};            // [0, columnCount) valid, ascending id
-        int16_t   idToColumn[MAX_COMPONENTS];            // id -> column index, or -1 (absent OR non-enableable tag)
+        uint16_t  firstColdColumn{0};                    // columns[firstColdColumn, columnCount) have id >= kHotComponentThreshold
+        // [0, columnCount), ascending id. Sorted by id, this is also the compact id -> column
+        // table: a cold id's column is found by binary search of the cold suffix.
+        std::vector<ColumnDesc> columns;
+        // Hot id -> column ordinal, or -1 (absent OR a non-enableable tag). A hot column's
+        // ordinal is at most its id (ids are distinct and sorted), so int16_t holds it.
+        int16_t   hotIdToColumn[kHotComponentThreshold];
 
         // Enableable-components (spec §3/§4): the column ordinals (into `columns`)
         // whose component opted into ASTRA_ENABLEABLE. Only these carve per-chunk
         // disabled-bit words + do bit bookkeeping on relocation; enableableColumnCount
         // == 0 is the zero-cost early-out every non-enableable archetype takes. Built
-        // once by Archetype::BuildColumnMeta after the ascending-id sort (so the
-        // ordinals are final). Shared per-archetype, not per-chunk.
-        uint16_t  enableableColumns[MAX_COMPONENTS]{};   // [0, enableableColumnCount) valid, ascending ordinal
+        // once by FromDescriptors after the ascending-id sort (so the ordinals are
+        // final). Shared per-archetype, not per-chunk.
+        std::vector<uint16_t> enableableColumns;         // [0, enableableColumnCount), ascending ordinal
         uint16_t  enableableColumnCount{0};
 
         // Change-tracked columns (spec 2026-09-10 §3.2): ordinals whose component opted
         // into AstraChangeTracked. Only these carve per-chunk {added, changed} tick
         // columns and copy ticks on relocation; trackedColumnCount == 0 is the zero-cost
-        // early-out every untracked archetype takes. Built by Archetype::BuildColumnMeta.
-        uint16_t  trackedColumns[MAX_COMPONENTS]{};
+        // early-out every untracked archetype takes. Built by FromDescriptors.
+        std::vector<uint16_t> trackedColumns;            // [0, trackedColumnCount)
         uint16_t  trackedColumnCount{0};
 
-        ArchetypeColumnMeta() { for (auto& c : idToColumn) c = -1; }
+        ArchetypeColumnMeta() { std::fill(std::begin(hotIdToColumn), std::end(hotIdToColumn), int16_t{-1}); }
+
+        // Column ordinal of `id`, or -1. One load for a hot id; a binary search of the
+        // cold suffix otherwise.
+        ASTRA_NODISCARD ASTRA_FORCEINLINE int ColumnOf(ComponentID id) const noexcept
+        {
+            if (id < kHotComponentThreshold) ASTRA_LIKELY
+                return hotIdToColumn[id];
+            return ColdColumnOf(id);
+        }
+
+        ASTRA_NODISCARD ASTRA_NOINLINE int ColdColumnOf(ComponentID id) const noexcept
+        {
+            const auto first = columns.begin() + firstColdColumn;
+            const auto last = columns.begin() + columnCount;
+            const auto it = std::lower_bound(first, last, id,
+                [](const ColumnDesc& c, ComponentID value) { return c.id < value; });
+            return (it != last && it->id == id) ? static_cast<int>(it - columns.begin()) : -1;
+        }
+
+        // Builds the metadata from an archetype's descriptors. `descriptors` must outlive
+        // the result: every ColumnDesc points into it.
+        static ArchetypeColumnMeta FromDescriptors(std::span<const ComponentDescriptor> descriptors)
+        {
+            ArchetypeColumnMeta meta;
+            meta.columns.reserve(descriptors.size());
+            for (const ComponentDescriptor& desc : descriptors)
+            {
+                // A non-enableable tag has no column (ColumnOf stays -1). An ENABLEABLE tag
+                // gets a BIT-ONLY column (spec 2026-10-01 s3.2): stride 0, no data region, a
+                // disabled-word region like any enableable column -- so SetEnabledByID, every
+                // view filter and every bit carry work unchanged through ColumnOf.
+                if (desc.size == 0 && !desc.isEnableable) continue;
+                meta.columns.push_back({ desc.id, static_cast<uint32_t>(desc.size), &desc });
+                if (!desc.is_trivially_copyable) meta.isComplex = true;
+            }
+            // Ascending-by-id column order: the merge-join relocation paths and the cold
+            // binary search both depend on it.
+            std::sort(meta.columns.begin(), meta.columns.end(),
+                      [](const ColumnDesc& a, const ColumnDesc& b) { return a.id < b.id; });
+            meta.columnCount = static_cast<uint16_t>(meta.columns.size());
+            meta.firstColdColumn = meta.columnCount;
+            for (uint16_t c = 0; c < meta.columnCount; ++c)
+            {
+                if (meta.columns[c].id >= kHotComponentThreshold)
+                {
+                    meta.firstColdColumn = c;
+                    break;
+                }
+                meta.hotIdToColumn[meta.columns[c].id] = static_cast<int16_t>(c);
+            }
+
+            // Enableable and change-tracked columns, in final (post-sort) ordinal order,
+            // so the chunk carve and every preservation site share one early-out each.
+            for (uint16_t c = 0; c < meta.columnCount; ++c)
+            {
+                if (meta.columns[c].descriptor->isEnableable)
+                    meta.enableableColumns.push_back(c);
+                if (meta.columns[c].descriptor->isChangeTracked)
+                    meta.trackedColumns.push_back(c);
+            }
+            meta.enableableColumnCount = static_cast<uint16_t>(meta.enableableColumns.size());
+            meta.trackedColumnCount = static_cast<uint16_t>(meta.trackedColumns.size());
+            return meta;
+        }
     };
 
     class ArchetypeChunkPool;
@@ -145,28 +215,22 @@ namespace Astra
     class ArchetypeChunk
     {
     public:
-        ArchetypeChunk(ArchetypeChunk&& other) noexcept :
-            m_memory(std::exchange(other.m_memory, nullptr)),
-            m_capacity(other.m_capacity),
-            m_count(other.m_count),
-            m_entities(std::move(other.m_entities)),
-            m_meta(other.m_meta),
-            m_removeExtras(other.m_removeExtras),
-            m_columnVersion(other.m_columnVersion),
-            m_chunkSize(other.m_chunkSize),
-            m_sparseBlocks(std::move(other.m_sparseBlocks)),
-            m_sparseWords(other.m_sparseWords)
+        // Alignment of the heap block holding the chunk object and its column table.
+        static constexpr size_t kObjectAlignment = 64;
+
+        // Byte offset of the column table from the chunk object's address: the object's size
+        // rounded up to the 32-byte table entry. The class is complete inside a member
+        // function body, so this is a compile-time constant.
+        ASTRA_NODISCARD static constexpr size_t ColumnTableOffset() noexcept
         {
-            // Column is trivially copyable; a memberwise byte copy of the packed
-            // array is correct (the bases point into m_memory, which we took over).
-            std::memcpy(m_columns, other.m_columns, sizeof(m_columns));
-            // Make the moved-from chunk inert so its destructor touches nothing.
-            other.m_meta = nullptr;
-            other.m_count = 0;
-            other.m_sparseBlocks.clear();   // the blocks' words now belong to *this
-            other.m_removeExtras = 0;
+            return (sizeof(ArchetypeChunk) + 31) & ~size_t{31};
         }
-        
+
+        // The column table lives in the chunk object's own block (see ColumnTableOffset), so a
+        // chunk cannot be moved or copied: the table would stay behind. Chunks are only ever
+        // reached through the unique_ptr CreateChunk returns.
+        ArchetypeChunk(ArchetypeChunk&&) = delete;
+        ArchetypeChunk& operator=(ArchetypeChunk&&) = delete;
         ArchetypeChunk(const ArchetypeChunk&) = delete;
         ArchetypeChunk& operator=(const ArchetypeChunk&) = delete;
 
@@ -175,13 +239,13 @@ namespace Astra
             ReleaseSparseBlocks();   // presence words go back to the pool (spec s5.1)
 
             if (!m_meta) ASTRA_UNLIKELY
-                return;  // moved-from (inert) chunk: nothing to destruct
+                return;  // no metadata: no columns, nothing to destruct
 
             // Destruct every live element of every storage column.
             for (uint16_t c = 0; c < m_meta->columnCount; ++c)
             {
-                std::byte* base = static_cast<std::byte*>(m_columns[c].base);
-                const uint32_t stride = m_columns[c].stride;
+                std::byte* base = static_cast<std::byte*>(Columns()[c].base);
+                const uint32_t stride = Columns()[c].stride;
                 const ComponentDescriptor& desc = *m_meta->columns[c].descriptor;
 
                 for (size_t i = 0; i < m_count; ++i)
@@ -203,10 +267,12 @@ namespace Astra
             
             m_entities.push_back(entity);
 
+            // Read once: element stores in the loop below may alias the table pointer.
+            const ArchetypeColumnMeta::ColumnDesc* const descs = m_meta->columns.data();
             for (uint16_t c = 0; c < m_meta->columnCount; ++c)
             {
-                void* ptr = static_cast<std::byte*>(m_columns[c].base) + index * m_columns[c].stride;
-                m_meta->columns[c].descriptor->DefaultConstruct(ptr);
+                void* ptr = static_cast<std::byte*>(Columns()[c].base) + index * Columns()[c].stride;
+                descs[c].descriptor->DefaultConstruct(ptr);
             }
 
             StampAllColumns(tick);
@@ -224,7 +290,7 @@ namespace Astra
                 return;   // a tag carries no value (and an enableable Table tag's column is bit-only)
             }
             ComponentID id = TypeID<std::decay_t<T>>::Value();
-            const int col = m_meta->idToColumn[id];
+            const int col = m_meta->ColumnOf(id);
 
             if (col < 0) ASTRA_UNLIKELY
             {
@@ -236,7 +302,7 @@ namespace Astra
             }
 
             const ComponentDescriptor& desc = *m_meta->columns[col].descriptor;
-            void* ptr = static_cast<std::byte*>(m_columns[col].base) + index * m_columns[col].stride;
+            void* ptr = static_cast<std::byte*>(Columns()[col].base) + index * Columns()[col].stride;
 
             // Use ConstructWith for optimal construction with value
             if constexpr (std::is_lvalue_reference_v<T>)
@@ -269,17 +335,19 @@ namespace Astra
             
             // First, default construct all components that are in the archetype
             // but not provided in the parameter pack
+            // Read once: element stores in the loop below may alias the table pointer.
+            const ArchetypeColumnMeta::ColumnDesc* const descs = m_meta->columns.data();
             for (uint16_t c = 0; c < m_meta->columnCount; ++c)
             {
-                const ComponentID id = m_meta->columns[c].id;
+                const ComponentID id = descs[c].id;
 
                 // Check if this component is in our parameter pack
                 bool willBeConstructed = ((TypeID<std::decay_t<Components>>::Value() == id) || ...);
 
                 if (!willBeConstructed)
                 {
-                    void* ptr = static_cast<std::byte*>(m_columns[c].base) + index * m_columns[c].stride;
-                    m_meta->columns[c].descriptor->DefaultConstruct(ptr);
+                    void* ptr = static_cast<std::byte*>(Columns()[c].base) + index * Columns()[c].stride;
+                    descs[c].descriptor->DefaultConstruct(ptr);
                 }
             }
             
@@ -302,7 +370,7 @@ namespace Astra
 
             for (uint16_t c = 0; c < m_meta->columnCount; ++c)
             {
-                std::byte* startPtr = static_cast<std::byte*>(m_columns[c].base) + m_count * m_columns[c].stride;
+                std::byte* startPtr = static_cast<std::byte*>(Columns()[c].base) + m_count * Columns()[c].stride;
                 m_meta->columns[c].descriptor->BatchDefaultConstruct(startPtr, count);
             }
 
@@ -334,12 +402,12 @@ namespace Astra
                 const ComponentID id = m_meta->columns[c].id;
                 if (!componentsToMove.Test(id)) continue;
 
-                const int sc = srcChunk.m_meta->idToColumn[id];
+                const int sc = srcChunk.m_meta->ColumnOf(id);
                 if (sc < 0) continue;  // source lacks this component's storage
 
-                void* dstBase = m_columns[c].base;
-                void* srcBase = srcChunk.m_columns[sc].base;
-                const uint32_t stride = m_columns[c].stride;
+                void* dstBase = Columns()[c].base;
+                void* srcBase = srcChunk.Columns()[sc].base;
+                const uint32_t stride = Columns()[c].stride;
                 const ComponentDescriptor& desc = *m_meta->columns[c].descriptor;
 
                 if (desc.is_trivially_copyable && AreIndicesContiguous(dstIndices) && AreIndicesContiguous(srcIndices))
@@ -413,7 +481,7 @@ namespace Astra
                 return;
 
             ComponentID id = TypeID<T>::Value();
-            const int col = m_meta->idToColumn[id];
+            const int col = m_meta->ColumnOf(id);
 
             // A column index < 0 means this component is absent from the archetype
             // OR is an empty (tag) component with no storage; either way there is
@@ -421,8 +489,8 @@ namespace Astra
             if (col < 0) ASTRA_UNLIKELY
                 return;
 
-            void* base = m_columns[col].base;
-            const uint32_t stride = m_columns[col].stride;
+            void* base = Columns()[col].base;
+            const uint32_t stride = Columns()[col].stride;
 
             // Debug validation
             for (size_t idx : indices)
@@ -492,10 +560,13 @@ namespace Astra
                 movedEntity = m_entities[index];
                 
                 // Move components column by column (every column has real storage)
+                // The descriptor table's pointer is loaded per column, not kept across the
+                // loop: the loop needs every callee-saved register, and gcc spilled an index
+                // to hold it.
                 for (uint16_t c = 0; c < m_meta->columnCount; ++c)
                 {
-                    std::byte* base = static_cast<std::byte*>(m_columns[c].base);
-                    const uint32_t stride = m_columns[c].stride;
+                    std::byte* base = static_cast<std::byte*>(Columns()[c].base);
+                    const uint32_t stride = Columns()[c].stride;
                     const ComponentDescriptor& desc = *m_meta->columns[c].descriptor;
 
                     void* dstPtr = base + index * stride;
@@ -511,10 +582,11 @@ namespace Astra
             else
             {
                 // Just destruct the last entity's components column by column
+                const ArchetypeColumnMeta::ColumnDesc* const descs = m_meta->columns.data();
                 for (uint16_t c = 0; c < m_meta->columnCount; ++c)
                 {
-                    void* ptr = static_cast<std::byte*>(m_columns[c].base) + lastIndex * m_columns[c].stride;
-                    m_meta->columns[c].descriptor->Destruct(ptr);
+                    void* ptr = static_cast<std::byte*>(Columns()[c].base) + lastIndex * Columns()[c].stride;
+                    descs[c].descriptor->Destruct(ptr);
                 }
             }
 
@@ -545,8 +617,22 @@ namespace Astra
             }
             else
             {
-                return static_cast<T*>(GetComponentPointer(TypeID<T>::Value(), index));
+                const int col = m_meta->ColumnOf(TypeID<T>::Value());
+                return col < 0 ? nullptr : GetColumnElement<T>(col, index);
             }
+        }
+
+        // Element `index` of data column `column` (from ColumnOf, >= 0), which must hold T.
+        // The element size is sizeof(T), known at compile time, so the column's stride is
+        // not loaded and nothing is multiplied by a run-time value.
+        template<Component T>
+        ASTRA_NODISCARD ASTRA_FORCEINLINE T* GetColumnElement(int column, size_t index) const noexcept
+        {
+            static_assert(!std::is_empty_v<T>, "a tag has no element");
+            ASTRA_ASSERT(column >= 0 && column < m_meta->columnCount, "column ordinal out of range");
+            ASTRA_ASSERT(index < m_count, "Entity index out of bounds");
+            ASTRA_ASSERT(Columns()[column].stride == sizeof(T), "the column holds another type");
+            return static_cast<T*>(Columns()[column].base) + index;
         }
         
         template<Component T>
@@ -592,13 +678,18 @@ namespace Astra
 
         void* GetComponentArrayByID(ComponentID id) const
         {
-            const int col = m_meta->idToColumn[id];
-            return col < 0 ? nullptr : m_columns[col].base;
+            return GetColumnBase(m_meta->ColumnOf(id));
+        }
+
+        // Base of the column with ordinal `col` (from ColumnOf), or nullptr when col < 0.
+        ASTRA_NODISCARD ASTRA_FORCEINLINE void* GetColumnBase(int col) const noexcept
+        {
+            return col < 0 ? nullptr : Columns()[col].base;
         }
         
         // ===================== Enableable-components (Task 2) =====================
         // SET bit == DISABLED. `column` is a storage-column ordinal (m_meta->columns
-        // index), NOT a ComponentID -- callers resolve id -> column via idToColumn.
+        // index), NOT a ComponentID -- callers resolve id -> column via ColumnOf.
         // A non-enableable column has no word region: GetDisabledWords returns nullptr,
         // IsDisabled returns false, SetDisabled is a no-op returning false.
 
@@ -607,18 +698,18 @@ namespace Astra
         ASTRA_NODISCARD uint64_t* GetDisabledWords(int column) noexcept
         {
             ASTRA_ASSERT(column >= 0 && column < m_meta->columnCount, "column ordinal out of range");
-            return m_columns[column].disabledWords;
+            return Columns()[column].disabledWords;
         }
 
         ASTRA_NODISCARD uint32_t GetDisabledCount(int column) const noexcept
         {
             ASTRA_ASSERT(column >= 0 && column < m_meta->columnCount, "column ordinal out of range");
-            return m_columns[column].disabledCount;
+            return Columns()[column].disabledCount;
         }
 
         ASTRA_NODISCARD bool IsDisabled(int column, size_t index) const noexcept
         {
-            const uint64_t* words = m_columns[column].disabledWords;
+            const uint64_t* words = Columns()[column].disabledWords;
             if (!words) ASTRA_UNLIKELY
                 return false;   // not enableable: everyone is enabled
             return (words[index >> 6] >> (index & 63)) & 1ull;
@@ -629,7 +720,7 @@ namespace Astra
         // an idempotent set (or a non-enableable column) returns false.
         bool SetDisabled(int column, size_t index, bool disabled) noexcept
         {
-            uint64_t* words = m_columns[column].disabledWords;
+            uint64_t* words = Columns()[column].disabledWords;
             if (!words) ASTRA_UNLIKELY
                 return false;   // not enableable: nothing to store
 
@@ -642,12 +733,12 @@ namespace Astra
             if (disabled)
             {
                 words[w] |= bit;
-                ++m_columns[column].disabledCount;
+                ++Columns()[column].disabledCount;
             }
             else
             {
                 words[w] &= ~bit;
-                --m_columns[column].disabledCount;
+                --Columns()[column].disabledCount;
             }
             return true;
         }
@@ -801,7 +892,7 @@ namespace Astra
                 for (uint16_t t = 0; t < m_meta->trackedColumnCount; ++t)
                 {
                     const uint16_t c = m_meta->trackedColumns[t];
-                    m_columns[c].ticks[index] = m_columns[c].ticks[lastIndex];
+                    Columns()[c].ticks[index] = Columns()[c].ticks[lastIndex];
                 }
 
             // Sparse presence carry (storage policies, spec s5.3): the tail's bits
@@ -901,16 +992,16 @@ namespace Astra
         ASTRA_NODISCARD ASTRA_FORCEINLINE EntityTicks* GetTicks(int column) noexcept
         {
             ASTRA_ASSERT(column >= 0 && column < m_meta->columnCount, "column ordinal out of range");
-            return m_columns[column].ticks;
+            return Columns()[column].ticks;
         }
         ASTRA_NODISCARD ASTRA_FORCEINLINE const EntityTicks* GetTicks(int column) const noexcept
         {
             ASTRA_ASSERT(column >= 0 && column < m_meta->columnCount, "column ordinal out of range");
-            return m_columns[column].ticks;
+            return Columns()[column].ticks;
         }
         ASTRA_NODISCARD ASTRA_FORCEINLINE bool IsTracked(int column) const noexcept
         {
-            return m_columns[column].ticks != nullptr;
+            return Columns()[column].ticks != nullptr;
         }
 
         // A slot just received a NEW component set (create / batch create / added
@@ -918,7 +1009,7 @@ namespace Astra
         ASTRA_FORCEINLINE void InitTicks(size_t index, Tick tick) noexcept
         {
             for (uint16_t t = 0; t < m_meta->trackedColumnCount; ++t)
-                m_columns[m_meta->trackedColumns[t]].ticks[index] = EntityTicks{tick, tick};
+                Columns()[m_meta->trackedColumns[t]].ticks[index] = EntityTicks{tick, tick};
         }
 
         // Relocation carry: copy one slot's ticks for one shared tracked column. The two
@@ -926,8 +1017,8 @@ namespace Astra
         ASTRA_FORCEINLINE void CopyTicks(int dstColumn, size_t dstIndex,
                                          const ArchetypeChunk& src, int srcColumn, size_t srcIndex) noexcept
         {
-            EntityTicks* d = m_columns[dstColumn].ticks;
-            const EntityTicks* s = src.m_columns[srcColumn].ticks;
+            EntityTicks* d = Columns()[dstColumn].ticks;
+            const EntityTicks* s = src.Columns()[srcColumn].ticks;
             if (d && s) ASTRA_UNLIKELY
                 d[dstIndex] = s[srcIndex];
         }
@@ -935,7 +1026,7 @@ namespace Astra
         ASTRA_NODISCARD size_t GetTicksOffset(uint16_t column) const
         {
             ASTRA_ASSERT(column < m_meta->columnCount, "Column ordinal out of bounds");
-            const EntityTicks* t = m_columns[column].ticks;
+            const EntityTicks* t = Columns()[column].ticks;
             if (!t) return std::numeric_limits<size_t>::max();
             return static_cast<size_t>(reinterpret_cast<const std::byte*>(t) - static_cast<const std::byte*>(m_memory));
         }
@@ -951,7 +1042,7 @@ namespace Astra
         ASTRA_NODISCARD size_t GetColumnOffset(uint16_t column) const
         {
             ASTRA_ASSERT(column < m_meta->columnCount, "Column ordinal out of bounds");
-            return static_cast<size_t>(static_cast<const std::byte*>(m_columns[column].base) -
+            return static_cast<size_t>(static_cast<const std::byte*>(Columns()[column].base) -
                                        static_cast<const std::byte*>(m_memory));
         }
 
@@ -961,7 +1052,7 @@ namespace Astra
         ASTRA_NODISCARD size_t GetDisabledWordsOffset(uint16_t column) const
         {
             ASTRA_ASSERT(column < m_meta->columnCount, "Column ordinal out of bounds");
-            const uint64_t* words = m_columns[column].disabledWords;
+            const uint64_t* words = Columns()[column].disabledWords;
             if (!words) return std::numeric_limits<size_t>::max();
             return static_cast<size_t>(reinterpret_cast<const std::byte*>(words) -
                                        static_cast<const std::byte*>(m_memory));
@@ -978,14 +1069,13 @@ namespace Astra
 
         void* GetComponentPointer(ComponentID id, size_t index) const
         {
-            ASTRA_ASSERT(id < MAX_COMPONENTS, "ComponentID out of bounds");
             ASTRA_ASSERT(index < m_count, "Index out of bounds");
 
-            const int col = m_meta->idToColumn[id];
+            const int col = m_meta->ColumnOf(id);
             if (col < 0) ASTRA_UNLIKELY
                 return nullptr;  // absent or tag: no storage
 
-            return static_cast<std::byte*>(m_columns[col].base) + index * m_columns[col].stride;
+            return static_cast<std::byte*>(Columns()[col].base) + index * Columns()[col].stride;
         }
 
     private:
@@ -1018,23 +1108,25 @@ namespace Astra
         // tags carry no column; an enableable tag's column is BIT-ONLY (stride 0).
         void InitializeColumns()
         {
+            ASTRA_ASSERT(m_meta->columns.size() == m_meta->columnCount,
+                         "ArchetypeColumnMeta: columns does not hold columnCount entries (build it with FromDescriptors)");
             size_t offset = 0;
             for (uint16_t c = 0; c < m_meta->columnCount; ++c)
             {
-                m_columns[c].stride = m_meta->columns[c].stride;
-                if (m_columns[c].stride == 0)
+                Columns()[c].stride = m_meta->columns[c].stride;
+                if (Columns()[c].stride == 0)
                 {
                     // Bit-only column (enableable tag, spec 2026-10-01 s3.2): no data region and
                     // no alignment. The base is a NON-NULL in-arena address at the running offset,
                     // so the type-erased move/copy paths (memcpy of 0 bytes) never see nullptr.
                     // It is never dereferenced: desc.size == 0 makes every construct/move/destruct
                     // a no-op, and the Inspector's layout walk reads it as a zero-byte column.
-                    m_columns[c].base = static_cast<std::byte*>(m_memory) + offset;
+                    Columns()[c].base = static_cast<std::byte*>(m_memory) + offset;
                     continue;
                 }
                 // Align offset to a cache line to avoid false sharing between columns.
                 offset = (offset + CACHE_LINE_SIZE - 1) & ~(CACHE_LINE_SIZE - 1);
-                m_columns[c].base = static_cast<std::byte*>(m_memory) + offset;
+                Columns()[c].base = static_cast<std::byte*>(m_memory) + offset;
                 offset += static_cast<size_t>(m_meta->columns[c].stride) * m_capacity;
             }
 
@@ -1059,7 +1151,7 @@ namespace Astra
             {
                 const uint16_t c = m_meta->enableableColumns[e];
                 offset = (offset + 7) & ~size_t(7);
-                m_columns[c].disabledWords = reinterpret_cast<uint64_t*>(static_cast<std::byte*>(m_memory) + offset);
+                Columns()[c].disabledWords = reinterpret_cast<uint64_t*>(static_cast<std::byte*>(m_memory) + offset);
                 offset += words * 8;
             }
 
@@ -1070,7 +1162,7 @@ namespace Astra
             {
                 const uint16_t c = m_meta->trackedColumns[t];
                 offset = (offset + 7) & ~size_t(7);
-                m_columns[c].ticks = reinterpret_cast<EntityTicks*>(static_cast<std::byte*>(m_memory) + offset);
+                Columns()[c].ticks = reinterpret_cast<EntityTicks*>(static_cast<std::byte*>(m_memory) + offset);
                 offset += m_capacity * sizeof(EntityTicks);
             }
 
@@ -1131,35 +1223,28 @@ namespace Astra
         // Ordinal-direct column addressing for merge-join callers that already
         // hold the column index (chunk columns are packed in m_meta's
         // ascending-id order -- Phase C invariant, single creation path).
-        // Skips the idToColumn resolution GetComponentPointer performs.
+        // Skips the ColumnOf resolution GetComponentPointer performs.
         ASTRA_NODISCARD ASTRA_FORCEINLINE void* GetColumnPointer(uint16_t column, size_t index) const
         {
             ASTRA_ASSERT(column < m_meta->columnCount, "Column ordinal out of bounds");
             ASTRA_ASSERT(index < m_count, "Entity index out of bounds");
-            return static_cast<std::byte*>(m_columns[column].base) + index * m_columns[column].stride;
+            return static_cast<std::byte*>(Columns()[column].base) + index * Columns()[column].stride;
         }
 
-        // Packed per-column storage descriptor. Fixed-capacity array (one slot per
-        // possible component id) avoids a per-chunk heap allocation; only
-        // [0, m_meta->columnCount) are live.
+        // Per-column storage descriptor; one per storage column, [0, m_meta->columnCount).
+        // The table is sized to the archetype and lives in the chunk object's own heap block,
+        // right after the object, at ColumnTableOffset() from `this` (see CreateChunk). The
+        // offset is a constant, so reaching column c is one address computation from `this`,
+        // with no stored pointer to load first.
         //
-        // Enableable columns additionally own a region of disabled-bit words carved
-        // INSIDE the chunk arena (SET bit == DISABLED; zero-init == enabled) plus a
-        // running disabledCount that is always == popcount(disabledWords). Non-
-        // enableable columns keep disabledWords == nullptr and pay nothing. The
-        // growth of the per-chunk Column footprint (16 -> 24 bytes) is accepted:
-        // the recorded Phase-C packed-[N] Column deferral now also covers these two
-        // fields. Since m_columns is a fixed MAX_COMPONENTS-slot array regardless of
-        // how many columns are enableable, this is a flat +8 bytes/slot = +1KB/chunk
-        // fixed metadata cost, always on -- the one part of this feature that isn't
-        // pay-for-what-you-use. uint32_t count (not uint16) because capacity can
-        // exceed 65535 at the 512KB chunk cap.
+        // Enableable columns additionally own a region of disabled-bit words carved INSIDE the
+        // chunk arena (SET bit == DISABLED; zero-init == enabled) plus a running disabledCount
+        // that is always == popcount(disabledWords). Non-enableable columns keep
+        // disabledWords == nullptr and pay nothing. uint32_t count (not uint16) because
+        // capacity can exceed 65535 at the 512KB chunk cap.
         //
-        // Change-tracked columns (spec 2026-09-10 §3.2) likewise own a per-entity
-        // {added, changed} tick column carved INSIDE the arena; untracked columns keep
-        // ticks == nullptr. That is a further +8 bytes/slot of fixed per-chunk metadata
-        // (Column 24 -> 32 bytes), also accepted: the packed-[N] Column deferral now
-        // covers three fields (disabledCount, disabledWords, ticks).
+        // Change-tracked columns likewise own a per-entity {added, changed} tick column carved
+        // INSIDE the arena; untracked columns keep ticks == nullptr.
         struct Column
         {
             void* base{nullptr};
@@ -1168,6 +1253,26 @@ namespace Astra
             uint64_t* disabledWords{nullptr}; // enableable columns only; nullptr otherwise
             EntityTicks* ticks{nullptr};      // change-tracked columns only; nullptr otherwise
         };
+        // The trailing table is never destroyed entry by entry, and an entry must not straddle
+        // a cache line: with a 64-aligned object and a 32-aligned table offset, 32-byte
+        // entries sit two to a line.
+        static_assert(std::is_trivially_destructible_v<Column>, "trailing Columns are released with the block, unrun");
+        static_assert(sizeof(Column) == 32, "ColumnTableOffset rounds to the 32-byte entry size");
+
+        ASTRA_FORCEINLINE Column* Columns() noexcept
+        {
+            return std::launder(reinterpret_cast<Column*>(reinterpret_cast<std::byte*>(this) + ColumnTableOffset()));
+        }
+        ASTRA_FORCEINLINE const Column* Columns() const noexcept
+        {
+            return std::launder(reinterpret_cast<const Column*>(reinterpret_cast<const std::byte*>(this) + ColumnTableOffset()));
+        }
+
+        // Bytes of the heap block holding a chunk object and a table of `columnCount` entries.
+        ASTRA_NODISCARD static constexpr size_t ObjectBlockBytes(size_t columnCount) noexcept
+        {
+            return ColumnTableOffset() + columnCount * sizeof(Column);
+        }
 
         void* m_memory;
         size_t m_capacity;
@@ -1177,14 +1282,12 @@ namespace Astra
         // The per-entity work a swap-remove has beyond the columns, as one byte RemoveEntity
         // tests once. LayoutExtras: the archetype has enableable or change-tracked columns
         // (fixed by m_meta for the chunk's life). SparseExtras == !m_sparseBlocks.empty(),
-        // kept HERE beside the hot header: m_sparseBlocks sits behind the 4 KB column array,
-        // and every swap-remove and archetype move of the Table path asks "does this chunk
-        // hold sparse bits" (spec s5.3) -- a cold-line load each time if it read the vector.
-        // Written only where the block list changes.
+        // kept HERE beside the hot header: every swap-remove and archetype move of the Table
+        // path asks "does this chunk hold sparse bits" (spec s5.3), and the header's line is
+        // already loaded. Written only where the block list changes.
         static constexpr uint8_t SparseExtras = 1;
         static constexpr uint8_t LayoutExtras = 2;
         uint8_t m_removeExtras{0};
-        Column m_columns[MAX_COMPONENTS]{};          // [0, m_meta->columnCount) live
         Tick* m_columnVersion{nullptr};              // arena-carved, [0, columnCount) live; 0 == never
         size_t m_chunkSize;
         SmallVector<SparseBlock, 2> m_sparseBlocks;     // sorted by slot; lazily populated (spec s5.1)
@@ -1192,6 +1295,11 @@ namespace Astra
 
         friend class ArchetypeChunkPool;
     };
+    static_assert(alignof(ArchetypeChunk) <= ArchetypeChunk::kObjectAlignment,
+                  "the chunk object's block alignment covers the object");
+    static_assert(ArchetypeChunk::ColumnTableOffset() % 32 == 0 &&
+                  ArchetypeChunk::ColumnTableOffset() >= sizeof(ArchetypeChunk),
+                  "the column table starts after the object on a 32-byte boundary");
 
     class ArchetypeChunkPool
     {
@@ -1245,7 +1353,10 @@ namespace Astra
             {
                 if (chunk) ASTRA_LIKELY
                 {
-                    delete chunk;
+                    // The object and its trailing table share one aligned block (CreateChunk);
+                    // the table entries are trivially destructible.
+                    chunk->~Chunk();
+                    ::operator delete(static_cast<void*>(chunk), std::align_val_t{Chunk::kObjectAlignment});
                     
                     if (pool && memory) ASTRA_LIKELY
                     {
@@ -1314,14 +1425,26 @@ namespace Astra
         std::unique_ptr<Chunk, ChunkDeleter> CreateChunk(size_t capacity, size_t chunkBytes, const ArchetypeColumnMeta* meta)
         {
             ASTRA_ASSERT(capacity > 0, "Chunk capacity must be positive");
+            ASTRA_ASSERT(meta != nullptr, "A chunk needs its archetype's column metadata");
+
+            // One block holds the chunk object and, right after it, a column table sized to
+            // this archetype. It is taken first and released again if the arena has no room.
+            void* object = ::operator new(Chunk::ObjectBlockBytes(meta->columnCount),
+                                          std::align_val_t{Chunk::kObjectAlignment});
 
             void* memory = AllocateChunkBytes(chunkBytes);
             if (!memory) ASTRA_UNLIKELY
             {
+                ::operator delete(object, std::align_val_t{Chunk::kObjectAlignment});
                 return nullptr;
             }
 
-            auto* chunk = new Chunk(capacity, meta, memory, chunkBytes);
+            // The table entries start zeroed (the constructor's InitializeColumns fills base,
+            // stride, disabledWords and ticks; disabledCount stays 0), then the object.
+            std::uninitialized_value_construct_n(
+                reinterpret_cast<Chunk::Column*>(static_cast<std::byte*>(object) + Chunk::ColumnTableOffset()),
+                meta->columnCount);
+            auto* chunk = ::new (object) Chunk(capacity, meta, memory, chunkBytes);
             chunk->m_sparseWords = &m_sparseWords;
             ChunkDeleter deleter{this, memory};
             return std::unique_ptr<Chunk, ChunkDeleter>(chunk, deleter);

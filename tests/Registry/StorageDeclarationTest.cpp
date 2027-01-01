@@ -221,7 +221,7 @@ TEST(ComponentStorage, SparseSlotCapRefusesBeyondMaxSparseComponents)
         ASSERT_EQ(storage.AcquireSparseSlot(static_cast<Astra::ComponentID>(i)), static_cast<int>(i));
     ASSERT_EQ(storage.UsedSparseSlotCount(), Astra::MAX_SPARSE_COMPONENTS);
 
-    const auto overflow = static_cast<Astra::ComponentID>(Astra::MAX_SPARSE_COMPONENTS);   // 32 < MAX_COMPONENTS
+    const auto overflow = static_cast<Astra::ComponentID>(Astra::MAX_SPARSE_COMPONENTS);   // a legal id, one more than there are slots
     int calls = 0;
     {
         Astra::Testing::ScopedAssertHandler guard(&CountingContinue, &calls);

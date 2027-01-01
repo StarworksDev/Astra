@@ -949,7 +949,7 @@ TEST_F(ReflectionTest, FullInspectionWorkflow)
 namespace
 {
     // File-local lifetime counter (NOT a component: AnyValue uses TypeID<T>::Hash(),
-    // which does not assign a dense ComponentID, so this consumes zero ceiling).
+    // which does not assign a dense ComponentID, so this consumes no id).
     struct AnyLifetime
     {
         static inline int s_live = 0;

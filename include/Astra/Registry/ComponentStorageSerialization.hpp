@@ -96,9 +96,10 @@ namespace Astra
         // Selects by the stores that EXIST, never by a live KindOf(id) descriptor read: a held
         // set whose descriptor now says Table (a module swap) must still be saved, not
         // silently dropped (RULINGS Task 32). Each store carries its own descriptor copy.
-        for (size_t raw = 0; raw < MAX_COMPONENTS; ++raw)
+        std::vector<ComponentID> storedIds;
+        ForEachStoredId([&storedIds](ComponentID id) { storedIds.push_back(id); });
+        for (const ComponentID id : storedIds)
         {
-            const auto id = static_cast<ComponentID>(raw);
             SparseSet* set = FindSparse(id);
             UniversalColumn* column = set ? nullptr : FindUniversal(id);
             if (set)
@@ -141,7 +142,7 @@ namespace Astra
         std::sort(stored.begin(), stored.end(),
                   [](const Detail::StoredComponent& a, const Detail::StoredComponent& b) { return a.desc->hash < b.desc->hash; });
 
-        w(static_cast<uint32_t>(stored.size()));
+        w.WriteCount32(stored.size());
         for (const Detail::StoredComponent& c : stored)
         {
             const ComponentDescriptor& desc = *c.desc;
@@ -153,24 +154,49 @@ namespace Astra
             w(desc.version);
             w(c.kind);
             w(flags);
-            w(static_cast<uint32_t>(c.entities.size()));
+            w.WriteCount32(c.entities.size());
 
+            // Format v7: u64 payload length prefix (the whole frame under LZ4). A writer
+            // stamped below v7 keeps the v6 entry body.
+            const bool framed = w.GetVersion() >= 7;
             if (w.GetCompressionMode() == CompressionMode::LZ4)
             {
                 // Per-component block, the per-column precedent (Archetype::Serialize):
                 // plain bytes into a checksum-off sub-writer, compressed once here.
                 std::vector<std::byte> payload;
                 {
-                    BinaryWriter sub(payload);
+                    BinaryWriter sub(payload, 256);
                     sub.SetChecksumEnabled(false);
                     Detail::WriteStoredPayload(sub, c, flags);
                     sub.Flush();
+                    if (sub.HasError()) w.SetError(sub.GetError());
                 }
-                w.WriteCompressedBlock(payload.data(), payload.size());
+                if (framed)
+                    w.WriteLengthPrefixedCompressedBlock(payload.data(), payload.size());
+                else
+                    w.WriteCompressedBlock(payload.data(), payload.size());
             }
             else
             {
-                Detail::WriteStoredPayload(w, c, flags);
+                if (framed)
+                {
+                    // v7 None: serialize ONCE into a checksum-off sub-buffer, write u64 n, then
+                    // the n bytes as ONE call (the reader mirrors it; see ReadFramedPayload).
+                    std::vector<std::byte> payload;
+                    {
+                        BinaryWriter sub(payload, 256);
+                        sub.SetChecksumEnabled(false);
+                        Detail::WriteStoredPayload(sub, c, flags);
+                        sub.Flush();
+                        if (sub.HasError()) w.SetError(sub.GetError());
+                    }
+                    w(static_cast<uint64_t>(payload.size()));
+                    w.WriteBytes(payload.data(), payload.size());
+                }
+                else
+                {
+                    Detail::WriteStoredPayload(w, c, flags);
+                }
             }
         }
     }

@@ -398,6 +398,7 @@ namespace Astra
                 if (!ptr)
                     return;  // command not recorded; Execute() reports AllocationFailed
 
+                ASTRA_ASSERT(count <= UINT32_MAX, "CreateEntities payload count exceeds uint32_t");
                 auto* payload = new (ptr + sizeof(CommandHeader)) CreateEntitiesPayload{static_cast<uint32_t>(count)};
 
                 Entity* entityDst = reinterpret_cast<Entity*>(payload + 1);
@@ -456,6 +457,7 @@ namespace Astra
             if (!ptr)
                 return;
 
+            ASTRA_ASSERT(count <= UINT32_MAX, "DestroyEntities payload count exceeds uint32_t");
             auto* payload = new (ptr + sizeof(CommandHeader)) DestroyEntitiesPayload{static_cast<uint32_t>(count)};
 
             // Copy entities after payload
@@ -1197,18 +1199,18 @@ namespace Astra
          * retire; IsValid() rejects version 0), so a version-0 handle can never
          * equal any real entity -- see IsPlaceholderEntity. It is also never the
          * all-ones INVALID sentinel (whose version field is all ones, != 0). The
-         * id field is ID_BITS wide (2^24 values in the default build), so a
-         * single buffer would have to defer 16M creations in one flush window to
+         * id field is ID_BITS wide (2^32 - 1 values in the default build), so a
+         * single buffer would have to defer ID_MASK creations in one flush window to
          * exhaust the space; the counter resets to 0 every Clear()/flush.
          */
         Entity MakePlaceholder() noexcept
         {
             // Capacity invariant: at m_nextPlaceholder == ID_MASK the id&ID_MASK
             // wrap would alias this placeholder with id 0, aliasing two
-            // resolution-map keys. Can't-happen in practice (16M deferred
+            // resolution-map keys. Can't-happen in practice (ID_MASK deferred
             // creates in one flush window); Debug-only tripwire, not a
             // shipping check.
-            ASTRA_ASSERT(m_nextPlaceholder < Entity::ID_MASK, "CommandBuffer: per-flush placeholder capacity exhausted (16M deferred creates)");
+            ASTRA_ASSERT(m_nextPlaceholder < Entity::ID_MASK, "CommandBuffer: per-flush placeholder capacity exhausted (ID_MASK deferred creates)");
             Entity placeholder(static_cast<Entity::StorageType>(m_nextPlaceholder),
                                static_cast<Entity::VersionType>(0));
             ++m_nextPlaceholder;

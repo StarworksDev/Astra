@@ -689,6 +689,8 @@ TEST(SystemSchedulerOrdering, AmbiguityReportedForUnorderedResourceConflict)
     ASSERT_TRUE(s.AddSystem<AmbWRes2>().IsOk());
     (void)s.GetExecutionPlan();
     EXPECT_EQ(cap.warnCount, 1);
+    EXPECT_NE(cap.last.find(" resource id "), std::string::npos) << cap.last;
+    EXPECT_EQ(cap.last.find(" component id "), std::string::npos) << "no component is shared: " << cap.last;
     Astra::SetLogLevel(Astra::LogLevel::Info);  // restore documented default for other tests
 }
 

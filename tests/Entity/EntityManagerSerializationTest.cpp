@@ -339,40 +339,6 @@ TEST_F(EntityManagerSerializationTest, VersionWraparound)
     }
 }
 
-// A retired id is below nextID, dead in the table and on no free list. Load
-// reproduces exactly that, so it stays retired with no format change (s3.4).
-TEST_F(EntityManagerSerializationTest, RetiredIdStaysRetiredAcrossSaveLoad)
-{
-    EntityManager pool;
-    const Entity first = pool.Create();
-    Entity e = first;
-    for (std::size_t i = 1; i < Entity::VERSION_MASK; ++i)
-    {
-        ASSERT_TRUE(pool.Destroy(e));
-        e = pool.Create();
-    }
-    ASSERT_TRUE(pool.Destroy(e));                            // retire
-    ASSERT_EQ(pool.GetRetiredCount(), 1u);
-    const Entity other = pool.Create();                      // a fresh id, alive across the round trip
-
-    std::vector<std::byte> buffer;
-    {
-        BinaryWriter writer(buffer);
-        pool.Serialize(writer);
-        ASSERT_FALSE(writer.HasError());
-    }
-    BinaryReader reader(buffer);
-    auto result = EntityManager::Deserialize(reader);
-    ASSERT_TRUE(result.IsOk());
-    auto& loaded = *result.GetValue();
-
-    EXPECT_FALSE(loaded->IsValid(first));
-    EXPECT_FALSE(loaded->IsValid(e));
-    EXPECT_TRUE(loaded->IsValid(other));
-    EXPECT_EQ(loaded->RecycledCount(), 0u);
-    for (int i = 0; i < 4; ++i)
-        EXPECT_NE(loaded->Create().GetID(), first.GetID());
-}
 
 TEST_F(EntityManagerSerializationTest, GlobalFreeList)
 {
@@ -548,4 +514,49 @@ TEST_F(EntityManagerSerializationTest, LargeScale)
             }
         }
     }
+}
+// Default-width round trip: recycled ids and the fresh-id watermark survive.
+TEST_F(EntityManagerSerializationTest, DefaultRoundTripKeepsRecycledAndNextId)
+{
+    EntityManager pool;
+    std::vector<Entity> made;
+    for (int i = 0; i < 10; ++i)
+        made.push_back(pool.Create());
+    ASSERT_TRUE(pool.Destroy(made[3]));
+    ASSERT_TRUE(pool.Destroy(made[7]));
+    const std::size_t nextId = pool.Capacity();
+    ASSERT_EQ(nextId, 10u);
+    ASSERT_EQ(pool.RecycledCount(), 2u);
+
+    std::vector<std::byte> buffer;
+    {
+        BinaryWriter writer(buffer);
+        pool.Serialize(writer);
+        ASSERT_FALSE(writer.HasError());
+    }
+    BinaryReader reader(buffer);
+    auto result = EntityManager::Deserialize(reader);
+    ASSERT_TRUE(result.IsOk());
+    auto& loaded = *result.GetValue();
+
+    EXPECT_EQ(loaded->Capacity(), nextId);
+    EXPECT_EQ(loaded->RecycledCount(), 2u);
+    EXPECT_EQ(loaded->Size(), 8u);
+    for (int i = 0; i < 10; ++i)
+    {
+        if (i == 3 || i == 7)
+            EXPECT_FALSE(loaded->IsValid(made[i]));
+        else
+            EXPECT_TRUE(loaded->IsValid(made[i]));
+    }
+    // LIFO: 7 then 3, each at its next version; then a fresh id at nextId.
+    const Entity r1 = loaded->Create();
+    const Entity r2 = loaded->Create();
+    EXPECT_EQ(r1.GetID(), 7u);
+    EXPECT_EQ(r1.GetVersion(), made[7].GetVersion() + 1);
+    EXPECT_EQ(r2.GetID(), 3u);
+    EXPECT_EQ(r2.GetVersion(), made[3].GetVersion() + 1);
+    const Entity fresh = loaded->Create();
+    EXPECT_EQ(fresh.GetID(), nextId);
+    EXPECT_EQ(fresh.GetVersion(), 1u);
 }

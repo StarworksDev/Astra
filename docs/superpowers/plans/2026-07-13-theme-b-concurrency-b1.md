@@ -17,7 +17,7 @@
 - **Zero Release cost for the tripwire:** guard the counter snapshot *reads* (not just the `ASTRA_ASSERT`) under `ASTRA_BUILD_DEBUG`.
 - **Build:** `"C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" Astra.sln -p:Configuration=Debug -p:Platform=x64 -m` (also run `Release` and `Dist` at the gate). `-t:AstraTest` does NOT work — build the whole solution.
 - **Test exe:** `bin/Debug-windows-x86_64/AstraTest/AstraTest.exe` (GoogleTest; filter with `--gtest_filter=SystemScheduler*`).
-- **New test file → regenerate premake:** run `D:\dev\_shared\tools\premake5 vs2022` from the repo root once after creating `tests/System/SystemSchedulerTest.cpp`. Appending to it later needs no regen. **Never `git add ide/`, `Astra.sln`, `Makefile`, or `*.make`** (all gitignored). Keep one gtest macro style per file (`TEST`, not `TEST_F`).
+- **New test file → regenerate premake:** run `premake5 vs2022` from the repo root once after creating `tests/System/SystemSchedulerTest.cpp`. Appending to it later needs no regen. **Never `git add ide/`, `Astra.sln`, `Makefile`, or `*.make`** (all gitignored). Keep one gtest macro style per file (`TEST`, not `TEST_F`).
 - **Baseline:** 551 tests on `dev`. Gate on "all configs green + intended new tests," not an absolute count.
 - **Branch:** `theme-b-concurrency-b1` (already created, off `dev`). Do not push.
 - **Deferred (do NOT implement here):** anything B2; the lambda view-cache; the `IsReadOnly`/optional-param minor; the custom assert seam; `BuildExecutionPlan` is rewritten (which resolves the O(n³) minor) but no further complexity work.
@@ -77,7 +77,7 @@ TEST(SystemScheduler, StructuralChangeCounterIncrementsOnCreate)
 
 - [ ] **Step 2: Regenerate premake and confirm the test fails to build**
 
-Run (repo root): `D:\dev\_shared\tools\premake5 vs2022`
+Run (repo root): `premake5 vs2022`
 Then build Debug (see Global Constraints).
 Expected: compile error — `GetStructuralChangeCounter` is not a member of `ArchetypeManager`.
 

@@ -17,7 +17,7 @@
 - No public API change; no new dependency; reuse `SerializationError::CorruptedData` / `SizeMismatch` (add a variant only if it materially helps a caller — default is reuse).
 - Zero behavior change on valid saves: every check rejects already-malformed input; a well-formed save takes an identical path.
 - Namespace `Astra`.
-- Build via MSBuild on the **whole solution** — `-t:AstraTest` does NOT work. A **new** test file requires `D:\dev\_shared\tools\premake5 vs2022` regen; appending to an existing test file does not. Never `git add` `ide/`, `Astra.sln`, `Makefile`, `*.make`.
+- Build via MSBuild on the **whole solution** — `-t:AstraTest` does NOT work. A **new** test file requires `premake5 vs2022` regen; appending to an existing test file does not. Never `git add` `ide/`, `Astra.sln`, `Makefile`, `*.make`.
 - Baseline suite: **585 Debug / 583 Release+Dist** (dev @ `e56d8fd`). IDE/clang-tidy diagnostics are misconfigured false positives — judge only by the MSVC build.
 - All file:line anchors below are from the recon at branch point; **confirm each against the live tree before editing** (line numbers drift).
 
@@ -103,7 +103,7 @@ TEST(LoadRobustness, VectorReadRejectsOverflowingSize)
 
 - [ ] **Step 2: Regenerate the solution and run — verify RED.**
 
-Run: `D:\dev\_shared\tools\premake5 vs2022` then build Debug and run
+Run: `premake5 vs2022` then build Debug and run
 `bin\Debug-windows-x86_64\AstraTest\AstraTest.exe --gtest_filter=LoadRobustness.*`
 Expected: compile error (`ReadBoundedCount`/`Remaining` undeclared), OR after a stub, `VectorReadRejectsOverflowingSize` crashes/aborts on `bad_alloc`. That crash IS the bug this task fixes.
 

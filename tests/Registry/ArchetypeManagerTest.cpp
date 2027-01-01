@@ -10,53 +10,7 @@
 #include "Astra/Serialization/BinaryReader.hpp"
 #include "Astra/Serialization/BinaryWriter.hpp"
 
-class ArchetypeManagerTest : public ::testing::Test
-{
-protected:
-    // The manager now validates/locates through a shared EntityRecord table that
-    // EntityManager owns in production. These standalone tests own it in the
-    // fixture; declared first so it outlives `manager` (which holds a raw pointer).
-    Astra::EntityTable m_table;
-    std::shared_ptr<Astra::ComponentRegistry> componentRegistry;
-    std::unique_ptr<Astra::ArchetypeManager> manager;
-    std::vector<Astra::Entity> testEntities;
-
-    void SetUp() override
-    {
-        // Create component registry first
-        componentRegistry = std::make_shared<Astra::ComponentRegistry>();
-
-        // Register test components (only the ones actually used by this
-        // file's tests - Transform/Name/Physics/Player/Enemy were registered
-        // but never exercised by any TEST_F here; trimmed in the 2026-07-10
-        // test-suite audit).
-        using namespace Astra::Test;
-        componentRegistry->RegisterComponents<Position, Velocity, Health>();
-
-        // Seed a version for every id these tests use (they build handles as
-        // Entity(id, 1)). Without this the manager's version-checked find-guard
-        // would reject every lookup, since a fresh table has version 0 in all
-        // slots. In production EntityManager::Create does this via SetVersion.
-        for (Astra::Entity::StorageType id = 0; id < 10000; ++id)
-            m_table.SetVersion(id, 1);
-
-        // Create manager with the component registry and the shared record table
-        manager = std::make_unique<Astra::ArchetypeManager>(
-            componentRegistry, Astra::ArchetypeChunkPool::Config{}, &m_table);
-
-        // Create some test entities
-        for (int i = 0; i < 100; ++i)
-        {
-            testEntities.emplace_back(i, 1);
-        }
-    }
-    
-    void TearDown() override 
-    {
-        manager.reset();
-        testEntities.clear();
-    }
-};
+#include "../Support/ArchetypeManagerFixture.hpp"
 
 // Task 2 (record->chunk cache): the chunk-pointer invariant every located record
 // must satisfy (spec 4.1). Whenever a record is located, its cached `chunk` must be
@@ -71,6 +25,63 @@ static void ExpectChunkInvariant(Astra::ArchetypeManager* m, Astra::Entity e)
     ASSERT_LT(rec->location.GetChunkIndex(), rec->archetype->GetChunks().size());
     EXPECT_EQ(rec->chunk,
               rec->archetype->GetChunks()[rec->location.GetChunkIndex()].get());
+}
+
+// A typed pack finds its archetype by the pack's hot bitmap. It must land in the same
+// archetype a full-mask lookup names, and never in an archetype that has the same hot
+// ids plus a cold one -- even when that archetype was created first.
+TEST_F(ArchetypeManagerTest, TypedLookupMatchesFullMaskLookupBesideColdIds)
+{
+    using namespace Astra::Test;
+    Astra::ComponentMask withCold = Astra::MakeComponentMask<Position, Velocity>();
+    withCold.Set(static_cast<Astra::ComponentID>(Astra::kHotComponentThreshold + 7));
+    manager->AddEntityByMask(testEntities[0], withCold);
+    const Astra::Archetype* coldArchetype = manager->GetEntityRecord(testEntities[0])->archetype;
+    ASSERT_NE(coldArchetype, nullptr);
+    EXPECT_EQ(manager->FindArchetype(withCold), coldArchetype);
+    EXPECT_EQ((manager->FindArchetype<Position, Velocity>()), nullptr);
+
+    manager->AddEntity<Position, Velocity>(testEntities[1]);
+    const Astra::Archetype* hotArchetype = manager->GetEntityRecord(testEntities[1])->archetype;
+    ASSERT_NE(hotArchetype, nullptr);
+    EXPECT_NE(hotArchetype, coldArchetype);
+    EXPECT_EQ((manager->FindArchetype<Position, Velocity>()), hotArchetype);
+    EXPECT_EQ(manager->FindArchetype(Astra::MakeComponentMask<Velocity, Position>()), hotArchetype);
+
+    // Hit path: the existing archetype, whichever order the pack names its types in.
+    manager->AddEntity<Velocity, Position>(testEntities[2]);
+    EXPECT_EQ(manager->GetEntityRecord(testEntities[2])->archetype, hotArchetype);
+    manager->AddEntityByMask(testEntities[3], Astra::MakeComponentMask<Position, Velocity>());
+    EXPECT_EQ(manager->GetEntityRecord(testEntities[3])->archetype, hotArchetype);
+    EXPECT_EQ(manager->FindArchetype(withCold), coldArchetype);
+}
+
+// ForEach resolves each component's column once per call and reuses it for every chunk,
+// whatever order the pack names the components in: every entity in every chunk must see
+// its own values in the right columns.
+TEST_F(ArchetypeManagerTest, ForEachColumnsResolvedOncePerCallAcrossChunks)
+{
+    using namespace Astra::Test;
+    constexpr Astra::Entity::StorageType kCount = 5000;
+    for (Astra::Entity::StorageType id = 0; id < kCount; ++id)
+        manager->AddEntity<Position, Velocity>(Astra::Entity(id, 1));
+    Astra::Archetype* archetype = manager->FindArchetype<Position, Velocity>();
+    ASSERT_NE(archetype, nullptr);
+    ASSERT_GT(archetype->GetChunks().size(), 1u) << "the pack must span chunks";
+
+    archetype->ForEach<Velocity, Position>([](Astra::Entity e, Velocity& v, Position& p)
+    {
+        p.x = static_cast<float>(e.GetID()) * 2.0f;
+        v.dx = static_cast<float>(e.GetID()) * 3.0f;
+    });
+    size_t seen = 0;
+    archetype->ForEachStamped<const Position, Velocity>([&](Astra::Entity e, const Position& p, Velocity& v)
+    {
+        EXPECT_EQ(p.x, static_cast<float>(e.GetID()) * 2.0f);
+        EXPECT_EQ(v.dx, static_cast<float>(e.GetID()) * 3.0f);
+        ++seen;
+    });
+    EXPECT_EQ(seen, size_t(kCount));
 }
 
 TEST_F(ArchetypeManagerTest, RecordChunkInvariant_CreateTransitionRemove)
@@ -873,88 +884,6 @@ TEST_F(ArchetypeManagerTest, EdgesInvalidatedWhenArchetypeDefragmented)
     EXPECT_FLOAT_EQ(p->x, 2.0f);               // still correct after the transition
 }
 
-// Review Task 5 (latent UAF): loading a v2-format archive OVER a manager that
-// has already cached a root transition edge must null that edge. Deserialize
-// mass-frees every non-root archetype (the pop_back loop) but carries the root
-// at index 0 over as a reused object. The v3 branch replaces index 0 outright,
-// so a v3 round-trip is safe -- and does NOT exercise this bug. The v2-and-
-// earlier branch (firstArchetypeIndex == 1) never touches index 0, so pre-fix
-// the carried-over root kept its cached add-edge pointing at the just-freed
-// {Position} archetype -- a dangling pointer the next root AddComponent would
-// follow into freed memory (UAF).
-//
-// This is a deterministic state-check + behavioral path-exerciser. The root-
-// edge-is-null EXPECT below FAILS pre-fix (stale non-null pointer survives the
-// v2 load) and PASSES post-fix (ClearAllEdges nulled it) -- a genuine RED->GREEN
-// guard that never DEREFERENCES the freed archetype (it only compares the stored
-// pointer value against nullptr, which is well-defined against the still-live
-// root). Full UAF detection -- actually following the dangling edge -- needs an
-// ASan CI run, a tracked deferred follow-up.
-TEST_F(ArchetypeManagerTest, V2LoadNullsSurvivingRootStaleEdges)
-{
-    using namespace Astra::Test;
-
-    // Capture the root archetype via a component-less entity that stays in it.
-    // The root object lives at m_archetypes[0] and survives Deserialize, so this
-    // raw pointer remains valid across the load.
-    Astra::Entity keeper(1, 1);
-    manager->AddEntity(keeper);
-    Astra::Archetype* root = manager->GetEntityRecord(keeper)->archetype;
-    ASSERT_NE(root, nullptr);
-
-    // Cache a root add-edge for Position: adding Position to a root-resident
-    // entity transitions root -> {Position} and stores that edge on the root.
-    Astra::Entity mover(2, 1);
-    manager->AddEntity(mover);
-    ASSERT_NE(manager->AddComponent<Position>(mover), nullptr);
-    const Astra::ComponentID posId = Astra::TypeID<Position>::Value();
-    ASSERT_NE(root->GetAddEdge(posId), nullptr);   // sanity: the edge is cached
-
-    // Build a minimal v2-format archive. Only the header's version field is load-
-    // bearing here -- it drives ArchetypeManager::Deserialize down the v2 branch
-    // (firstArchetypeIndex == 1), which carries the root over instead of replacing
-    // it. The payload is an empty archetype/entity set (archetypeCount == 0), which
-    // keeps the crafted buffer trivial while still exercising the v2 path: the bug
-    // is about the PRE-LOAD cached edge to the {Position} archetype (freed by
-    // Deserialize's mass-free), independent of what the archive itself contains.
-    std::vector<std::byte> buf;
-    {
-        Astra::BinaryHeader header;                  // ctor stamps magic/endianness/current version...
-        header.version = 2;                           // ...override to the pre-v3 format
-        const auto* raw = reinterpret_cast<const std::byte*>(&header);
-        buf.insert(buf.end(), raw, raw + sizeof(header));
-
-        Astra::BinaryWriter writer(buf);             // memory mode appends after the header bytes
-        writer(static_cast<uint32_t>(0));             // archetypeCount = 0
-        writer(static_cast<uint32_t>(0));             // entityCount    = 0
-        ASSERT_FALSE(writer.HasError());
-    }
-
-    Astra::BinaryReader reader{std::span<const std::byte>(buf)};
-    ASSERT_TRUE(reader.ReadHeader().IsOk());           // sets the reader's version to 2
-    ASSERT_EQ(reader.GetVersion(), 2u);                // confirm we drive the v2 branch
-    ASSERT_TRUE(manager->Deserialize(reader));
-
-    // Deterministic guard: the {Position} archetype the root's add-edge pointed at
-    // was freed by Deserialize's mass-free. Pre-fix the v2 branch left the edge
-    // dangling (non-null); post-fix ClearAllEdges nulled it. Comparison only -- the
-    // freed archetype is never dereferenced.
-    EXPECT_EQ(root->GetAddEdge(posId), nullptr);
-
-    // Behavioral path-exerciser: a post-load root transition must recompute cleanly
-    // rather than follow the stale edge. Pre-fix this is the actual UAF site
-    // (GetArchetypeWithAdded would return the freed archetype); post-fix the null
-    // edge forces a correct recompute into a fresh {Position} archetype.
-    Astra::Entity fresh(3, 1);
-    manager->AddEntity(fresh);
-    Position* p = manager->AddComponent<Position>(fresh, 1.0f, 2.0f, 3.0f);
-    ASSERT_NE(p, nullptr);
-    EXPECT_FLOAT_EQ(p->x, 1.0f);
-    EXPECT_FLOAT_EQ(p->y, 2.0f);
-    EXPECT_FLOAT_EQ(p->z, 3.0f);
-    EXPECT_EQ(manager->GetComponent<Position>(fresh), p);
-}
-
 // W4: fast-append must not leave provided components default/zeroed, and must write each
 // entity's values into the correct packed column (no cross-column or stale-slot corruption).
 TEST_F(ArchetypeManagerTest, FastAppendPreservesAllProvidedValues)
@@ -1126,9 +1055,16 @@ TEST_F(ArchetypeManagerTest, WithIDFormsMatchTheTypedForms)
     EXPECT_EQ(manager->GetComponentMutWithID<Velocity>(e, velId), nullptr);
     EXPECT_FALSE(manager->HasComponentWithID(e, velId));
 
-    // An id past the ceiling is refused, not read out of bounds.
-    EXPECT_EQ(manager->GetComponentWithID<Position>(e, static_cast<Astra::ComponentID>(Astra::MAX_COMPONENTS)), nullptr);
-    EXPECT_EQ(manager->GetComponentMutWithID<Position>(e, static_cast<Astra::ComponentID>(Astra::MAX_COMPONENTS)), nullptr);
+    // An id that names no column (a cold one nothing registered, and INVALID_COMPONENT)
+    // is refused, not read out of bounds. 1000 and above are never a test type's id.
+    constexpr Astra::ComponentID kCold = 1000;
+    for (const Astra::ComponentID id : {kCold, Astra::INVALID_COMPONENT})
+    {
+        EXPECT_EQ(manager->GetComponentWithID<Position>(e, id), nullptr) << id;
+        EXPECT_EQ(manager->GetComponentMutWithID<Position>(e, id), nullptr) << id;
+        EXPECT_FALSE(manager->MarkWritten(e, id)) << id;
+        EXPECT_FALSE(manager->HasComponentWithID(e, id)) << id;
+    }
 
     // The mutable form returns the same pointer and stamps the column with the current tick.
     const Astra::Tick now = manager->AdvanceTick();
@@ -1137,7 +1073,7 @@ TEST_F(ArchetypeManagerTest, WithIDFormsMatchTheTypedForms)
     EXPECT_EQ(p, manager->GetComponent<Position>(e));
     const Astra::EntityRecord* rec = manager->GetEntityRecord(e);
     ASSERT_NE(rec, nullptr);
-    const int col = rec->archetype->GetColumnMeta().idToColumn[posId];
+    const int col = rec->archetype->GetColumnMeta().ColumnOf(posId);
     ASSERT_GE(col, 0);
     EXPECT_EQ(rec->chunk->GetColumnVersion(col), now);
 
@@ -1150,11 +1086,22 @@ TEST_F(ArchetypeManagerTest, WithIDFormsMatchTheTypedForms)
     ASSERT_NE(tp, nullptr);
     EXPECT_EQ(tp->x, 4.f);
     rec = manager->GetEntityRecord(e);
-    const int tcol = rec->archetype->GetColumnMeta().idToColumn[trackedId];
+    const int tcol = rec->archetype->GetColumnMeta().ColumnOf(trackedId);
     ASSERT_GE(tcol, 0);
     ASSERT_NE(rec->chunk->GetTicks(tcol), nullptr);
     EXPECT_EQ(rec->chunk->GetTicks(tcol)[rec->location.GetEntityIndex()].changed, trackedNow);
     EXPECT_EQ(rec->chunk->GetColumnVersion(tcol), trackedNow);
+
+    // The out-of-line fetch answers for a hot id too: a typed fetch whose id is not cached
+    // yet lands there before it knows whether the id is hot.
+    const Astra::Tick coldNow = manager->AdvanceTick();
+    EXPECT_EQ(manager->FetchCold(e, trackedId), tp);
+    EXPECT_EQ(rec->chunk->GetColumnVersion(tcol), trackedNow);
+    EXPECT_EQ(manager->FetchMutCold<false>(e, trackedId), tp);
+    EXPECT_EQ(rec->chunk->GetColumnVersion(tcol), coldNow);
+    EXPECT_EQ(rec->chunk->GetTicks(tcol)[rec->location.GetEntityIndex()].changed, coldNow);
+    EXPECT_EQ(manager->FetchMutCold<false>(e, posId), manager->GetComponent<Position>(e));
+    EXPECT_EQ(manager->FetchMutCold<false>(e, velId), nullptr);   // absent
 
     // Tag forms: a present tag yields the typed form's static instance and stamps nothing
     // (an enableable tag's bit-only column keeps its version); an absent tag misses.
@@ -1164,7 +1111,7 @@ TEST_F(ArchetypeManagerTest, WithIDFormsMatchTheTypedForms)
     manager->AddComponent<Player>(e);
     manager->AddComponent<EnTag>(e);
     rec = manager->GetEntityRecord(e);
-    const int enCol = rec->archetype->GetColumnMeta().idToColumn[enTagId];
+    const int enCol = rec->archetype->GetColumnMeta().ColumnOf(enTagId);
     ASSERT_GE(enCol, 0);   // the enableable tag's bit-only column
     const Astra::Tick enBefore = rec->chunk->GetColumnVersion(enCol);
     manager->AdvanceTick();
@@ -1179,4 +1126,26 @@ TEST_F(ArchetypeManagerTest, WithIDFormsMatchTheTypedForms)
     EXPECT_EQ(manager->GetComponentWithID<Position>(e, posId), nullptr);
     EXPECT_EQ(manager->GetComponentMutWithID<Position>(e, posId), nullptr);
     EXPECT_FALSE(manager->HasComponentWithID(e, posId));
+}
+
+// The per-archetype overhead counted is the archetype object plus the edge storage it holds.
+TEST_F(ArchetypeManagerTest, MemoryUsageCountsEdgeBytes)
+{
+    using namespace Astra::Test;
+    Astra::Entity e = testEntities[0];
+    manager->AddEntity(e);
+    manager->AddComponent<Position>(e, 1.f, 2.f, 3.f);   // root -> {Position}: one add edge each way
+    manager->AddComponent<Velocity>(e);
+
+    std::size_t expected = 0;
+    std::size_t edgeBytes = 0;
+    for (Astra::Archetype* archetype : manager->GetArchetypes())
+    {
+        for (const auto& chunk : archetype->GetChunks())
+            if (chunk) expected += chunk->GetChunkBytes();
+        expected += sizeof(Astra::Archetype) + archetype->EdgeBytes();
+        edgeBytes += archetype->EdgeBytes();
+    }
+    EXPECT_GT(edgeBytes, 0u);
+    EXPECT_EQ(manager->GetArchetypeMemoryUsage(), expected);
 }

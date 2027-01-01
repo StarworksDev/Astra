@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "../TestComponents.hpp"
+#include "../Support/ArchiveRecord.hpp"
 #include "../Support/StorageOverride.hpp"
 
 namespace
@@ -171,6 +172,13 @@ TEST(TagOnlyChunk, NewChunkHoldsThePerColumnRegions)
     Astra::ArchetypeChunkPool pool;   // 16384-byte tag-only chunks: at most 256 slots
     ExpectFirstChunk({0, 256, 16384}, false, pool);
     ExpectFirstChunk({6, 256, 16384}, false, pool);
+    // 256 slots cost 4 + 32 bytes a tag, 192 slots 4 + 24, 64 slots 4 + 8.
+    ExpectFirstChunk({455, 256, 16384}, false, pool);
+    ExpectFirstChunk({456, 192, 16384}, false, pool);
+    ExpectFirstChunk({1365, 64, 16384}, false, pool);
+    // No slot fits 16384 bytes any more: the chunk grows to what one entity needs,
+    // 1366 * 4 + 1366 * 8.
+    ExpectFirstChunk({1366, 64, 16392}, false, pool);
 }
 
 TEST(TagOnlyChunk, NewChunkHoldsTickColumnsOfHandBuiltTrackedTags)
@@ -179,6 +187,22 @@ TEST(TagOnlyChunk, NewChunkHoldsTickColumnsOfHandBuiltTrackedTags)
     // A tracked tag also has 8 bytes a slot: 7 * (4 + 32 + 2048) fits, 8 times that does not.
     ExpectFirstChunk({7, 256, 16384}, true, pool);
     ExpectFirstChunk({8, 251, 16384}, true, pool);
+}
+
+// The largest chunk the pool makes bounds the number of tags. Past it the archetype
+// has no chunk and takes no entity, like one whose data is too large.
+TEST(TagOnlyChunk, TooManyTagsForTheLargestChunkAreRefused)
+{
+    Astra::ArchetypeChunkPool::Config config;
+    config.chunkSize = 4096;
+    config.maxChunkBytes = 4096;
+    Astra::ArchetypeChunkPool pool(config);
+    ExpectFirstChunk({341, 64, 4096}, false, pool);   // 1364, aligned to 1368, + 2728
+
+    const auto archetype = MakeArchetype(Tags(342), pool);   // 1368 + 2736
+    EXPECT_FALSE(archetype->IsInitialized());
+    EXPECT_TRUE(archetype->GetChunks().empty());
+    EXPECT_FALSE(archetype->AddEntity(Astra::Entity(0, 1)).IsValid());
 }
 
 TEST(TagOnlyChunk, LoadedChunkHoldsThePerColumnRegions)
@@ -190,6 +214,7 @@ TEST(TagOnlyChunk, LoadedChunkHoldsThePerColumnRegions)
     ExpectLoadedChunk({6, 2, 128}, 2, false);
     ExpectLoadedChunk({6, 65, 4160}, 65, false);
     ExpectLoadedChunk({6, 1, 120}, 1, true);      // 24 + 48 + 48 of ticks
+    ExpectLoadedChunk({600, 64, 7200}, 2, false); // 2400 + 4800: one word a tag, so 64 slots
 }
 
 // A record can claim more entities than any pool has room for. The chunk is refused
@@ -207,8 +232,7 @@ TEST(TagOnlyChunk, LoadRefusesAChunkLargerThanAnyPoolMakes)
         std::vector<std::byte> record;
         {
             Astra::BinaryWriter writer(record);
-            for (size_t i = 0; i < Astra::ComponentMask::WORD_COUNT; ++i)
-                writer(mask.Data()[i]);
+            Astra::TestSupport::WriteArchetypeMaskField(writer, mask);
             writer(static_cast<uint64_t>(65536));            // archetype entityCount
             writer(static_cast<uint64_t>(65536));            // max chunk entity count
             writer(static_cast<uint32_t>(1));                // chunkCount
@@ -231,7 +255,7 @@ TEST(TagOnlyChunk, LoadRefusesAChunkLargerThanAnyPoolMakes)
         return result.IsErr() ? *result.GetError() : Astra::SerializationError::None;
     };
 
-    EXPECT_NE(load(127), Astra::SerializationError::SizeMismatch);   // 1040892 bytes: fails on the missing entities
+    EXPECT_NE(load(127), Astra::SerializationError::SizeMismatch);   // 1040896 bytes: fails on the missing entities
     EXPECT_EQ(load(128), Astra::SerializationError::SizeMismatch);   // 1049088 bytes
 }
 
@@ -271,6 +295,51 @@ TEST(TagOnlyChunk, LoadGrowsADataChunkWhoseComponentsBecameTracked)
     ASSERT_TRUE(result.IsOk()) << "error " << static_cast<int>(*result.GetError());
     EXPECT_EQ((*result.GetValue())->GetEntityCount(), kEntities);
     ExpectRegionsFit(**result.GetValue());
+}
+
+TEST(TagOnlyChunk, CompactionRepacksChunksThatOutgrewTheDefaultSize)
+{
+    Astra::ArchetypeChunkPool::Config config;
+    config.chunkSize = 4096;
+    Astra::ArchetypeChunkPool pool(config);
+    const auto archetype = MakeArchetype(Tags(342), pool);   // 4104 bytes and 64 slots a chunk
+    ASSERT_TRUE(archetype->IsInitialized());
+    for (uint32_t i = 0; i < 130; ++i)
+        (void)archetype->AddEntity(Astra::Entity(i, 1));
+    ASSERT_EQ(archetype->GetChunks().size(), 3u);
+    ExpectRegionsFit(*archetype);
+    for (const auto& chunk : archetype->GetChunks())
+        for (size_t slot = 0; slot < chunk->GetCount(); ++slot)
+            if (chunk->GetEntity(slot).GetID() % 3 == 0)
+                chunk->SetDisabled(341, slot, true);
+
+    for (size_t slot = 64; slot-- > 0;)
+        (void)archetype->RemoveEntity(Astra::EntityLocation::Create(0, slot));
+    for (size_t slot = 64; slot-- > 24;)
+        (void)archetype->RemoveEntity(Astra::EntityLocation::Create(1, slot));
+    ASSERT_EQ(archetype->GetEntityCount(), 26u);
+
+    (void)archetype->CompactChunks();
+    ASSERT_EQ(archetype->GetChunks().size(), 1u);
+    const Astra::ArchetypeChunk& chunk = *archetype->GetChunks()[0];
+    EXPECT_EQ(chunk.GetCount(), 26u);
+    EXPECT_EQ(chunk.GetChunkBytes(), 4104u);
+    ExpectRegionsFit(*archetype);
+    for (size_t slot = 0; slot < chunk.GetCount(); ++slot)
+        EXPECT_EQ(chunk.IsDisabled(341, slot), chunk.GetEntity(slot).GetID() % 3 == 0) << "slot " << slot;
+}
+
+TEST(TagOnlyChunk, EntityWithHundredsOfTagsKeepsEveryBit)
+{
+    constexpr size_t kTags = 456;   // the first count that 256 slots have no room for
+    Astra::TestSupport::ScopedDefaultTypeContext ctx;
+    Astra::Registry reg(RegistryWithTags(kTags));
+    const Astra::Entity e = CreateEntityWithTags(reg, kTags);
+    ExpectAllRegionsFit(reg);
+    for (size_t i = 0; i < kTags; i += 2)
+        EXPECT_TRUE(reg.SetEnabledByID(e, static_cast<Astra::ComponentID>(kFirstTag + i), false));
+    for (size_t i = 0; i < kTags; ++i)
+        EXPECT_EQ(reg.IsEnabledByID(e, static_cast<Astra::ComponentID>(kFirstTag + i)), i % 2 == 1) << "tag " << i;
 }
 
 TEST(TagOnlyChunk, SixTagsSurviveSaveAndLoad)
