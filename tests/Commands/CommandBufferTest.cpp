@@ -765,3 +765,131 @@ TEST_F(CommandBufferTest, DeferredSetEnabledEagerFailureFailsBuffer)
     cmdBuffer->SetEnabled<EnA>(dead, false);
     EXPECT_TRUE(cmdBuffer->Execute().IsErr());
 }
+
+// Commands that are recorded but never executed: an eager CommandBuffer takes
+// the entity ids from the registry while recording, so dropping the commands
+// has to give those ids back. Otherwise the registry keeps counting entities
+// that were never created.
+
+TEST_F(CommandBufferTest, ClearReleasesEntitiesOfCommandsThatNeverRan)
+{
+    const Entity existing = registry->CreateEntity();
+
+    const Entity single = cmdBuffer->CreateEntity();
+    Entity batch[3];
+    cmdBuffer->CreateEntities(3, batch);
+
+    cmdBuffer->Clear();
+
+    EXPECT_TRUE(registry->IsValid(existing));
+    EXPECT_FALSE(registry->IsValid(single));
+    for (const Entity e : batch)
+        EXPECT_FALSE(registry->IsValid(e));
+    EXPECT_EQ(registry->Size(), 1u);
+}
+
+TEST_F(CommandBufferTest, DestructorReleasesEntitiesOfCommandsThatNeverRan)
+{
+    const Entity existing = registry->CreateEntity();
+
+    const Entity single = cmdBuffer->CreateEntity();
+    Entity batch[3];
+    cmdBuffer->CreateEntities(3, batch);
+
+    cmdBuffer.reset();
+
+    EXPECT_TRUE(registry->IsValid(existing));
+    EXPECT_FALSE(registry->IsValid(single));
+    for (const Entity e : batch)
+        EXPECT_FALSE(registry->IsValid(e));
+    EXPECT_EQ(registry->Size(), 1u);
+}
+
+// The other side of the same rule: once the commands have run, the entities
+// belong to the registry, and neither Clear() nor the destructor may take them.
+TEST_F(CommandBufferTest, ClearAndDestructorKeepEntitiesOfExecutedCommands)
+{
+    const Entity first = cmdBuffer->CreateEntity();
+    ASSERT_TRUE(cmdBuffer->Execute(false).IsOk());   // commands stay recorded
+    cmdBuffer->Clear();
+    EXPECT_TRUE(registry->IsValid(first));
+
+    const Entity second = cmdBuffer->CreateEntity();
+    ASSERT_TRUE(cmdBuffer->Execute(false).IsOk());
+    cmdBuffer.reset();
+    EXPECT_TRUE(registry->IsValid(second));
+    EXPECT_EQ(registry->Size(), 2u);
+}
+
+TEST_F(CommandBufferTest, PartlyFailedExecuteKeepsTheEntitiesThatWereCreated)
+{
+    const Entity dead = registry->CreateEntity();
+    registry->DestroyEntity(dead);
+
+    const Entity ran = cmdBuffer->CreateEntity();
+    cmdBuffer->AddComponent(dead, Position{1.0f, 2.0f, 3.0f});   // fails
+    const Entity skipped = cmdBuffer->CreateEntity();
+    ASSERT_TRUE(cmdBuffer->Execute().IsErr());
+
+    cmdBuffer->Clear();
+    cmdBuffer->Clear();
+    cmdBuffer.reset();
+
+    EXPECT_TRUE(registry->IsValid(ran));
+    EXPECT_FALSE(registry->IsValid(skipped));
+    EXPECT_EQ(registry->Size(), 1u);
+}
+
+// Commands can be applied one at a time and in any order, so which ids are
+// still only reserved does not follow from the order they were recorded in.
+TEST_F(CommandBufferTest, ClearKeepsAnEntityAppliedOutOfRecordOrder)
+{
+    const Entity first = cmdBuffer->CreateEntity();
+    const Entity second = cmdBuffer->CreateEntity();
+    ASSERT_TRUE(cmdBuffer->ApplyCommandAt(cmdBuffer->CommandKeys()[1].second));
+
+    cmdBuffer->Clear();
+
+    EXPECT_FALSE(registry->IsValid(first));
+    EXPECT_TRUE(registry->IsValid(second));
+    EXPECT_EQ(registry->Size(), 1u);
+}
+
+// Registry::Clear() already takes the reserved ids back and hands them out
+// again. The buffer must not release them a second time.
+TEST_F(CommandBufferTest, DestructorAfterRegistryClearLeavesNewEntitiesAlone)
+{
+    cmdBuffer->CreateEntity();
+    cmdBuffer->CreateEntity();
+    registry->Clear();
+
+    const Entity fresh = registry->CreateEntity();
+    CommandBuffer other(registry.get());
+    const Entity reserved = other.CreateEntity();
+
+    cmdBuffer.reset();
+
+    EXPECT_TRUE(registry->IsValid(fresh));
+    EXPECT_TRUE(registry->IsValid(reserved));
+    EXPECT_EQ(registry->Size(), 2u);
+}
+
+// The registry accepts a handle that is still only reserved as the end of a
+// relation. Releasing the id has to take those relations with it.
+TEST_F(CommandBufferTest, ClearRemovesRelationsOfReleasedEntities)
+{
+    const Entity existing = registry->CreateEntity();
+    const Entity child = cmdBuffer->CreateEntity();
+    const Entity linked = cmdBuffer->CreateEntity();
+    ASSERT_TRUE(registry->SetParent(child, existing));
+    registry->AddLink(existing, linked);
+
+    cmdBuffer->Clear();
+
+    EXPECT_EQ(registry->GetChildCount(existing), 0u);
+    EXPECT_TRUE(registry->GetRelations(existing).GetLinks().empty());
+}
+
+// A copied or moved buffer would be a second owner of the same reserved ids.
+static_assert(!std::is_copy_constructible_v<CommandBuffer> && !std::is_move_constructible_v<CommandBuffer>);
+static_assert(!std::is_copy_assignable_v<CommandBuffer> && !std::is_move_assignable_v<CommandBuffer>);
