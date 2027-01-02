@@ -765,3 +765,58 @@ TEST_F(CommandBufferTest, DeferredSetEnabledEagerFailureFailsBuffer)
     cmdBuffer->SetEnabled<EnA>(dead, false);
     EXPECT_TRUE(cmdBuffer->Execute().IsErr());
 }
+
+// Commands that are recorded but never executed: an eager CommandBuffer takes
+// the entity ids from the registry while recording, so dropping the commands
+// has to give those ids back. Otherwise the registry keeps counting entities
+// that were never created.
+
+TEST_F(CommandBufferTest, ClearReleasesEntitiesOfCommandsThatNeverRan)
+{
+    const Entity existing = registry->CreateEntity();
+
+    const Entity single = cmdBuffer->CreateEntity();
+    Entity batch[3];
+    cmdBuffer->CreateEntities(3, batch);
+
+    cmdBuffer->Clear();
+
+    EXPECT_TRUE(registry->IsValid(existing));
+    EXPECT_FALSE(registry->IsValid(single));
+    for (const Entity e : batch)
+        EXPECT_FALSE(registry->IsValid(e));
+    EXPECT_EQ(registry->Size(), 1u);
+}
+
+TEST_F(CommandBufferTest, DestructorReleasesEntitiesOfCommandsThatNeverRan)
+{
+    const Entity existing = registry->CreateEntity();
+
+    const Entity single = cmdBuffer->CreateEntity();
+    Entity batch[3];
+    cmdBuffer->CreateEntities(3, batch);
+
+    cmdBuffer.reset();
+
+    EXPECT_TRUE(registry->IsValid(existing));
+    EXPECT_FALSE(registry->IsValid(single));
+    for (const Entity e : batch)
+        EXPECT_FALSE(registry->IsValid(e));
+    EXPECT_EQ(registry->Size(), 1u);
+}
+
+// The other side of the same rule: once the commands have run, the entities
+// belong to the registry, and neither Clear() nor the destructor may take them.
+TEST_F(CommandBufferTest, ClearAndDestructorKeepEntitiesOfExecutedCommands)
+{
+    const Entity first = cmdBuffer->CreateEntity();
+    ASSERT_TRUE(cmdBuffer->Execute(false).IsOk());   // commands stay recorded
+    cmdBuffer->Clear();
+    EXPECT_TRUE(registry->IsValid(first));
+
+    const Entity second = cmdBuffer->CreateEntity();
+    ASSERT_TRUE(cmdBuffer->Execute(false).IsOk());
+    cmdBuffer.reset();
+    EXPECT_TRUE(registry->IsValid(second));
+    EXPECT_EQ(registry->Size(), 2u);
+}
