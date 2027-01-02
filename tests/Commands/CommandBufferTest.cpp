@@ -874,6 +874,22 @@ TEST_F(CommandBufferTest, DestructorAfterRegistryClearLeavesNewEntitiesAlone)
     EXPECT_EQ(registry->Size(), 2u);
 }
 
+// The registry accepts a handle that is still only reserved as the end of a
+// relation. Releasing the id has to take those relations with it.
+TEST_F(CommandBufferTest, ClearRemovesRelationsOfReleasedEntities)
+{
+    const Entity existing = registry->CreateEntity();
+    const Entity child = cmdBuffer->CreateEntity();
+    const Entity linked = cmdBuffer->CreateEntity();
+    ASSERT_TRUE(registry->SetParent(child, existing));
+    registry->AddLink(existing, linked);
+
+    cmdBuffer->Clear();
+
+    EXPECT_EQ(registry->GetChildCount(existing), 0u);
+    EXPECT_TRUE(registry->GetRelations(existing).GetLinks().empty());
+}
+
 // A copied or moved buffer would be a second owner of the same reserved ids.
 static_assert(!std::is_copy_constructible_v<CommandBuffer> && !std::is_move_constructible_v<CommandBuffer>);
 static_assert(!std::is_copy_assignable_v<CommandBuffer> && !std::is_move_assignable_v<CommandBuffer>);
