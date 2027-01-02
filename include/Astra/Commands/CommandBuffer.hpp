@@ -195,6 +195,12 @@ namespace Astra
      * a CommandBuffer declared before its Registry is a bug); see
      * Registry::GetCommandBlockArena() for the enforced invariant.
      *
+     * RESERVED IDS: a standalone buffer takes entity ids from the Registry while
+     * it records. Clear() and the destructor give back the ids of entities whose
+     * create command never ran, so a handle from such a command is invalid
+     * afterwards. Because this changes the Registry, both must be called on the
+     * thread that owns it while the buffer holds such ids.
+     *
      * Usage:
      *   CommandBuffer cmd(&registry);
      *   Entity e = cmd.CreateEntity();
@@ -234,6 +240,8 @@ namespace Astra
 
         ~CommandBuffer()
         {
+            RollbackAllocatedEntities();
+
             // Clean up any pending commands that have destructors
             CleanupPendingCommands();
         }
@@ -955,7 +963,6 @@ namespace Astra
 
             // Success - clear allocated entities tracking
             m_allocatedEntities.clear();
-            m_committedCount = 0;
 
             if (clearAfterExecution)
             {
@@ -1040,14 +1047,14 @@ namespace Astra
 
         /**
          * Clear all pending commands without executing them.
-         * Also cleans up any component data destructors.
+         * Also cleans up any component data destructors, and gives back the
+         * entity ids reserved by create commands that never ran.
          */
         void Clear()
         {
             CleanupPendingCommands();
             m_buffer.Clear();
-            m_allocatedEntities.clear();
-            m_committedCount = 0;
+            RollbackAllocatedEntities();
             m_commandCount = 0;
             m_commandKeys.clear();
             m_hasCustomSortKey = false;
@@ -1107,27 +1114,25 @@ namespace Astra
         [[nodiscard]] bool HasRecordFailure() const noexcept { return m_recordFailed; }
 
         /**
-         * Rollback all entities that were allocated but not yet added to archetypes.
-         *
-         * m_allocatedEntities is populated in the same order CreateEntity/CreateEntities
-         * commands appear in the command buffer, and m_committedCount advances over that
-         * same prefix as each such command executes successfully during Execute(). So the
-         * committed entities are always exactly the prefix [0, m_committedCount) and only
-         * the uncommitted suffix needs to be destroyed here; committed entities already
-         * have live archetype rows and must survive an aborted Execute().
+         * Give back every entity id this buffer reserved that is still only
+         * reserved: a live id with no archetype row. An id whose create command
+         * ran has a row and is left alone, whatever order the commands were
+         * applied in, and an id that is no longer live (destroyed, or taken back
+         * by Registry::Clear()) is not touched.
          */
         void RollbackAllocatedEntities()
         {
             if (m_registry)
             {
                 auto& manager = m_registry->GetEntityManager();
-                for (size_t i = m_committedCount; i < m_allocatedEntities.size(); ++i)
+                for (const Entity entity : m_allocatedEntities)
                 {
-                    manager.Destroy(m_allocatedEntities[i]);
+                    const EntityRecord* record = manager.GetLiveRecord(entity);
+                    if (record && !record->archetype)
+                        manager.Destroy(entity);
                 }
             }
             m_allocatedEntities.clear();
-            m_committedCount = 0;
         }
 
     private:
@@ -1455,12 +1460,6 @@ namespace Astra
             // The Registry's creation funnel (spec 2026-10-01 s7.1): root placement,
             // universal construction + init, EntityCreated, universal ComponentAdded.
             m_registry->CreateEntityInternal(cmd->entity);
-            // Commit point: cmd->entity now has a live archetype row and must
-            // be excluded from any later RollbackAllocatedEntities() in this
-            // Execute() call. m_allocatedEntities is populated in the same
-            // order CreateEntity commands appear in the buffer, so advancing
-            // by one here keeps the committed set an exact prefix.
-            ++m_committedCount;
             return true;
         }
 
@@ -1489,9 +1488,6 @@ namespace Astra
                     continue;
                 m_registry->CreateEntityInternal(entities[i]);
             }
-            // Commit point for the whole batch: see ExecuteCreateEntity for
-            // why this keeps m_allocatedEntities' committed set a prefix.
-            m_committedCount += cmd->entityCount;
             return true;
         }
 
@@ -1721,12 +1717,6 @@ namespace Astra
         Registry* m_registry;
         CommandByteBuffer m_buffer;
         std::vector<Entity> m_allocatedEntities;
-        // Entities in m_allocatedEntities[0, m_committedCount) have already been
-        // placed into an archetype (by ExecuteCreateEntity/ExecuteCreateEntities)
-        // earlier in the current Execute() call and are live rows; only the
-        // suffix [m_committedCount, size()) is rolled back on partial failure.
-        // Reset to 0 everywhere m_allocatedEntities is cleared.
-        size_t m_committedCount = 0;
         size_t m_commandCount = 0;
         size_t m_lastExecutedCount = 0;  // For debugging partial execution failures
 
