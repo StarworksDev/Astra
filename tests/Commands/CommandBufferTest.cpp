@@ -820,3 +820,60 @@ TEST_F(CommandBufferTest, ClearAndDestructorKeepEntitiesOfExecutedCommands)
     EXPECT_TRUE(registry->IsValid(second));
     EXPECT_EQ(registry->Size(), 2u);
 }
+
+TEST_F(CommandBufferTest, PartlyFailedExecuteKeepsTheEntitiesThatWereCreated)
+{
+    const Entity dead = registry->CreateEntity();
+    registry->DestroyEntity(dead);
+
+    const Entity ran = cmdBuffer->CreateEntity();
+    cmdBuffer->AddComponent(dead, Position{1.0f, 2.0f, 3.0f});   // fails
+    const Entity skipped = cmdBuffer->CreateEntity();
+    ASSERT_TRUE(cmdBuffer->Execute().IsErr());
+
+    cmdBuffer->Clear();
+    cmdBuffer->Clear();
+    cmdBuffer.reset();
+
+    EXPECT_TRUE(registry->IsValid(ran));
+    EXPECT_FALSE(registry->IsValid(skipped));
+    EXPECT_EQ(registry->Size(), 1u);
+}
+
+// Commands can be applied one at a time and in any order, so which ids are
+// still only reserved does not follow from the order they were recorded in.
+TEST_F(CommandBufferTest, ClearKeepsAnEntityAppliedOutOfRecordOrder)
+{
+    const Entity first = cmdBuffer->CreateEntity();
+    const Entity second = cmdBuffer->CreateEntity();
+    ASSERT_TRUE(cmdBuffer->ApplyCommandAt(cmdBuffer->CommandKeys()[1].second));
+
+    cmdBuffer->Clear();
+
+    EXPECT_FALSE(registry->IsValid(first));
+    EXPECT_TRUE(registry->IsValid(second));
+    EXPECT_EQ(registry->Size(), 1u);
+}
+
+// Registry::Clear() already takes the reserved ids back and hands them out
+// again. The buffer must not release them a second time.
+TEST_F(CommandBufferTest, DestructorAfterRegistryClearLeavesNewEntitiesAlone)
+{
+    cmdBuffer->CreateEntity();
+    cmdBuffer->CreateEntity();
+    registry->Clear();
+
+    const Entity fresh = registry->CreateEntity();
+    CommandBuffer other(registry.get());
+    const Entity reserved = other.CreateEntity();
+
+    cmdBuffer.reset();
+
+    EXPECT_TRUE(registry->IsValid(fresh));
+    EXPECT_TRUE(registry->IsValid(reserved));
+    EXPECT_EQ(registry->Size(), 2u);
+}
+
+// A copied or moved buffer would be a second owner of the same reserved ids.
+static_assert(!std::is_copy_constructible_v<CommandBuffer> && !std::is_move_constructible_v<CommandBuffer>);
+static_assert(!std::is_copy_assignable_v<CommandBuffer> && !std::is_move_assignable_v<CommandBuffer>);
