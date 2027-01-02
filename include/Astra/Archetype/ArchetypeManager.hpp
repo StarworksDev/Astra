@@ -319,16 +319,28 @@ namespace Astra
         template<Component T, typename... Args>
         T* AddComponent(Entity entity, Args&&... args)
         {
+            EntityRecord* rec = m_records->GetRecord(entity.GetID());
+            if (!rec || rec->version != entity.GetVersion()) ASTRA_UNLIKELY
+                return nullptr;
+            return AddComponentToRecord<T>(entity, *rec, std::forward<Args>(args)...);
+        }
+
+        // Record-taking variant: `oldLoc` is `entity`'s live record, its version already
+        // matched by the caller (EntityManager::GetLiveRecord). An unlocated record yields
+        // nullptr.
+        template<Component T, typename... Args>
+        T* AddComponentToRecord(Entity entity, EntityRecord& oldLoc, Args&&... args)
+        {
+            ASTRA_ASSERT(&oldLoc == m_records->GetRecord(entity.GetID()) && oldLoc.version == entity.GetVersion(),
+                         "AddComponentToRecord: caller must pass the entity's live record");
             auto registry = m_componentRegistry.lock();
             if (!registry) ASTRA_UNLIKELY
                 return nullptr;
             registry->RegisterComponent<T>();
 
-            EntityRecord* rec = m_records->GetRecord(entity.GetID());
-            if (!rec || rec->version != entity.GetVersion() || !rec->archetype) ASTRA_UNLIKELY
+            if (!oldLoc.archetype) ASTRA_UNLIKELY
                 return nullptr;
 
-            EntityRecord& oldLoc = *rec;
             ComponentID componentId = TypeID<T>::Value();
             if (componentId == INVALID_COMPONENT) ASTRA_UNLIKELY
                 return nullptr;   // no id (collision or id space used up): typed-path parity with the ByID guard
@@ -439,7 +451,8 @@ namespace Astra
          *
          * @param entity The entity to add the component to
          * @param componentId The ComponentID of the component to add
-         * @param data Pointer to the source component data (will be copy-constructed)
+         * @param data Pointer to the source component data (will be copy-constructed). A null
+         *             pointer default-constructs the component.
          * @param dataSize Size of the component data (for validation)
          * @return true if component was added successfully, false otherwise
          */
@@ -1582,20 +1595,20 @@ namespace Astra
         {
             return MoveEntityInternal(entity, oldLoc, newArchetype, [&](EntityLocation newLoc, Archetype* newArch)
             {
-                // Sparse presence carry (storage policies, spec s5.3). Presence follows the
-                // entity whatever the column sets are; the source bits are cleared by the
-                // source swap-remove that follows. The record's chunk pointer is the source
-                // chunk, so the common no-sparse case reads one flag and resolves nothing.
-                if (oldLoc.chunk->HasSparseBlocks()) ASTRA_UNLIKELY
-                    CarrySparsePresence(*oldLoc.chunk, oldLoc.location.GetEntityIndex(), *newArch, newLoc);
+                // Disabled bits, ticks and sparse presence follow the entity; the source's
+                // are dropped by the source swap-remove that follows. The record's chunk
+                // pointer is the source chunk, so the common case without any such state
+                // reads one flag and resolves nothing.
+                if (oldLoc.chunk->HasEntityState()) ASTRA_UNLIKELY
+                    CarryEntityState(*oldLoc.chunk, oldLoc.location.GetEntityIndex(), *newArch, newLoc);
                 newArch->MoveEntityFrom(newLoc, *oldLoc.archetype, oldLoc.location);
             });
         }
 
-        // Cold half of MoveEntity's sparse carry: only a chunk with sparse members reaches it.
-        ASTRA_NOINLINE static void CarrySparsePresence(const ArchetypeChunk& srcChunk, size_t srcIndex, Archetype& dstArchetype, EntityLocation dstLoc)
+        // Cold half of MoveEntity's carry: only a chunk with per-entity state reaches it.
+        ASTRA_NOINLINE static void CarryEntityState(const ArchetypeChunk& srcChunk, size_t srcIndex, Archetype& dstArchetype, EntityLocation dstLoc)
         {
-            dstArchetype.GetChunks()[dstLoc.GetChunkIndex()]->CarrySparseBits(srcChunk, srcIndex, dstLoc.GetEntityIndex());
+            dstArchetype.GetChunks()[dstLoc.GetChunkIndex()]->CarryEntityStateInline(srcChunk, srcIndex, dstLoc.GetEntityIndex());
         }
 
         template<Component T, typename... Args>
@@ -1618,12 +1631,12 @@ namespace Astra
             const ArchetypeColumnMeta& sm = srcArchetype->GetColumnMeta();
             const ComponentID newComponentId = TypeID<T>::Value();
 
-            // Sparse presence carry (storage policies, spec s5.3). The added component
-            // is a Table column (Sparse adds never move the entity). Done before the
-            // column walk, which touches no sparse bits, so nothing has to stay live
-            // across the loop for it.
-            if (srcChunk->HasSparseBlocks()) ASTRA_UNLIKELY
-                dstChunk->CarrySparseBits(*srcChunk, srcEntityIdx, dstEntityIdx);
+            // Disabled bits, ticks and sparse presence follow the entity, behind one test.
+            // The added component is a Table column (Sparse adds never move the entity) and
+            // keeps its fresh state. Done before the column walk, which touches none of
+            // this, so nothing has to stay live across the loop for it.
+            if (srcChunk->HasEntityState()) ASTRA_UNLIKELY
+                dstChunk->CarryEntityState(*srcChunk, srcEntityIdx, dstEntityIdx);
 
             // Iterate the destination's storage columns; construct the new component in
             // place, move the shared ones from the source. (Tags carry no column.)
@@ -1659,18 +1672,6 @@ namespace Astra
                         const ComponentDescriptor& desc = *dcols[c].descriptor;
                         if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dcols[c].stride);
                         else                            desc.MoveConstruct(dstPtr, srcPtr);
-                        // Disabled-bit carry (Task 2): shared enableable column keeps its
-                        // state across the add transition. dst slot is freshly allocated
-                        // (born enabled); the src bit is cleared by the caller's source
-                        // swap-remove. The newly ADDED component (id == newComponentId)
-                        // takes the born-enabled branch above -- no bit write.
-                        if (desc.isEnableable) ASTRA_UNLIKELY
-                            dstChunk->SetDisabled(c, dstEntityIdx, srcChunk->IsDisabled(sc, srcEntityIdx));
-                        // Tick carry (Task 6): a shared tracked column keeps the entity's
-                        // own {added, changed}. The newly ADDED component keeps the
-                        // InitTicks(Now()) value AllocateEntitySlot gave it.
-                        if (desc.isChangeTracked) ASTRA_UNLIKELY
-                            dstChunk->CopyTicks(c, dstEntityIdx, *srcChunk, sc, srcEntityIdx);
                     }
                 }
             }
@@ -1886,12 +1887,12 @@ namespace Astra
             const ArchetypeColumnMeta& dm = dstArchetype->GetColumnMeta();
             const ArchetypeColumnMeta& sm = srcArchetype->GetColumnMeta();
 
-            // Sparse presence carry (storage policies, spec s5.3). The added component
-            // is a Table column (Sparse adds never move the entity). Done before the
-            // column walk, which touches no sparse bits, so nothing has to stay live
-            // across the loop for it.
-            if (srcChunk->HasSparseBlocks()) ASTRA_UNLIKELY
-                dstChunk->CarrySparseBits(*srcChunk, srcEntityIdx, dstEntityIdx);
+            // Disabled bits, ticks and sparse presence follow the entity, behind one test.
+            // The added component is a Table column (Sparse adds never move the entity) and
+            // keeps its fresh state. Done before the column walk, which touches none of
+            // this, so nothing has to stay live across the loop for it.
+            if (srcChunk->HasEntityState()) ASTRA_UNLIKELY
+                dstChunk->CarryEntityState(*srcChunk, srcEntityIdx, dstEntityIdx);
 
             // dstEntityIdx is < the dst chunk's count: AllocateEntitySlot (invoked by
             // MoveEntityWithComponentByID before this runs) already bumped the destination
@@ -1926,14 +1927,6 @@ namespace Astra
                     const ComponentDescriptor& desc = *dcols[c].descriptor;
                     if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dcols[c].stride);
                     else                            desc.MoveConstruct(dstPtr, srcPtr);
-                    // Disabled-bit carry (Task 2): mirror MoveAndAdd -- a shared
-                    // enableable column keeps its state.
-                    if (desc.isEnableable) ASTRA_UNLIKELY
-                        dstChunk->SetDisabled(c, dstEntityIdx, srcChunk->IsDisabled(sc, srcEntityIdx));
-                    // Tick carry (Task 6): mirror MoveAndAdd -- shared tracked column
-                    // keeps its ticks; the added component keeps AllocateEntitySlot's Now().
-                    if (desc.isChangeTracked) ASTRA_UNLIKELY
-                        dstChunk->CopyTicks(c, dstEntityIdx, *srcChunk, sc, srcEntityIdx);
                 }
             }
         }

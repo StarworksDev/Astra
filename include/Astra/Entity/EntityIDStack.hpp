@@ -41,7 +41,15 @@ namespace Astra
         
         EntityIDStack() = default;
         
-        ASTRA_NODISCARD VersionedID Allocate() noexcept
+        // Forced inline: every single-entity create starts here. Left to choose, gcc turns it
+        // into a call once the program as a whole has used up its inlining budget, and a create
+        // then costs about 4% more instructions. Applied on gcc and clang; MSVC is left to its own
+        // choice, here and for NoteFreshIdsExhausted.
+        ASTRA_NODISCARD
+#if !defined(_MSC_VER) || defined(__clang__)
+        ASTRA_FORCEINLINE
+#endif
+        VersionedID Allocate() noexcept
         {
             if (!m_recycledIDs.empty())
             {
@@ -182,7 +190,11 @@ namespace Astra
         // One-time diagnostic (Astra "now" batch). With slot retirement, the
         // fresh-id space is a world's lifetime budget: about ID_MASK ids x
         // VERSION_MASK creates (2^32 - 1 of each in the default build). It is logged once per
-        // stack so a create loop cannot flood the sink.
+        // stack so a create loop cannot flood the sink. Kept out of line on gcc
+        // and clang, so the inlined Allocate stays small.
+#if !defined(_MSC_VER) || defined(__clang__)
+        ASTRA_NOINLINE
+#endif
         void NoteFreshIdsExhausted() noexcept
         {
             if (m_exhaustionLogged)

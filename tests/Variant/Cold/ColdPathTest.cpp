@@ -5,6 +5,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -592,4 +593,115 @@ TEST(ColdPath, ManyColdTypes)
     reg.DestroyEntity(e);
     EXPECT_EQ(Count(reg.CreateView<Many::ColdFiller2<0>>()), 0u);
     EXPECT_EQ(reg.Size(), 0u);
+}
+
+// A dead handle misses on the cold fetch paths, and its slot's new occupant is untouched.
+TEST(ColdPath, DeadHandlesMiss)
+{
+    Astra::Registry::Config cfg;
+    cfg.AddUniversal<Name>();
+    Astra::Registry reg(cfg);
+    const auto make = [&]
+    {
+        const Astra::Entity e = reg.CreateEntityWith(Health{1, 2}, EnTag{});
+        reg.AddComponent(e, PosS{1, 2, 3});
+        return e;
+    };
+    const Astra::Entity stale = make();
+    reg.DestroyEntity(stale);
+    const Astra::Entity live = make();
+    ASSERT_EQ(live.GetID(), stale.GetID());
+
+    const Astra::Entity dead[] = { stale, Astra::Entity(live.GetID(), 0), Astra::Entity(live.GetID() + 1000, 1),
+                                   Astra::Entity(live.GetID(), live.GetVersion() + (1u << 16)),
+                                   Astra::Entity(Astra::Entity::MAX_SAFE_ID, 1), Astra::Entity{} };
+    const Timer timer{};
+    reg.GetComponentRegistry()->RegisterComponent<Timer>();
+    const auto expectMiss = [&]<typename T>(std::type_identity<T>, Astra::Entity h)
+    {
+        EXPECT_EQ(std::as_const(reg).GetComponent<T>(h), nullptr);
+        EXPECT_EQ(reg.GetComponent<T>(h), nullptr);
+        EXPECT_FALSE(reg.HasComponent<T>(h));
+        EXPECT_FALSE(reg.Modified<T>(h));
+    };
+    for (const Astra::Entity h : dead)
+    {
+        expectMiss(std::type_identity<Health>{}, h);
+        expectMiss(std::type_identity<EnTag>{}, h);
+        expectMiss(std::type_identity<PosS>{}, h);
+        expectMiss(std::type_identity<Name>{}, h);
+        EXPECT_FALSE(reg.SetIfNeq(h, Health{8, 8}));
+        EXPECT_FALSE(reg.AddComponent(h, Timer{}));
+        EXPECT_FALSE(reg.EmplaceComponent<Timer>(h));
+        EXPECT_FALSE(reg.AddComponentByID(h, Astra::TypeID<Timer>::Value(), &timer, sizeof(timer)));
+    }
+    EXPECT_EQ(*reg.GetComponent<Health>(live), Health(1, 2));
+    EXPECT_TRUE(reg.HasComponent<EnTag>(live));
+    EXPECT_TRUE(reg.HasComponent<PosS>(live));
+    EXPECT_NE(reg.GetComponent<Name>(live), nullptr);
+    EXPECT_FALSE(reg.HasComponent<Timer>(live));
+}
+
+// Disabled bits, ticks and sparse presence of cold components follow the entity through
+// each kind of move, and the tail entity that fills its row keeps its own.
+TEST(ColdPath, MovesCarryColdState)
+{
+    Astra::Registry reg;
+    reg.GetComponentRegistry()->RegisterComponent<Health>();
+    while (reg.CurrentTick() < 3) reg.AdvanceTick();
+    const Astra::Entity mover = reg.CreateEntityWith(Position{}, Velocity{}, Timer{}, TrackedPos{});
+    const Astra::Tick born = reg.CurrentTick();
+    reg.AdvanceTick();
+    const Astra::Entity tail = reg.CreateEntityWith(Position{}, Velocity{}, Timer{}, TrackedPos{});
+    ASSERT_TRUE(reg.SetEnabled<Timer>(mover, false));
+    ASSERT_TRUE(reg.AddComponent(mover, PosS{7, 8, 9}));
+    reg.AdvanceTick();
+
+    const auto check = [&](const char* move)
+    {
+        SCOPED_TRACE(move);
+        EXPECT_FALSE(reg.IsEnabled<Timer>(mover));
+        EXPECT_TRUE(reg.IsEnabled<Timer>(tail));
+        EXPECT_FALSE(reg.IsAdded<TrackedPos>(mover, born));
+        EXPECT_TRUE(reg.IsAdded<TrackedPos>(tail, born));
+        EXPECT_FALSE(reg.IsAdded<TrackedPos>(tail, born + 1));
+        EXPECT_TRUE(reg.HasComponent<PosS>(mover));
+        EXPECT_FALSE(reg.HasComponent<PosS>(tail));
+        const std::string report = reg.ValidateStorageInvariants();
+        EXPECT_TRUE(report.empty()) << report;
+    };
+    ASSERT_TRUE(reg.AddComponent(mover, Health{}));
+    check("typed add");
+    ASSERT_TRUE(reg.RemoveComponent<Health>(mover));
+    check("remove");
+    const Health h{};
+    ASSERT_TRUE(reg.AddComponentByID(mover, Astra::TypeID<Health>::Value(), &h, sizeof(h)));
+    check("by-id add");
+}
+
+// Ticks are the only state here, and the component they belong to is cold.
+TEST(ColdPath, MovesCarryTheTicksOfAColdComponent)
+{
+    Astra::Registry reg;
+    while (reg.CurrentTick() < 3) reg.AdvanceTick();
+    const Astra::Entity e = reg.CreateEntityWith(Position{}, TrackedPos{1, 2, 3});
+    const Astra::Tick born = reg.CurrentTick();
+    ASSERT_TRUE(reg.IsAdded<TrackedPos>(e, born - 1));
+    reg.AdvanceTick();
+
+    ASSERT_TRUE(reg.AddComponent(e, Velocity{}));
+    EXPECT_FALSE(reg.IsAdded<TrackedPos>(e, born));
+    EXPECT_TRUE(reg.IsAdded<TrackedPos>(e, born - 1));
+    ASSERT_TRUE(reg.RemoveComponent<Velocity>(e));
+    EXPECT_FALSE(reg.IsAdded<TrackedPos>(e, born));
+    EXPECT_TRUE(reg.IsAdded<TrackedPos>(e, born - 1));
+    const Velocity v{};
+    ASSERT_TRUE(reg.AddComponentByID(e, Astra::TypeID<Velocity>::Value(), &v, sizeof(v)));
+    EXPECT_FALSE(reg.IsAdded<TrackedPos>(e, born));
+    EXPECT_TRUE(reg.IsAdded<TrackedPos>(e, born - 1));
+
+    // The move that drops the component has no column to carry its ticks to.
+    ASSERT_TRUE(reg.RemoveComponent<TrackedPos>(e));
+    EXPECT_FALSE(reg.HasComponent<TrackedPos>(e));
+    EXPECT_TRUE(reg.ValidateStorageInvariants().empty());
 }

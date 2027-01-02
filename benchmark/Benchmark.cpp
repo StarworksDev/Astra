@@ -40,6 +40,13 @@ struct Velocity
     std::uint64_t y;
 };
 
+struct TrackedVelocity
+{
+    static constexpr bool AstraChangeTracked = true;
+    std::uint64_t x;
+    std::uint64_t y;
+};
+
 template<int N>
 struct Comp
 {
@@ -237,6 +244,38 @@ static void BM_ArchetypeTransition(benchmark::State& state)
         for (size_t i = 0; i < count; ++i)
         {
             entities.push_back(registry->CreateEntity<Position, Velocity>());
+        }
+        state.ResumeTiming();
+
+        for (auto entity : entities)
+        {
+            registry->EmplaceComponent<Comp<0>>(entity);
+            registry->RemoveComponent<Comp<0>>(entity);
+        }
+
+        // Teardown is not a transition; keep it out of the measurement.
+        state.PauseTiming();
+        registry.reset();
+        state.ResumeTiming();
+    }
+
+    state.SetItemsProcessed(state.iterations() * count * 2);
+}
+
+// The same on entities that hold a change-tracked component: each move also carries its ticks.
+static void BM_ArchetypeTransitionTracked(benchmark::State& state)
+{
+    const size_t count = state.range(0);
+
+    for (auto _ : state)
+    {
+        state.PauseTiming();
+        auto registry = std::make_unique<Astra::Registry>();
+        std::vector<Astra::Entity> entities;
+        entities.reserve(count);
+        for (size_t i = 0; i < count; ++i)
+        {
+            entities.push_back(registry->CreateEntity<Position, TrackedVelocity>());
         }
         state.ResumeTiming();
 
@@ -1369,6 +1408,7 @@ BENCHMARK(BM_CreateEntities)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
 BENCHMARK(BM_CreateEntitiesBatch)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
 BENCHMARK(BM_CreateEntitiesTyped)->Arg(10'000)->Arg(100'000);
 BENCHMARK(BM_ArchetypeTransition)->Arg(10'000)->Arg(100'000);
+BENCHMARK(BM_ArchetypeTransitionTracked)->Arg(10'000)->Arg(100'000);
 BENCHMARK(BM_AddComponents)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
 BENCHMARK(BM_RemoveComponents)->Arg(10'000)->Arg(100'000)->Arg(1'000'000);
 

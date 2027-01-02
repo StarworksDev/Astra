@@ -766,10 +766,11 @@ namespace Astra
             const ArchetypeColumnMeta& dm = m_columnMeta;
             const ArchetypeColumnMeta& sm = srcArchetype.m_columnMeta;
 
-            // Sparse presence bits are NOT carried here: the caller (ArchetypeManager::
-            // MoveEntity) carries them from the source record's chunk. Checking here would
-            // resolve both chunks even when the destination has no columns at all (every
-            // remove of an entity's last component), which the column walk never does.
+            // Disabled bits, ticks and sparse presence are NOT carried here: the caller
+            // (ArchetypeManager::MoveEntity) carries them from the source record's chunk.
+            // Checking here would resolve both chunks even when the destination has no
+            // columns at all (every remove of an entity's last component), which the column
+            // walk never does.
 
             // Merge-join over the two archetypes' storage columns -- both sorted ascending by id
             // (BuildColumnMeta guarantees this). For each destination column: a matching source
@@ -804,17 +805,6 @@ namespace Astra
                     const ComponentDescriptor& desc = *dcols[a].descriptor;
                     if (desc.is_trivially_copyable) std::memcpy(dstPtr, srcPtr, dcols[a].stride);
                     else                            desc.MoveConstruct(dstPtr, srcPtr);
-                    // Disabled-bit carry (Task 2): shared enableable column keeps its
-                    // state. dst slot is freshly allocated (born enabled); the src bit
-                    // is cleared by the caller's source swap-remove. Both column a (dst)
-                    // and b (src) share id dId => same enableable-ness.
-                    if (desc.isEnableable) ASTRA_UNLIKELY
-                        dstChunk->SetDisabled(a, dstEntityIndex, srcChunk->IsDisabled(b, srcEntityIndex));
-                    // Tick carry (Task 6): a shared tracked column keeps the entity's own
-                    // {added, changed}; AllocateEntitySlot's InitTicks(Now()) survives only
-                    // on dst-only (newly added) tracked columns.
-                    if (desc.isChangeTracked) ASTRA_UNLIKELY
-                        dstChunk->CopyTicks(a, dstEntityIndex, *srcChunk, b, srcEntityIndex);
                     ++b;
                 }
                 else ASTRA_UNLIKELY                                              // dst-only: default-construct
