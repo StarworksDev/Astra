@@ -1118,7 +1118,8 @@ namespace Astra
          * reserved: a live id with no archetype row. An id whose create command
          * ran has a row and is left alone, whatever order the commands were
          * applied in, and an id that is no longer live (destroyed, or taken back
-         * by Registry::Clear()) is not touched.
+         * by Registry::Clear()) is not touched. Relations and links made to a
+         * released id are removed with it.
          */
         void RollbackAllocatedEntities()
         {
@@ -1129,7 +1130,11 @@ namespace Astra
                 {
                     const EntityRecord* record = manager.GetLiveRecord(entity);
                     if (record && !record->archetype)
+                    {
+                        if (!m_registry->m_relationshipGraph->Empty()) ASTRA_UNLIKELY
+                            m_registry->m_relationshipGraph->OnEntityDestroyed(entity);
                         manager.Destroy(entity);
+                    }
                 }
             }
             m_allocatedEntities.clear();
